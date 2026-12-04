@@ -236,6 +236,24 @@ fn errors_identify_the_file_and_the_invalid_setting() {
         ("bumpthis.json", "{} {}", "trailing characters", "syntax"),
         (
             "bumpthis.toml",
+            "notifications = { Release = 'slack' }",
+            "notifications: invalid target name 'Release'",
+            "lowercase ASCII",
+        ),
+        (
+            "bumpthis.yaml",
+            "notifications: {chat-room: discord}",
+            "notifications: invalid target name 'chat-room'",
+            "lowercase ASCII",
+        ),
+        (
+            "bumpthis.json",
+            r#"{"notifications":{"":"matrix"}}"#,
+            "notifications: invalid target name ''",
+            "lowercase ASCII",
+        ),
+        (
+            "bumpthis.toml",
             "tag-templte = 'v{version}'",
             "tag-templte",
             "field",

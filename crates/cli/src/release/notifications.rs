@@ -26,10 +26,14 @@ impl Report {
     pub fn print(&self) {
         for (target, outcome) in &self.0 {
             let status = match outcome {
-                Outcome::Sent => "sent",
-                Outcome::Failed => "failed; check the target configuration and service",
-                Outcome::Unknown => "delivery unknown; resending may duplicate this message",
-                Outcome::Skipped => "skipped; release already published",
+                Outcome::Sent => "sent".to_owned(),
+                Outcome::Failed => "failed; check the target configuration and service".to_owned(),
+                Outcome::Unknown => {
+                    "delivery unknown; resending may duplicate this message".to_owned()
+                }
+                Outcome::Skipped => format!(
+                    "skipped. Please check the destination and use --resend {target} if the announcement is missing"
+                ),
             };
             eprintln!("Notification {target}: {status}.");
         }
@@ -81,13 +85,6 @@ fn request(
     service: NotificationService,
     message: &str,
 ) -> Option<(&'static str, String)> {
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return None;
-    }
     let prefix = format!("BUMPTHIS_NOTIFY_{}", name.to_ascii_uppercase());
     let mut url = env::var(format!("{prefix}_URL")).ok()?;
     if !url.starts_with("https://") || !url.bytes().all(|b| b.is_ascii_graphic()) {

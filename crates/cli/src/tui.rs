@@ -125,7 +125,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
 fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> {
     let base = Branch::new(&connection.target).map_err(forge_error)?;
     let client = connection.client().map_err(forge_error)?;
-    let read = || VerifiedRelease::load(client.as_ref(), &base, number, None);
+    let read = || VerifiedRelease::load(client.as_ref(), &base, number, None, Vec::new());
     let mut release = read()?;
     loop {
         println!(
@@ -146,7 +146,7 @@ fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> 
         }
         let current = read()?;
         if current.same_forge_release(&release) {
-            current.publish_forge(client.as_ref(), &[])?.print();
+            current.publish_forge(client.as_ref())?.print();
             let tags: Vec<_> = current.tags().map(|tag| tag.as_str()).collect();
             println!(
                 "Released {} at {}.",

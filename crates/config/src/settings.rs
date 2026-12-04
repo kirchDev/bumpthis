@@ -151,6 +151,19 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
 
 impl Settings {
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
+        for name in self.notifications.keys() {
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("notifications: invalid target name '{name}'"),
+                    "Give each target a nonempty name using lowercase ASCII letters, digits or underscores.",
+                ));
+            }
+        }
         let mut config = Config {
             notifications: self.notifications,
             publish: self.publish,

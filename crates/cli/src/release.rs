@@ -232,12 +232,13 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     }
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
-    let release = VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote)?;
-    let notifications = release.publish_forge(client.as_ref(), &args.resend)?;
+    let release =
+        VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote, args.resend)?;
+    let notifications = release.publish_forge(client.as_ref())?;
     if !json {
         notifications.print();
     }
-    if args.resend.is_empty() {
+    if release.resend.is_empty() {
         registry::publish(&release.repo, &release.packages).inspect_err(|_| {
             if json {
                 notifications.print();
@@ -259,6 +260,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
 
 pub(crate) struct VerifiedRelease {
     pub notifications: notifications::Targets,
+    resend: Vec<String>,
     pub repo: IntegratedRelease,
     head: ObjectId,
     releases: Vec<Publication>,
@@ -271,10 +273,15 @@ impl VerifiedRelease {
         base: &Branch,
         number: u64,
         promote: Option<u64>,
+        resend: Vec<String>,
     ) -> Result<Self, Diagnostic> {
-        client
-            .require(&[Capability::PullRequestMetadata, Capability::ReleaseLookup])
-            .map_err(forge_error)?;
+        use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
+        let required: &[_] = if resend.is_empty() {
+            &[PullRequestMetadata, ReleaseLookup, ReleaseCreate]
+        } else {
+            &[PullRequestMetadata, ReleaseLookup]
+        };
+        client.require(required).map_err(forge_error)?;
         let pull = client.merged_pull(number, base).map_err(forge_error)?;
         let repo = client
             .git_remote()
@@ -291,6 +298,7 @@ impl VerifiedRelease {
             repo,
             head: pull.head,
             notifications,
+            resend,
             releases,
             packages,
         })
@@ -309,12 +317,11 @@ impl VerifiedRelease {
     pub fn publish_forge(
         &self,
         client: &dyn ReleasePulls,
-        resend: &[String],
     ) -> Result<notifications::Report, Diagnostic> {
-        let mode = if resend.is_empty() {
+        let mode = if self.resend.is_empty() {
             PublicationMode::Publish
         } else {
-            for name in resend {
+            for name in &self.resend {
                 if !self.notifications.contains_key(name) {
                     return Err(Diagnostic::new(
                         "release.notification_target",
@@ -344,7 +351,7 @@ impl VerifiedRelease {
         Ok(notifications::dispatch(
             &self.notifications,
             &records,
-            resend,
+            &self.resend,
         ))
     }
 }

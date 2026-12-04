@@ -304,6 +304,27 @@ tag-template = "v{{version}}"
     }
 
     #[test]
+    fn skipped_announcement_explains_recovery_after_a_lost_create_response() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::FastForward,
+            "notifications = { team = 'slack' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200)]);
+        fs::write(repo.0.join("lost-create-response"), "").unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        let report = String::from_utf8_lossy(&out.stderr);
+        for detail in [
+            "Notification team: skipped",
+            "check the destination",
+            "--resend team",
+        ] {
+            assert!(report.contains(detail), "{report}");
+        }
+        assert!(!repo.0.join("slack-messages").exists());
+    }
+
+    #[test]
     fn resend_verifies_without_publishing_and_only_attempts_selected_targets() {
         let (repo, path, _) = merged_packages(
             MergeMethod::MergeCommit,
@@ -322,6 +343,7 @@ tag-template = "v{{version}}"
         assert!(!repo.0.join("matrix-messages").exists());
         assert!(publish(&repo, &path).status.success());
         let writes = fs::read(repo.0.join("writes")).unwrap();
+        fs::write(repo.0.join("read-only"), "").unwrap();
         assert!(!resend(&["room", "missing"]).status.success());
         fs::write(repo.0.join("matrix-status"), "200").unwrap();
         let out = resend(&["room", "room"]);

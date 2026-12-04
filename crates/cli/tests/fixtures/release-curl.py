@@ -35,7 +35,7 @@ if method == "POST":
         print(path, file=log)
 
 if not path:
-    respond({"permissions": {"push": True}})
+    respond({"permissions": {"push": not (root / "read-only").exists()}})
 if path.startswith("/pulls?") or path == "/pulls":
     if method == "POST":
         (root / "promotion-open").touch()
@@ -72,5 +72,7 @@ if path == "/releases" and method == "POST":
         respond({}, 503)
     record = {"id": 1, "html_url": f"https://github.com/org/repo/releases/tag/{payload['tag_name']}", **payload}
     (root / ("release-" + payload["tag_name"])).write_text(json.dumps(record))
+    if (root / "lost-create-response").exists():
+        respond({}, 503)
     respond(record, 422 if (root / "conflict").exists() else 201)
 respond({}, 500)

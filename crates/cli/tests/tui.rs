@@ -104,6 +104,21 @@ fn merged() -> (Repo, std::ffi::OsString, serde_json::Value) {
 }
 
 #[test]
+fn read_only_access_is_rejected_before_publication_is_offered() {
+    let (repo, path, _) = merged();
+    fs::write(repo.0.join("read-only"), "").unwrap();
+    let out = tui(&repo, &path, &["--pr", "17"], b"");
+    let screen = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !screen.contains("Publish these tags and releases?"),
+        "{screen}"
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ReleaseCreate"));
+    assert!(!repo.0.join("writes").exists());
+}
+
+#[test]
 fn verified_merge_needs_its_own_confirmation_for_the_listed_tags_and_releases() {
     let (repo, path, mut pull) = merged();
     let integrated = repo.git(&["rev-parse", "HEAD"]);
