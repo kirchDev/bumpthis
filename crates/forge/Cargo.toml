@@ -1,7 +1,7 @@
 [package]
 name = "bumpthis-forge"
 version = "0.0.0"
-description = "GitHub and GitLab release forge adapters for bumpthis."
+description = "GitHub, GitLab and Bitbucket Cloud release forge adapters for bumpthis."
 license = "MIT"
 edition.workspace = true
 repository.workspace = true

@@ -1,4 +1,4 @@
-//! Shared release-forge operations for GitHub and GitLab.
+//! Shared release-forge operations for GitHub, GitLab and Bitbucket Cloud.
 //!
 //! Online callers select a repository from Git (optionally naming a remote) or
 //! supply a host and project with [`Repository::new`]. Bind the environment
@@ -12,6 +12,14 @@
 //! and the project path relative to the instance (e.g. `team/subgroup/repo`).
 //! Writes check the project features, membership and active access token's
 //! `api` scope. Advancing a branch uses a non-forced Git push over HTTPS.
+//!
+//! For Bitbucket Cloud, use [`BitbucketCloud::new`] with [`BitbucketToken::from_env`].
+//! Set `BITBUCKET_TOKEN` to a bearer access token with repository and pull request
+//! permissions for the operations requested. Bitbucket enforces those permissions
+//! on each request. Managed branches advance by non-forced Git push over HTTPS.
+//! Bitbucket Cloud has no native release resource. A batch containing
+//! [`Change::Release`] fails before any write. Request [`Change::Tag`] explicitly
+//! to create or verify a tag at a specific commit.
 //!
 //! ```no_run
 //! use bumpthis_forge::{Branch, Change, Forge, GitHub, ObjectId, Repository, Token};
@@ -27,12 +35,15 @@
 //! # Ok(())
 //! # }
 //! ```
+mod bitbucket;
 mod github;
 mod gitlab;
 mod http;
+mod push;
 mod refs;
 mod repository;
 
+pub use bitbucket::{BitbucketCloud, BitbucketToken};
 pub use github::GitHub;
 pub use gitlab::{GitLab, GitLabToken};
 pub use http::Token;
@@ -119,6 +130,7 @@ pub enum Capability {
     ManagedPullRequest,
     ReleaseLookup,
     ReleaseCreate,
+    TagCreate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +143,11 @@ pub struct Release {
 }
 
 pub enum Change {
+    /// Create a tag at this exact commit without publishing a native release.
+    Tag {
+        tag: Tag,
+        target: ObjectId,
+    },
     Release {
         tag: Tag,
         target: ObjectId,
@@ -152,6 +169,7 @@ pub enum Change {
 impl Change {
     fn required(&self) -> &'static [Capability] {
         match self {
+            Self::Tag { .. } => &[Capability::TagCreate],
             Self::Branch { .. } => &[Capability::ManagedBranch],
             Self::PullRequest { .. } => &[
                 Capability::ManagedPullRequest,
@@ -164,6 +182,7 @@ impl Change {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Applied {
+    Tag,
     Release(Release),
     Branch,
     PullRequest(PullRequest),

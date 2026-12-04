@@ -305,6 +305,7 @@ impl Forge for GitHub {
         changes
             .iter()
             .map(|change| match change {
+                Change::Tag { .. } => Err(Error::Unsupported(Capability::TagCreate)),
                 Change::Release {
                     tag,
                     target,

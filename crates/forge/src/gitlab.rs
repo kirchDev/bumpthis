@@ -9,7 +9,7 @@ use serde_json::json;
 #[cfg(test)]
 mod tests;
 
-mod push;
+use crate::push;
 
 /// A GitLab access token bound independently to a trusted HTTPS host.
 pub struct GitLabToken(Token);
@@ -114,7 +114,7 @@ impl GitLab {
                 {
                     return Err(Error::InvalidResponse);
                 }
-                push::fast_forward(checked, name, target, &self.api.token)?;
+                push::fast_forward(checked, name, target, &self.api.token, "oauth2")?;
             }
         } else {
             let created: RepositoryBranch = self.api.request(
@@ -281,6 +281,7 @@ impl Forge for GitLab {
         changes
             .iter()
             .map(|change| match change {
+                Change::Tag { .. } => Err(Error::Unsupported(Capability::TagCreate)),
                 Change::PullRequest {
                     head,
                     base,

@@ -13,7 +13,7 @@ impl BareRepository {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let path = env::temp_dir().join(format!(
-                "bumpthis-gitlab-{}-{}",
+                "bumpthis-forge-push-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -28,10 +28,16 @@ impl BareRepository {
         }
     }
 
-    fn git(&self, protocol: &str, token: &Token, args: &[&str]) -> Result<(), Error> {
+    fn git(
+        &self,
+        protocol: &str,
+        token: &Token,
+        username: &str,
+        args: &[&str],
+    ) -> Result<(), Error> {
         // The helper supplies the token on Git's credential pipe. The caller's
         // checkout, rewrite rules, credential helpers and hooks are never loaded.
-        let helper = r#"!f() { if test "$1" = get; then printf '%s\n' username=oauth2 "password=$BUMPTHIS_GITLAB_PASSWORD"; fi; }; f"#;
+        let helper = r#"!f() { if test "$1" = get; then printf '%s\n' "username=$BUMPTHIS_GIT_USERNAME" "password=$BUMPTHIS_GIT_PASSWORD"; fi; }; f"#;
         let status = Command::new("git")
             .current_dir(&self.0)
             .env_clear()
@@ -40,7 +46,8 @@ impl BareRepository {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", protocol)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("BUMPTHIS_GITLAB_PASSWORD", &token.secret)
+            .env("BUMPTHIS_GIT_USERNAME", username)
+            .env("BUMPTHIS_GIT_PASSWORD", &token.secret)
             .args([
                 "-c",
                 "http.followRedirects=false",
@@ -56,7 +63,7 @@ impl BareRepository {
         if status.success() {
             Ok(())
         } else {
-            Err(Error::Invalid("GitLab branch fast-forward failed"))
+            Err(Error::Invalid("Git branch fast-forward failed"))
         }
     }
 }
@@ -72,8 +79,9 @@ pub(super) fn fast_forward(
     branch: &Branch,
     target: &ObjectId,
     token: &Token,
+    username: &str,
 ) -> Result<(), Error> {
-    transfer("https", url, branch, target, token)
+    transfer("https", url, branch, target, token, username)
 }
 
 fn transfer(
@@ -82,6 +90,7 @@ fn transfer(
     branch: &Branch,
     target: &ObjectId,
     token: &Token,
+    username: &str,
 ) -> Result<(), Error> {
     let scratch = BareRepository::create()?;
     let format = if target.as_str().len() == 64 {
@@ -89,10 +98,16 @@ fn transfer(
     } else {
         "--object-format=sha1"
     };
-    scratch.git(protocol, token, &["init", "--bare", "--template=", format])?;
     scratch.git(
         protocol,
         token,
+        username,
+        &["init", "--bare", "--template=", format],
+    )?;
+    scratch.git(
+        protocol,
+        token,
+        username,
         &[
             "fetch",
             "--no-tags",
@@ -102,7 +117,12 @@ fn transfer(
         ],
     )?;
     let refspec = format!("{}:refs/heads/{}", target.as_str(), branch.as_str());
-    scratch.git(protocol, token, &["push", "--porcelain", url, &refspec])
+    scratch.git(
+        protocol,
+        token,
+        username,
+        &["push", "--porcelain", url, &refspec],
+    )
 }
 
 #[cfg(test)]
@@ -146,6 +166,7 @@ mod tests {
                 &Branch::new("managed").unwrap(),
                 &ObjectId::new(target).unwrap(),
                 &token,
+                "x-token-auth",
             );
             assert_eq!(result.is_ok(), ok);
             assert_eq!(run(&["rev-parse", "refs/heads/managed"]), next);

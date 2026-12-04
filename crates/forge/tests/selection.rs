@@ -51,6 +51,11 @@ fn selects_one_normalized_repository_or_requires_an_override() {
     for (urls, remote, expected) in [
         (vec![https, ssh], None, Some("github.com/org/repo")),
         (
+            vec![("origin", "git@bitbucket.org:Team/Repo.git")],
+            None,
+            Some("bitbucket.org/team/repo"),
+        ),
+        (
             vec![("origin", "git@gitlab.com:Org/Sub/Repo.git")],
             None,
             Some("gitlab.com/org/sub/repo"),

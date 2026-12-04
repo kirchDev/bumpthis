@@ -41,6 +41,7 @@ impl Http for Curl {
             .env_remove("GITHUB_TOKEN")
             .env_remove("GH_TOKEN")
             .env_remove("GITLAB_TOKEN")
+            .env_remove("BITBUCKET_TOKEN")
             .args([
                 "--disable",
                 "--silent",
