@@ -29,3 +29,7 @@ jobs:
       actions: read
       contents: read
     uses: kirchDev/workflows/.github/workflows/_codeql.yml@1d7a1746b99aa4e6c717d044f37ea98d3a8f6bfc # v0.18.0
+    with:
+      # Rust scans with `build-mode: none`, which the body sets for every
+      # language but Go — no toolchain step needed.
+      languages: '["actions", "javascript-typescript", "rust"]'
