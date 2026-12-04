@@ -66,6 +66,8 @@ All planned for the first version:
 - **↩️ Reverts cancel out** — a revert removes the entry it reverts; when nothing is left, there is no bump and no entry.
 - **🤖 Built for agents** — `--json` on every command with a versioned schema, and an MCP server with read-only tools.
 
+Configure bump rules, component paths and tag templates with an optional file at the repository root. See the [configuration reference](docs/2.configuration.md) for all keys and defaults.
+
 ## 🤖 MCP server
 
 `bumpthis mcp` will speak MCP over stdio, so a client such as Claude Code starts it in the project folder:

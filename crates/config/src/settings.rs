@@ -1,0 +1,147 @@
+//! One schema and one set of defaults for all native formats.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component as PathComponent, PathBuf},
+};
+
+use bumpthis_core::{Bump, BumpRules};
+use bumpthis_git::{StableVersion, TagFormat};
+use serde::Deserialize;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub initial_version: StableVersion,
+    /// Template for a release of the repository as a whole.
+    pub tag_template: String,
+    pub rules: BumpRules,
+    pub lint_type_policy: LintTypePolicy,
+    /// Named components, keyed by their name in the config file.
+    pub components: BTreeMap<String, Component>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            initial_version: StableVersion::parse("0.1.0").unwrap(),
+            tag_template: "v{version}".into(),
+            rules: BumpRules::default(),
+            lint_type_policy: LintTypePolicy::default(),
+            components: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Component {
+    pub path: PathBuf,
+    pub tag_template: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LintTypePolicy {
+    #[default]
+    Warn,
+    Error,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
+pub(crate) struct Settings {
+    initial_version: Option<String>,
+    tag_template: Option<String>,
+    breaking_as_minor_before_one: Option<bool>,
+    feature_as_patch_before_one: Option<bool>,
+    type_bumps: BTreeMap<String, String>,
+    lint_type_policy: LintTypePolicy,
+    components: BTreeMap<String, ComponentSettings>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct ComponentSettings {
+    path: Option<PathBuf>,
+    tag_template: Option<String>,
+}
+
+fn bump(value: &str, key: &str) -> Result<Bump, String> {
+    match value {
+        "none" => Ok(Bump::None),
+        "patch" => Ok(Bump::Patch),
+        "minor" => Ok(Bump::Minor),
+        "major" => Ok(Bump::Major),
+        _ => Err(format!(
+            "{key}: unknown bump '{value}', expected none, patch, minor or major"
+        )),
+    }
+}
+
+impl Settings {
+    pub(crate) fn resolve(self) -> Result<Config, String> {
+        let mut config = Config {
+            lint_type_policy: self.lint_type_policy,
+            ..Config::default()
+        };
+        if let Some(version) = self.initial_version {
+            config.initial_version = StableVersion::parse(&version).ok_or_else(|| {
+                format!("initial-version: expected a stable version, got '{version}'")
+            })?;
+        }
+        if let Some(template) = self.tag_template {
+            TagFormat::for_component(None, Some(&template))
+                .map_err(|e| format!("tag-template: {e}"))?;
+            config.tag_template = template;
+        }
+        if let Some(value) = self.breaking_as_minor_before_one {
+            config.rules.breaking_as_minor_before_one = value;
+        }
+        if let Some(value) = self.feature_as_patch_before_one {
+            config.rules.feature_as_patch_before_one = value;
+        }
+        for (kind, value) in self.type_bumps {
+            config
+                .rules
+                .set_type_bump(&kind, bump(&value, &format!("type-bumps.{kind}"))?);
+        }
+        let mut paths = BTreeSet::new();
+        let mut formats = Vec::new();
+        for (name, component) in self.components {
+            if name.trim().is_empty() {
+                return Err("components: expected a nonempty component name".into());
+            }
+            let path = component.path.unwrap_or_else(|| PathBuf::from(&name));
+            if path.as_os_str().is_empty()
+                || path
+                    .components()
+                    .any(|part| !matches!(part, PathComponent::Normal(_) | PathComponent::CurDir))
+            {
+                return Err(format!(
+                    "components.{name}.path: expected a repository-relative path without '..'"
+                ));
+            }
+            let normalized: PathBuf = path
+                .components()
+                .filter(|part| *part != PathComponent::CurDir)
+                .collect();
+            if !paths.insert(normalized) {
+                return Err(format!(
+                    "components.{name}.path: duplicate root {}",
+                    path.display()
+                ));
+            }
+            let tag_template = component
+                .tag_template
+                .unwrap_or_else(|| "{component}-v{version}".into());
+            formats.push(
+                TagFormat::for_component(Some(&name), Some(&tag_template))
+                    .map_err(|e| format!("components.{name}.tag-template: {e}"))?,
+            );
+            config
+                .components
+                .insert(name, Component { path, tag_template });
+        }
+        TagFormat::validate_namespaces(&formats).map_err(|e| e.to_string())?;
+        Ok(config)
+    }
+}

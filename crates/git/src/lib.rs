@@ -1,8 +1,10 @@
 //! Read release state from stable tags reachable from HEAD.
 
+mod files;
 mod merges;
 mod tag;
 
+pub use files::{RootFile, read_root_files};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -109,17 +111,24 @@ impl ReleaseState {
     }
 }
 
-fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
+/// Resolve HEAD once. An unborn branch has no commit to compare against.
+pub fn head_commit(path: &Path) -> Result<Option<String>, Error> {
     let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
     if head.status.code() == Some(1) {
         let reference = output_text(git(path, &["symbolic-ref", "--quiet", "HEAD"])?)?;
         let exists = git(path, &["show-ref", "--exists", reference.trim_end()])?;
         if exists.status.code() == Some(2) {
-            return Ok(HashMap::new());
+            return Ok(None);
         }
         return Err(Error("HEAD does not point to a readable commit".into()));
     }
-    let head = output_text(head)?;
+    Ok(Some(output_text(head)?.trim_end().to_owned()))
+}
+
+fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
+    let Some(head) = head_commit(path)? else {
+        return Ok(HashMap::new());
+    };
     let output = git(
         path,
         &[
