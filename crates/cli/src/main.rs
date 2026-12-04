@@ -36,11 +36,11 @@ enum Command {
     /// Serve read-only tools over MCP on stdin and stdout.
     Mcp,
     /// Predict the next release version and bump kind.
-    Next(repository::RepositoryArgs),
+    Next(prediction::ForecastArgs),
     /// List current and predicted versions for all components.
     Components(components::Args),
     /// Show how each unreleased commit contributes to the next version.
-    Explain(repository::RepositoryArgs),
+    Explain(prediction::ForecastArgs),
     /// Check a PR title or commit message and report its prospective bump.
     Lint(lint::Args),
     /// Diagnose release tags, history, configuration and unreleased commits.
@@ -130,14 +130,17 @@ fn main() -> ExitCode {
             std::io::stdin().lock(),
             std::io::stdout().lock(),
             &[
-                bumpthis_mcp::next_tool(&|request| next::document(request.into()), true),
+                bumpthis_mcp::next_build_tool(&|request| next::document(request.into())),
                 bumpthis_mcp::explain_tool(&|path| {
-                    explain::document(repository::RepositoryArgs {
-                        config_source: None,
-                        path,
-                        component: None,
-                        maintenance: repository::LineArgs::default(),
-                    })
+                    explain::document(
+                        repository::RepositoryArgs {
+                            config_source: None,
+                            path,
+                            component: None,
+                            maintenance: repository::LineArgs::default(),
+                        }
+                        .into(),
+                    )
                 }),
                 bumpthis_mcp::lint_tool(&|request, title| lint::document(request.into(), title)),
                 bumpthis_mcp::impact_tool(&impact::document),

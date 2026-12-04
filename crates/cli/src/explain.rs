@@ -1,8 +1,8 @@
 use bumpthis_core::{Bump, Diagnostic, Rule};
 
 use crate::{
+    prediction::ForecastArgs,
     prediction::{Prediction, predict},
-    repository::RepositoryArgs,
 };
 use serde_json::{Value, json};
 
@@ -66,13 +66,13 @@ fn json_data(prediction: &Prediction) -> Value {
     data
 }
 
-pub fn document(args: RepositoryArgs) -> Result<Value, Value> {
+pub fn document(args: ForecastArgs) -> Result<Value, Value> {
     predict(args, "explain")
         .map(|prediction| crate::output::success_document("explain", json_data(&prediction)))
         .map_err(|error| crate::output::failure_document("explain", &error))
 }
 
-pub fn run(args: RepositoryArgs, json: bool) -> Result<(), Diagnostic> {
+pub fn run(args: ForecastArgs, json: bool) -> Result<(), Diagnostic> {
     let prediction = predict(args, "explain")?;
     if json {
         crate::output::success("explain", json_data(&prediction));

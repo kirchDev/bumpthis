@@ -132,6 +132,7 @@ pub(super) fn import(files: &Files) -> Result<Config, Diagnostic> {
         rules.breaking_as_minor_before_one = package.bump_minor_pre_major;
         rules.feature_as_patch_before_one = package.bump_patch_for_minor_pre_major;
         let component = ComponentSettings {
+            version_scheme: None,
             path: Some(path.into()),
             tag_template: Some(template),
             rules: Some(rules),

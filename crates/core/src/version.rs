@@ -13,9 +13,7 @@ impl StableVersion {
             .split_once('+')
             .map_or((text, None), |(c, b)| (c, Some(b)));
         if let Some(build) = build
-            && !build.split('.').all(|id| {
-                !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
+            && !valid_build_metadata(build)
         {
             return None;
         }
@@ -61,15 +59,7 @@ impl StableVersion {
         let core = self.0.split('+').next().unwrap();
         let mut parts: Vec<_> = core.split('.').collect();
         let number = parts[field];
-        let prefix = number.trim_end_matches('9');
-        let mut next = String::new();
-        if let Some((last, rest)) = prefix.as_bytes().split_last() {
-            next.push_str(str::from_utf8(rest).unwrap());
-            next.push(char::from(last + 1));
-        } else {
-            next.push('1');
-        }
-        next.extend(std::iter::repeat_n('0', number.len() - prefix.len()));
+        let next = increment(number);
         parts[field] = &next;
         parts[field + 1..].fill("0");
         Some(Self(parts.join(".")))
@@ -133,4 +123,23 @@ impl fmt::Display for VersionLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}, {})", self.lower, self.upper)
     }
+}
+
+pub(crate) fn increment(number: &str) -> String {
+    let prefix = number.trim_end_matches('9');
+    let mut next = String::new();
+    if let Some((last, rest)) = prefix.as_bytes().split_last() {
+        next.push_str(str::from_utf8(rest).unwrap());
+        next.push(char::from(last + 1));
+    } else {
+        next.push('1');
+    }
+    next.extend(std::iter::repeat_n('0', number.len() - prefix.len()));
+    next
+}
+
+pub(crate) fn valid_build_metadata(build: &str) -> bool {
+    build
+        .split('.')
+        .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }

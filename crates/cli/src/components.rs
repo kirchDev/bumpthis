@@ -21,6 +21,8 @@ pub struct Args {
     path: PathBuf,
     #[command(flatten)]
     maintenance: LineArgs,
+    #[command(flatten)]
+    build: crate::prediction::BuildArgs,
 }
 
 struct ComponentList {
@@ -33,8 +35,10 @@ fn collect(args: Args) -> Result<ComponentList, Diagnostic> {
     let config = &preview.config;
     crate::repository::report_import(config, None)?;
     let line = args.maintenance.resolve(&args.path, config)?;
-    let (predictions, unassigned) = component_predictions(&args.path, config, line.as_ref(), None)?;
-    for prediction in predictions.values() {
+    let (mut predictions, unassigned) =
+        component_predictions(&args.path, config, line.as_ref(), None, &args.build)?;
+    for prediction in predictions.values_mut() {
+        prediction.select_build(&args.build)?;
         prediction.check_line(line.as_ref())?;
     }
     if let Some(notice) = preview.notice() {
@@ -71,6 +75,7 @@ pub fn document(path: PathBuf) -> Result<Value, Value> {
         path,
         config_source: None,
         maintenance: LineArgs::default(),
+        build: Default::default(),
     };
     collect(args)
         .map(|list| crate::output::success_document("components", list.json_data()))
@@ -85,7 +90,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         for (name, prediction) in list.predictions {
             let current = prediction.state.current_version();
             let bump = prediction.bump;
-            match prediction.version {
+            match prediction.version_text() {
                 Some(version) => println!("{name}  {current} -> {version} ({bump})"),
                 None => println!("{name}  {current}  No release pending. ({bump})"),
             }

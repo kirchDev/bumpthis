@@ -9,6 +9,10 @@ pub struct Repo(pub PathBuf);
 
 impl Repo {
     pub fn new() -> Self {
+        Self::init(&[])
+    }
+
+    pub fn init(options: &[&str]) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "bumpthis-cli-{}-{}",
@@ -17,12 +21,19 @@ impl Repo {
         ));
         fs::create_dir(&path).unwrap();
         let repo = Self(path);
-        repo.git(&["init", "-q", "--template="]);
+        let mut args = vec!["init", "-q", "--template="];
+        args.extend_from_slice(options);
+        repo.git(&args);
         repo
     }
 
     pub fn git(&self, args: &[&str]) -> String {
+        self.git_with_env(args, &[])
+    }
+
+    pub fn git_with_env(&self, args: &[&str], vars: &[(&str, &str)]) -> String {
         let out = Command::new("git")
+            .envs(vars.iter().copied())
             .current_dir(&self.0)
             .env("GIT_CONFIG_GLOBAL", self.0.join("empty.gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")

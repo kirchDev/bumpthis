@@ -19,7 +19,11 @@ impl Default for TagFormat {
 
 impl TagFormat {
     pub fn version(&self, tag: &str) -> Option<StableVersion> {
-        StableVersion::parse(tag.strip_prefix(&self.prefix)?.strip_suffix(&self.suffix)?)
+        StableVersion::parse(self.version_text(tag)?)
+    }
+
+    pub(crate) fn version_text<'a>(&self, tag: &'a str) -> Option<&'a str> {
+        tag.strip_prefix(&self.prefix)?.strip_suffix(&self.suffix)
     }
     /// Diagnose plausible stable release tags, ignoring labels and prereleases.
     pub fn unexpected_tag(&self, tag: &str) -> Option<crate::Error> {

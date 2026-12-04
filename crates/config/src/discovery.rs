@@ -365,6 +365,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
             .or_insert_with(|| Component {
                 path: directory.into(),
                 tag_template: String::new(),
+                version_scheme: config.version_scheme,
                 rules: None,
             });
         if component.path != directory {

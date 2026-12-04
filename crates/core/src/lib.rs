@@ -19,6 +19,9 @@ pub use dependents::{dependency_paths, pending_components};
 mod impact;
 pub use impact::{ChangeImpact, impact_of_change};
 
+mod calendar;
+pub use calendar::{BuildChannel, UtcDate, VersionScheme, snapshot};
+
 mod version;
 pub use version::{StableVersion, VersionLine};
 

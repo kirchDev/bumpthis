@@ -104,6 +104,7 @@ fn inspect(args: RepositoryArgs) -> Result<Report, Diagnostic> {
         component,
         line.as_ref(),
         false,
+        &Default::default(),
     ) {
         Ok(prediction) => {
             if let Err(finding) = prediction.check_line(line.as_ref()) {

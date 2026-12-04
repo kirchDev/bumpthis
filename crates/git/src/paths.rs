@@ -60,7 +60,7 @@ fn changed_paths(directory: &Path, commit: &Commit) -> Result<Vec<PathBuf>, Erro
 /// A single snapshot of reachable commits and tag refs for all component predictions.
 pub struct ComponentHistory<'a> {
     directory: &'a Path,
-    graph: HashMap<String, Commit>,
+    history: crate::History,
     tags: Vec<u8>,
     ownership: Ownership,
 }
@@ -72,7 +72,7 @@ impl<'a> ComponentHistory<'a> {
     ) -> Result<Self, Error> {
         Ok(Self {
             directory,
-            graph: crate::history(directory)?,
+            history: crate::history(directory)?,
             tags: crate::tag_refs(directory)?,
             ownership: Ownership::new(roots),
         })
@@ -101,7 +101,7 @@ impl<'a> ComponentHistory<'a> {
         root: &Path,
         line: Option<&VersionLine>,
     ) -> Result<ReleaseState, Error> {
-        let mut state = read_range(self.directory, format, line, &self.graph, &self.tags)?;
+        let mut state = read_range(self.directory, format, line, &self.history, &self.tags)?;
         self.ownership.retain(&mut state, self.directory, root)?;
         Ok(state)
     }

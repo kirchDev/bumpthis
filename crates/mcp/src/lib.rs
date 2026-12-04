@@ -182,7 +182,28 @@ pub fn lint_tool(run: &dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>) 
     }
 }
 
+pub struct BuildRequest {
+    pub repository: RepositoryRequest,
+    pub prerelease: Option<bumpthis_core::BuildChannel>,
+    pub date: Option<bumpthis_core::UtcDate>,
+}
+
+/// Register next_version with calendar and pre-release build options.
+pub fn next_build_tool(run: &dyn Fn(BuildRequest) -> Result<Value, Value>) -> Tool<'_> {
+    let mut definition = next_definition(true);
+    let properties = &mut definition["inputSchema"]["properties"];
+    properties["prerelease"] = json!({"type":"string","enum":["nightly","snapshot"]});
+    properties["date"] =
+        json!({"type":"string","description":"Explicit UTC date in YYYY-MM-DD format."});
+    Tool {
+        definition,
+        command: "next",
+        run: Handler::Build(run),
+    }
+}
+
 enum Handler<'a> {
+    Build(&'a dyn Fn(BuildRequest) -> Result<Value, Value>),
     Impact(&'a dyn Fn(ImpactRequest) -> Result<Value, Value>),
     Repository(&'a dyn Fn(RepositoryRequest) -> Result<Value, Value>),
     Path(&'a dyn Fn(PathBuf) -> Result<Value, Value>),
@@ -325,14 +346,18 @@ fn repository_tool_definition(name: &str, description: &str, with_lines: bool) -
 /// Register a version prediction, optionally accepting maintenance-line arguments.
 pub fn next_tool(run: &dyn Fn(NextRequest) -> Result<Value, Value>, with_lines: bool) -> Tool<'_> {
     Tool {
-        definition: repository_tool_definition(
-            "next_version",
-            "Predict the next release version from local Git history.",
-            with_lines,
-        ),
+        definition: next_definition(with_lines),
         command: "next",
         run: Handler::Repository(run),
     }
+}
+
+fn next_definition(with_lines: bool) -> Value {
+    repository_tool_definition(
+        "next_version",
+        "Predict the next release version from local Git history.",
+        with_lines,
+    )
 }
 
 fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
@@ -396,6 +421,33 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
         line: arguments["line"].as_str().map(str::to_owned),
     };
     let outcome = match tool.run {
+        Handler::Build(run) => {
+            let channel = arguments["prerelease"].as_str().map(str::parse).transpose();
+            let date = arguments["date"].as_str().map(str::parse).transpose();
+            match (channel, date) {
+                (Ok(prerelease), Ok(date)) => run(BuildRequest {
+                    repository: request,
+                    prerelease,
+                    date,
+                }),
+                (Err(reason), _) => {
+                    return Ok(invalid_arguments(
+                        tool.command,
+                        name,
+                        properties,
+                        format!("prerelease: {reason}"),
+                    ));
+                }
+                (_, Err(reason)) => {
+                    return Ok(invalid_arguments(
+                        tool.command,
+                        name,
+                        properties,
+                        format!("date: {reason}"),
+                    ));
+                }
+            }
+        }
         Handler::Repository(run) => run(request),
         Handler::Path(run) => run(request.path),
         Handler::Lint(lint) => lint(

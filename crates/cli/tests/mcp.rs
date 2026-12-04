@@ -902,3 +902,24 @@ fn proposed_releases_include_dependent_versions() {
     }
     client.disconnect();
 }
+
+#[test]
+fn build_predictions_accept_the_same_date_and_channel_as_the_cli() {
+    let repo = Repo::new();
+    repo.commit("feat: first release");
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for channel in ["nightly", "snapshot"] {
+        let reply = client.next(json!({"prerelease":channel, "date":"2024-02-29"}));
+        let cli = repo.run(
+            "next",
+            &["--prerelease", channel, "--date", "2024-02-29", "--json"],
+        );
+        assert!(cli.status.success(), "{cli:?}");
+        assert_eq!(
+            reply["result"]["structuredContent"],
+            serde_json::from_slice::<Value>(&cli.stdout).unwrap()
+        );
+    }
+    client.disconnect();
+}

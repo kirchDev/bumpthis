@@ -5,7 +5,7 @@ use std::{
     path::{Component as PathComponent, PathBuf},
 };
 
-use bumpthis_core::{Bump, BumpRules, Diagnostic};
+use bumpthis_core::{Bump, BumpRules, Diagnostic, VersionScheme};
 use bumpthis_git::{StableVersion, TagFormat, VersionLine};
 use serde::Deserialize;
 
@@ -19,6 +19,7 @@ pub struct Config {
     /// Internal component names required by each dependent.
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
+    pub version_scheme: VersionScheme,
     pub initial_version: StableVersion,
     /// Template for a release of the repository as a whole.
     pub tag_template: String,
@@ -37,6 +38,7 @@ impl Default for Config {
             include_dev_dependencies: false,
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
+            version_scheme: VersionScheme::default(),
             initial_version: StableVersion::parse("0.1.0").unwrap(),
             tag_template: "v{version}".into(),
             rules: BumpRules::default(),
@@ -48,6 +50,7 @@ impl Default for Config {
 
 #[derive(Clone, Debug)]
 pub struct Component {
+    pub version_scheme: VersionScheme,
     pub path: PathBuf,
     pub rules: Option<BumpRules>,
     pub tag_template: String,
@@ -67,6 +70,7 @@ pub(crate) struct Settings {
     bump_dependents: bool,
     include_dev_dependencies: bool,
     maintenance_branches: BTreeMap<String, String>,
+    version_scheme: VersionScheme,
     initial_version: Option<String>,
     tag_template: Option<String>,
     breaking_as_minor_before_one: Option<bool>,
@@ -79,6 +83,7 @@ pub(crate) struct Settings {
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct ComponentSettings {
+    pub(super) version_scheme: Option<VersionScheme>,
     #[serde(skip)]
     pub(super) rules: Option<BumpRules>,
     pub(super) path: Option<PathBuf>,
@@ -110,6 +115,7 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
 impl Settings {
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
         let mut config = Config {
+            version_scheme: self.version_scheme,
             bump_dependents: self.bump_dependents,
             include_dev_dependencies: self.include_dev_dependencies,
             lint_type_policy: self.lint_type_policy,
@@ -197,6 +203,7 @@ impl Settings {
                 Component {
                     path,
                     tag_template,
+                    version_scheme: component.version_scheme.unwrap_or(config.version_scheme),
                     rules: component.rules,
                 },
             );

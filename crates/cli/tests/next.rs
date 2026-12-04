@@ -174,3 +174,103 @@ fn json_predictions_preserve_the_current_version_even_without_a_release() {
         assert_eq!(data["bump"], bump);
     }
 }
+
+#[test]
+fn calendar_releases_count_only_matching_reachable_stable_tags() {
+    for (date, expected) in [("2026-03-01", "2026.3.11"), ("2026-04-01", "2026.4.0")] {
+        let repo = Repo::new();
+        repo.commit("chore: base");
+        for tag in [
+            "v2026.3.2",
+            "v2026.3.10",
+            "v2026.3.90-rc.1",
+            "api-v2026.3.77",
+        ] {
+            repo.git(&["tag", tag]);
+        }
+        let branch = repo.git(&["branch", "--show-current"]);
+        repo.git(&["switch", "-qc", "side"]);
+        repo.commit("fix: on side branch");
+        repo.git(&["tag", "v2026.3.99"]);
+        repo.git(&["switch", "-q", &branch]);
+        fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'calver'").unwrap();
+        repo.commit("fix: ready to ship");
+        let out = repo.run("next", &["--date", date]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            format!("{expected} (patch)")
+        );
+    }
+}
+
+#[test]
+fn nightly_series_use_the_component_base_utc_day_and_reachable_tags() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("bumpthis.toml"), "[components.api]\nversion-scheme='calver'\ntag-template='r/{version}/api'\n[components.web]").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in [
+        "r/2024.2.0-nightly.20240229.9/api",
+        "r/2024.2.0-nightly.20240228.70/api",
+        "r/2024.2.1-nightly.20240229.80/api",
+        "r/2024.2.0-nightly.20240229.010/api",
+        "r/2024.2.0-nightly.20240229.91+bad+metadata/api",
+        "web-v2024.2.0-nightly.20240229.90",
+    ] {
+        repo.git(&["tag", "-am", "release", tag]);
+    }
+    for dir in ["api", "web"] {
+        fs::create_dir(repo.0.join(dir)).unwrap();
+        fs::write(repo.0.join(dir).join("file"), "change").unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.git_with_env(
+        &["commit", "-qm", "fix: publish"],
+        &[
+            ("GIT_AUTHOR_DATE", "2024-01-08T12:00:00Z"),
+            ("GIT_COMMITTER_DATE", "2024-03-01T01:30:00+02:00"),
+        ],
+    );
+    for (name, args, expected) in [
+        ("api", vec![], "2024.2.0-nightly.20240229.10"),
+        (
+            "api",
+            vec!["--date", "2024-03-01"],
+            "2024.3.0-nightly.20240301.1",
+        ),
+        ("web", vec![], "0.1.0-nightly.20240229.1"),
+    ] {
+        let mut flags = vec!["--prerelease", "nightly", "--component", name, "--json"];
+        flags.extend(args);
+        let out = repo.run("next", &flags);
+        assert!(out.status.success(), "{out:?}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["data"]["nextVersion"], expected);
+        repo.git(&[
+            "tag",
+            &if name == "api" {
+                format!("r/{expected}/api")
+            } else {
+                format!("web-v{expected}")
+            },
+        ]);
+        assert_eq!(repo.run("next", &flags).stdout, out.stdout);
+    }
+}
+
+#[test]
+fn snapshot_uses_the_full_target_id_for_each_supported_git_object_format() {
+    for object_format in ["sha1", "sha256"] {
+        let repo = Repo::init(&["--object-format", object_format]);
+        repo.commit("feat: first release");
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let out = repo.run("explain", &["--prerelease", "snapshot", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            json["data"]["nextVersion"],
+            format!("0.1.0-snapshot.g{head}")
+        );
+    }
+}

@@ -36,20 +36,31 @@ fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
         let baseline = state.last_release.as_ref().map(|r| &r.version);
         let rules = config.rules_for(config.components.get(name));
         let patch = StableVersion::next_release(baseline, &config.initial_version, Bump::Patch);
+        let scheme = config
+            .components
+            .get(name)
+            .map_or(config.version_scheme, |c| c.version_scheme);
+        let projected =
+            |version| crate::prediction::version_for_scheme(version, &state, scheme, None);
+        let patch = projected(patch)?;
         let impact = if touched {
-            state.impact_of_change(
+            let mut impact = state.impact_of_change(
                 &args.path,
                 &request.message,
                 &commit,
                 &config.initial_version,
                 rules,
-            )?
+            )?;
+            impact.before = projected(impact.before)?;
+            impact.after = projected(impact.after)?;
+            impact
         } else {
             let prediction = crate::prediction::Prediction::from_state(
                 state,
                 config,
                 config.components.get(name),
-            );
+                &Default::default(),
+            )?;
             ChangeImpact {
                 before: prediction.version.clone(),
                 after: prediction.version,

@@ -157,6 +157,10 @@ pub struct Commit {
 
 #[derive(Debug)]
 pub struct ReleaseState {
+    /// Target commit and its UTC committer date, before filtering by component.
+    pub target: Option<BuildTarget>,
+    /// Versions and peeled commit IDs in the reachable tag namespace.
+    pub version_tags: Vec<(String, String)>,
     pub last_release: Option<Release>,
     /// All unreleased commits, with each parent before its children.
     pub commits: Vec<Commit>,
@@ -239,13 +243,26 @@ pub fn head_commit(path: &Path) -> Result<Option<String>, Error> {
     Ok(Some(output_text(head)?.trim_end().to_owned()))
 }
 
-fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
+#[derive(Clone, Debug)]
+pub struct BuildTarget {
+    pub id: String,
+    pub utc_date: String,
+}
+
+#[derive(Default)]
+struct History {
+    graph: HashMap<String, Commit>,
+    target: Option<BuildTarget>,
+}
+
+fn history(path: &Path) -> Result<History, Error> {
     let Some(head) = head_commit(path)? else {
-        return Ok(HashMap::new());
+        return Ok(History::default());
     };
-    let output = git(
+    let mut command = git_command()?;
+    let output = capture(
         path,
-        &[
+        command.env("TZ", "UTC0").args([
             "log",
             "-z",
             "--no-show-signature",
@@ -254,16 +271,26 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
             "--no-decorate",
             "--no-patch",
             "--encoding=UTF-8",
-            "--format=%H%x00%h%x00%P%x00%s%x00%B",
-            head.trim_end(),
+            "--date=format-local:%Y-%m-%d",
+            "--format=%H%x00%cd%x00%h%x00%P%x00%s%x00%B",
+            &head,
             "--",
-        ],
+        ]),
     )?;
-    let bytes = output_bytes(output).map_err(|e| e.at(Location::Commit(head)))?;
+    let bytes = output_bytes(output).map_err(|e| e.at(Location::Commit(head.clone())))?;
     let text = String::from_utf8_lossy(&bytes);
     let mut fields = text.split_terminator('\0');
-    let mut graph = HashMap::new();
+    let mut history = History::default();
     while let Some(id) = fields.next() {
+        let date = fields
+            .next()
+            .ok_or_else(|| invalid_object("missing committer date", id))?;
+        if id == head {
+            history.target = Some(BuildTarget {
+                id: head.clone(),
+                utc_date: date.into(),
+            });
+        }
         let short_id = fields
             .next()
             .ok_or_else(|| invalid_object("missing abbreviated Git id", id))?;
@@ -276,7 +303,7 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
         let message = fields
             .next()
             .ok_or_else(|| invalid_object("missing Git commit message", id))?;
-        graph.insert(
+        history.graph.insert(
             id.to_owned(),
             Commit {
                 kind: CommitKind::Ordinary,
@@ -289,7 +316,7 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
             },
         );
     }
-    Ok(graph)
+    Ok(history)
 }
 
 /// List UTF-8 tag names on commits reachable from the checkout, including annotated tags.
@@ -332,13 +359,20 @@ fn tag_refs(path: &Path) -> Result<Vec<u8>, Error> {
     )?)
 }
 
-fn last_release(
+#[derive(Default)]
+struct ReleaseTags {
+    last: Option<Release>,
+    reachable: Vec<(String, String)>,
+}
+
+fn release_tags(
     path: &Path,
     format: &TagFormat,
     line: Option<&VersionLine>,
     tags: &[u8],
     graph: &HashMap<String, Commit>,
-) -> Result<Option<Release>, Error> {
+) -> Result<ReleaseTags, Error> {
+    let mut result = ReleaseTags::default();
     let mut top: Vec<Release> = Vec::new();
     for record in tags.split(|b| *b == b'\n') {
         // A tag outside UTF-8 cannot match a UTF-8 template and a SemVer.
@@ -348,10 +382,11 @@ fn last_release(
         else {
             continue;
         };
-        let Some(version) = format.version(tag) else {
+        let Some(text) = format.version_text(tag) else {
             continue;
         };
-        if line.is_some_and(|line| !line.contains(&version)) {
+        let version = StableVersion::parse(text);
+        if version.is_none() && !text.contains("-nightly.") {
             continue;
         }
         let target = format!("{oid}^{{commit}}");
@@ -364,6 +399,11 @@ fn last_release(
             .trim_end()
             .to_owned();
         if !graph.contains_key(&id) {
+            continue;
+        }
+        result.reachable.push((text.to_owned(), id.clone()));
+        let Some(version) = version else { continue };
+        if line.is_some_and(|line| !line.contains(&version)) {
             continue;
         }
         if let Some(best) = top.first() {
@@ -392,7 +432,8 @@ fn last_release(
         )
         .at(Location::Tag(first.tag.clone())));
     }
-    Ok(top.into_iter().next())
+    result.last = top.into_iter().next();
+    Ok(result)
 }
 
 fn released_history(graph: &HashMap<String, Commit>, release: Option<&Release>) -> HashSet<String> {
@@ -511,12 +552,12 @@ fn checked_baseline(
     line: Option<&VersionLine>,
     graph: &HashMap<String, Commit>,
     tags: &[u8],
-) -> Result<(Option<Release>, HashSet<String>), Error> {
-    let last_release = last_release(path, format, line, tags, graph)?;
-    let released = released_history(graph, last_release.as_ref());
+) -> Result<(ReleaseTags, HashSet<String>), Error> {
+    let tags = release_tags(path, format, line, tags, graph)?;
+    let released = released_history(graph, tags.last.as_ref());
     check_shallow(path, graph, &released)?;
     if let Some(line) = line
-        && last_release.is_none()
+        && tags.last.is_none()
     {
         return Err(Error::new(
             "git.no_release_in_line",
@@ -525,7 +566,7 @@ fn checked_baseline(
         )
         .at(Location::Repository(path.display().to_string())));
     }
-    Ok((last_release, released))
+    Ok((tags, released))
 }
 
 /// Resolve the same baseline as a release preview without classifying pending commits.
@@ -539,8 +580,9 @@ pub fn read_release_baseline_in_line(
     format: &TagFormat,
     line: Option<&VersionLine>,
 ) -> Result<Option<Release>, Error> {
-    let (release, _) = checked_baseline(path, format, line, &history(path)?, &tag_refs(path)?)?;
-    Ok(release)
+    let (release, _) =
+        checked_baseline(path, format, line, &history(path)?.graph, &tag_refs(path)?)?;
+    Ok(release.last)
 }
 
 /// Read the highest stable release reachable from HEAD and its unreleased range.
@@ -563,10 +605,11 @@ fn read_range(
     path: &Path,
     format: &TagFormat,
     line: Option<&VersionLine>,
-    graph: &HashMap<String, Commit>,
+    history: &History,
     tags: &[u8],
 ) -> Result<ReleaseState, Error> {
-    let (last_release, released) = checked_baseline(path, format, line, graph, tags)?;
+    let graph = &history.graph;
+    let (tags, released) = checked_baseline(path, format, line, graph, tags)?;
     let pending = graph
         .iter()
         .filter(|(id, _)| !released.contains(*id))
@@ -575,7 +618,9 @@ fn read_range(
     let mut commits = ordered_range(pending);
     revert::resolve(path, &mut commits, &released)?;
     Ok(ReleaseState {
-        last_release,
+        last_release: tags.last,
+        target: history.target.clone(),
+        version_tags: tags.reachable,
         commits,
     })
 }
