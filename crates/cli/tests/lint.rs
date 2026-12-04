@@ -103,7 +103,9 @@ fn rejects_invalid_messages_with_a_reason_and_parseable_example() {
         assert!(out.stderr.is_empty());
         let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(json["command"], "lint");
-        let error = &json["error"];
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["data"]["valid"], false);
+        let error = &json["data"]["findings"][0];
         assert!(
             error["message"].as_str().unwrap().contains(reason),
             "{error}"
@@ -215,7 +217,7 @@ fn doctor_reports_the_same_type_warning_for_unreleased_commits() {
 }
 
 #[test]
-fn json_failures_keep_a_single_diagnostic_for_policy_and_repository_errors() {
+fn json_separates_policy_findings_from_execution_errors() {
     let dir = Directory::new();
     dir.git(&["init", "-q", "--template="]);
     for (config, message, code, status) in [
@@ -238,6 +240,13 @@ fn json_failures_keep_a_single_diagnostic_for_policy_and_repository_errors() {
         assert!(out.stderr.is_empty(), "{out:?}");
         let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(json["command"], "lint");
-        assert_eq!(json["error"]["code"], code);
+        if status == 1 {
+            assert_eq!(json["ok"], true);
+            assert_eq!(json["data"]["valid"], false);
+            assert_eq!(json["data"]["findings"][0]["code"], code);
+        } else {
+            assert_eq!(json["ok"], false);
+            assert_eq!(json["error"]["code"], code);
+        }
     }
 }

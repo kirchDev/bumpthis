@@ -19,9 +19,10 @@ fn rule_name(rule: Rule) -> &'static str {
     }
 }
 
-pub fn run(args: RepositoryArgs) -> Result<(), Diagnostic> {
+pub fn run(args: RepositoryArgs, json: bool) -> Result<(), Diagnostic> {
     let prediction = predict(args, "explain")?;
     let mut deciding = None;
+    let mut commits = Vec::new();
     for (commit, decision) in prediction
         .state
         .commits
@@ -36,6 +37,17 @@ pub fn run(args: RepositoryArgs) -> Result<(), Diagnostic> {
         }
         let bump = decision.bump;
         let rule = rule_name(decision.rule);
+        if json {
+            commits.push(serde_json::json!({
+                "id": commit.id,
+                "shortId": commit.short_id,
+                "subject": commit.subject,
+                "bump": bump.to_string(),
+                "rule": rule,
+                "conventional": decision.commit.is_ok(),
+            }));
+            continue;
+        }
         let classification = if decision.commit.is_err() && decision.rule != Rule::NonConventional {
             ", non-conventional"
         } else {
@@ -45,6 +57,13 @@ pub fn run(args: RepositoryArgs) -> Result<(), Diagnostic> {
             "{}  {}  {bump} ({rule}{classification})",
             commit.short_id, commit.subject
         );
+    }
+    if json {
+        let mut data = prediction.json_summary();
+        data["commits"] = serde_json::json!(commits);
+        data["decidingCommit"] = serde_json::json!(deciding.map(|commit| &commit.id));
+        crate::output::success("explain", data);
+        return Ok(());
     }
     if let Some(commit) = deciding {
         println!("Deciding commit: {}  {}", commit.short_id, commit.subject);

@@ -4,18 +4,22 @@ mod doctor;
 mod explain;
 mod lint;
 mod next;
+mod output;
 mod prediction;
 mod repository;
 
 use bumpthis_core::{Diagnostic, Location};
-use clap::{Parser, Subcommand, error::ContextKind};
+use clap::{
+    Parser, Subcommand,
+    error::{ContextKind, ErrorKind},
+};
 use std::process::ExitCode;
 
 /// Predicts and explains the next release version from Conventional Commits.
 #[derive(Parser)]
 #[command(name = "bumpthis", version, about)]
 struct Cli {
-    /// Print errors as a JSON document.
+    /// Print the result as one versioned JSON document.
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -34,25 +38,42 @@ enum Command {
     Doctor(repository::RepositoryArgs),
 }
 
-fn failure(command: &str, diagnostic: Diagnostic, json: bool, code: u8) -> ExitCode {
+fn failure(command: &str, diagnostic: Diagnostic, json: bool) -> ExitCode {
     if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "schemaVersion": 1, "command": command, "ok": false, "error": diagnostic,
-            })
-        );
+        output::failure(command, &diagnostic);
     } else {
         eprintln!("{diagnostic}");
     }
-    ExitCode::from(code)
+    ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let mut args: Vec<_> = std::env::args_os().collect();
+    // clap's built-in help subcommand treats trailing flags as subcommand names.
+    // Read the global output mode even if parsing exits early (help or errors).
+    let json_flag = args
+        .iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .position(|arg| arg == "--json");
+    if let Some(position) = json_flag {
+        args[1..=position + 1].rotate_right(1);
+    }
+    let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error) => {
+            let json = json_flag.is_some();
             if !error.use_stderr() {
+                if json {
+                    let data = match error.kind() {
+                        ErrorKind::DisplayVersion => {
+                            serde_json::json!({"version": env!("CARGO_PKG_VERSION")})
+                        }
+                        _ => serde_json::json!({"help": error.to_string()}),
+                    };
+                    output::success("bumpthis", data);
+                    return ExitCode::SUCCESS;
+                }
                 error.exit();
             }
             let argument = error
@@ -68,32 +89,32 @@ fn main() -> ExitCode {
                 "Run `bumpthis --help` to see the supported arguments.",
             )
             .at(Location::Command("bumpthis".into()));
-            // A parse error has no Cli value, including when --json follows the bad argument.
-            let json = std::env::args_os()
-                .skip(1)
-                .take_while(|arg| arg != "--")
-                .any(|arg| arg == "--json");
-            return failure("bumpthis", diagnostic, json, 2);
+            return failure("bumpthis", diagnostic, json);
         }
     };
     match cli.command {
-        Some(Command::Next(args)) => match next::run(args) {
+        Some(Command::Next(args)) => match next::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => failure("next", error, cli.json, 2),
+            Err(error) => failure("next", error, cli.json),
         },
         Some(Command::Lint(args)) => match lint::run(args, cli.json) {
             Ok(status) => status,
-            Err(error) => failure("lint", error, cli.json, 2),
+            Err(error) => failure("lint", error, cli.json),
         },
-        Some(Command::Doctor(args)) => match doctor::run(args) {
+        Some(Command::Doctor(args)) => match doctor::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => failure("doctor", error, cli.json, 2),
+            Err(error) => failure("doctor", error, cli.json),
         },
-        Some(Command::Explain(args)) => match explain::run(args) {
+        Some(Command::Explain(args)) => match explain::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => failure("explain", error, cli.json, 2),
+            Err(error) => failure("explain", error, cli.json),
         },
-        None => ExitCode::SUCCESS,
+        None => {
+            if cli.json {
+                output::success("bumpthis", serde_json::json!({}));
+            }
+            ExitCode::SUCCESS
+        }
     }
 }
 

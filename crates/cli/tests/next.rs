@@ -150,3 +150,27 @@ fn execution_failures_preserve_the_diagnostic_and_exit_two() {
         assert_eq!(doc["error"]["code"], code);
     }
 }
+
+#[test]
+fn json_predictions_preserve_the_current_version_even_without_a_release() {
+    for (message, pending, next, bump) in [
+        ("fix: correct search", true, Some("1.2.4"), "patch"),
+        ("chore: tidy", false, None, "none"),
+    ] {
+        let repo = Repo::new();
+        repo.commit("feat: already released");
+        repo.git(&["tag", "v1.2.3"]);
+        repo.commit(message);
+        let output = repo.run("next", &["--json"]);
+        assert!(output.status.success(), "{output:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["schemaVersion"], 1);
+        assert_eq!(doc["command"], "next");
+        assert_eq!(doc["ok"], true);
+        let data = &doc["data"];
+        assert_eq!(data["currentVersion"], "1.2.3");
+        assert_eq!(data["pending"], pending);
+        assert_eq!(data.get("nextVersion"), Some(&serde_json::json!(next)));
+        assert_eq!(data["bump"], bump);
+    }
+}

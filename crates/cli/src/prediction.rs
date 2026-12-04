@@ -29,6 +29,15 @@ pub struct Prediction {
 }
 
 impl Prediction {
+    pub fn json_summary(&self) -> serde_json::Value {
+        serde_json::json!({
+            "currentVersion": self.state.current_version(),
+            "nextVersion": self.version.as_ref().map(StableVersion::as_str),
+            "pending": self.version.is_some(),
+            "bump": self.report.bump.to_string(),
+        })
+    }
+
     pub fn print_summary(&self) {
         match &self.version {
             Some(version) => println!("{version} ({})", self.report.bump),

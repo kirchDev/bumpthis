@@ -84,3 +84,31 @@ fn reports_no_deciding_commit_when_nothing_is_pending() {
         assert!(stdout.ends_with("No release pending.\n"), "{stdout}");
     }
 }
+
+#[test]
+fn json_explains_each_commit_and_names_the_deciding_commit() {
+    for (message, bump, conventional, pending) in [
+        ("fix: correct search", "patch", true, true),
+        ("edit the guide", "none", false, false),
+    ] {
+        let repo = Repo::new();
+        repo.commit("feat: already released");
+        repo.git(&["tag", "v1.2.3"]);
+        repo.commit(message);
+        let id = repo.git(&["rev-parse", "HEAD"]);
+        let output = repo.run("explain", &["--json"]);
+        assert!(output.status.success(), "{output:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let data = &doc["data"];
+        assert_eq!(doc["command"], "explain");
+        assert_eq!(data["commits"][0]["id"], id);
+        assert_eq!(data["commits"][0]["subject"], message);
+        assert_eq!(data["commits"][0]["conventional"], conventional);
+        assert_eq!(data["commits"][0]["bump"], bump);
+        assert_eq!(
+            data["decidingCommit"],
+            serde_json::json!(pending.then_some(id))
+        );
+        assert_eq!(data["pending"], pending);
+    }
+}
