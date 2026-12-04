@@ -118,10 +118,19 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("explain", error, cli.json),
         },
-        Some(Command::Mcp) => match bumpthis_mcp::serve(
+        Some(Command::Mcp) => match bumpthis_mcp::serve_with_lines(
             std::io::stdin().lock(),
             std::io::stdout().lock(),
-            |path, component| next::document(repository::RepositoryArgs { path, component }),
+            |request| {
+                next::document(repository::RepositoryArgs {
+                    path: request.path,
+                    component: request.component,
+                    maintenance: repository::LineArgs {
+                        branch: request.branch,
+                        line: request.line,
+                    },
+                })
+            },
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,

@@ -6,18 +6,53 @@ use std::path::PathBuf;
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
 
+/// Inputs to the read-only next_version tool.
+pub struct NextRequest {
+    pub path: PathBuf,
+    pub component: Option<String>,
+    pub branch: Option<String>,
+    pub line: Option<String>,
+}
+
 /// Serve until EOF. The caller supplies the CLI's next-version calculation
 /// with its versioned success and failure documents.
 pub fn serve(
+    input: impl BufRead,
+    output: impl Write,
+    next_version: impl Fn(PathBuf, Option<String>) -> Result<Value, Value>,
+) -> io::Result<()> {
+    serve_tool(input, output, next_tool(), |request| {
+        next_version(request.path, request.component)
+    })
+}
+
+/// Serve next_version with explicit maintenance-line selection for detached checkouts.
+pub fn serve_with_lines(
+    input: impl BufRead,
+    output: impl Write,
+    next_version: impl Fn(NextRequest) -> Result<Value, Value>,
+) -> io::Result<()> {
+    let mut tool = next_tool();
+    let schema = &mut tool["inputSchema"];
+    schema["properties"]["branch"] =
+        json!({"type":"string","description":"Source branch name for a detached checkout."});
+    schema["properties"]["line"] =
+        json!({"type":"string","description":"Explicit maintenance range such as [1.0.0, 2.0.0)."});
+    schema["not"] = json!({"required":["branch","line"]});
+    serve_tool(input, output, tool, next_version)
+}
+
+fn serve_tool(
     mut input: impl BufRead,
     mut output: impl Write,
-    next_version: impl Fn(PathBuf, Option<String>) -> Result<Value, Value>,
+    tool: Value,
+    next_version: impl Fn(NextRequest) -> Result<Value, Value>,
 ) -> io::Result<()> {
     let mut initialized = false;
     let mut line = Vec::new();
     while input.read_until(b'\n', &mut line)? != 0 {
         let reply = match serde_json::from_slice::<Value>(&line) {
-            Ok(message) => handle(&message, &mut initialized, &next_version),
+            Ok(message) => handle(&message, &mut initialized, &tool, &next_version),
             Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
         };
         if let Some(reply) = reply {
@@ -37,7 +72,8 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 fn handle(
     message: &Value,
     initialized: &mut bool,
-    next_version: &impl Fn(PathBuf, Option<String>) -> Result<Value, Value>,
+    tool: &Value,
+    next_version: &impl Fn(NextRequest) -> Result<Value, Value>,
 ) -> Option<Value> {
     let id = message.get("id");
     if id.is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64())) {
@@ -85,8 +121,8 @@ fn handle(
         "ping" => json!({}),
         _ if !*initialized => return Some(error(id, -32600, "Initialize the session first")),
         "initialize" => return Some(error(id, -32600, "Session already initialized")),
-        "tools/list" => json!({"tools": [next_tool()]}),
-        "tools/call" => match call(params, next_version) {
+        "tools/list" => json!({"tools": [tool]}),
+        "tools/call" => match call(params, tool, next_version) {
             Ok(result) => result,
             Err(reason) => return Some(error(id, -32602, reason)),
         },
@@ -112,7 +148,8 @@ fn next_tool() -> Value {
 
 fn call(
     params: &Value,
-    next_version: &impl Fn(PathBuf, Option<String>) -> Result<Value, Value>,
+    tool: &Value,
+    next_version: &impl Fn(NextRequest) -> Result<Value, Value>,
 ) -> Result<Value, &'static str> {
     if params["name"] != "next_version" {
         return Err("Expected tool name next_version");
@@ -122,16 +159,23 @@ fn call(
         let args = arguments
             .as_object()
             .ok_or("Expected an object for arguments")?;
-        if args
-            .iter()
-            .any(|(key, value)| !matches!(key.as_str(), "path" | "component") || !value.is_string())
-        {
-            return Err("next_version accepts optional path and component strings");
+        if args.iter().any(|(key, value)| {
+            tool["inputSchema"]["properties"].get(key).is_none() || !value.is_string()
+        }) {
+            return Err("Expected string values for the listed next_version arguments");
         }
+    }
+    if arguments.get("branch").is_some() && arguments.get("line").is_some() {
+        return Err("Supply either branch or line.");
     }
     let path = arguments["path"].as_str().unwrap_or(".");
     let component = arguments["component"].as_str().map(str::to_owned);
-    let (document, failed) = match next_version(path.into(), component) {
+    let (document, failed) = match next_version(NextRequest {
+        path: path.into(),
+        component,
+        branch: arguments["branch"].as_str().map(str::to_owned),
+        line: arguments["line"].as_str().map(str::to_owned),
+    }) {
         Ok(document) => (document, false),
         Err(document) => (document, true),
     };

@@ -41,7 +41,9 @@ pub fn run(args: Args, json: bool) -> Result<ExitCode, Diagnostic> {
         return Ok(rejected(warning, json));
     }
     let stage = if in_repository {
-        let baseline = bumpthis_git::read_release_baseline(&repo.path, &format)?;
+        let line = repo.maintenance.resolve(&repo.path, &config)?;
+        let baseline =
+            bumpthis_git::read_release_baseline_in_line(&repo.path, &format, line.as_ref())?;
         Some(baseline.map_or(VersionStage::BelowOne, |r| r.version.stage()))
     } else {
         None

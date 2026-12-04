@@ -2,7 +2,7 @@ use std::process::ExitCode;
 
 use crate::{lint::print_warning, repository::RepositoryArgs};
 use bumpthis_core::{Bump, Diagnostic, Location, lint_message};
-use bumpthis_git::{StableVersion, TagFormat, reachable_tags};
+use bumpthis_git::{TagFormat, reachable_tags};
 
 pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
     let mut report = Report::default();
@@ -57,12 +57,19 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    match args.selected_history(&preview.config, &format, component) {
-        Ok(state) => report.check_range(state, &preview.config.rules),
+    let line = args.maintenance.resolve(&args.path, &preview.config)?;
+    match args.selected_history(&preview.config, &format, component, line.as_ref()) {
+        Ok(state) => {
+            let prediction = crate::prediction::Prediction::from_state(state, &preview.config);
+            if let Err(finding) = prediction.check_line(line.as_ref()) {
+                report.findings.push(finding);
+            }
+            report.check_range(prediction);
+        }
         Err(mut finding)
             if matches!(
                 finding.code,
-                "git.incomplete_history" | "git.ambiguous_release"
+                "git.incomplete_history" | "git.ambiguous_release" | "git.no_release_in_line"
             ) =>
         {
             finding
@@ -86,14 +93,13 @@ struct Report {
 }
 
 impl Report {
-    fn check_range(&mut self, state: bumpthis_git::ReleaseState, rules: &bumpthis_core::BumpRules) {
+    fn check_range(&mut self, prediction: crate::prediction::Prediction) {
+        let state = prediction.state;
         if state.last_release.is_none() {
             self.information
                 .push("No matching release tag. The next release is a first release.");
         }
-        let current =
-            StableVersion::parse(state.current_version()).expect("validated release version");
-        let report = state.bump(current.stage(), rules);
+        let report = prediction.report;
         if report.bump == Bump::None {
             self.information
                 .push("The unreleased range produces no bump under the configured rules.");

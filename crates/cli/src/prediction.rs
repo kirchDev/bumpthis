@@ -1,16 +1,19 @@
 use bumpthis_config::Config;
-use bumpthis_core::{BumpReport, Diagnostic};
-use bumpthis_git::{ReleaseState, StableVersion};
+use bumpthis_core::{BumpReport, Diagnostic, Location};
+use bumpthis_git::{ReleaseState, StableVersion, VersionLine};
 
 use crate::repository::RepositoryArgs;
 
 pub fn predict(args: RepositoryArgs, command: &str) -> Result<Prediction, Diagnostic> {
     let preview = bumpthis_config::load_preview(&args.path)?;
-    let state = args.history(&preview.config, command)?;
+    let line = args.maintenance.resolve(&args.path, &preview.config)?;
+    let state = args.history(&preview.config, command, line.as_ref())?;
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    Ok(Prediction::from_state(state, &preview.config))
+    let prediction = Prediction::from_state(state, &preview.config);
+    prediction.check_line(line.as_ref())?;
+    Ok(prediction)
 }
 
 pub struct Prediction {
@@ -33,6 +36,30 @@ impl Prediction {
             report,
             version,
         }
+    }
+
+    pub fn check_line(&self, line: Option<&VersionLine>) -> Result<(), Diagnostic> {
+        if let (Some(line), Some(next)) = (line, &self.version)
+            && !line.contains(next)
+        {
+            let deciding = self
+                .report
+                .commits
+                .iter()
+                .find(|commit| commit.bump == self.report.bump)
+                .expect("a release bump has a deciding commit");
+            return Err(Diagnostic::new(
+                "release.out_of_line",
+                format!(
+                    "Release blocked: the {} bump would move {} to {next}, outside {line}.",
+                    self.report.bump,
+                    self.state.current_version()
+                ),
+                "Move the out-of-line change to a branch that supports its release.",
+            )
+            .at(Location::Commit(deciding.id.clone())));
+        }
+        Ok(())
     }
 
     pub fn json_summary(&self) -> serde_json::Value {

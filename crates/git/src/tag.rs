@@ -85,6 +85,47 @@ impl fmt::Display for StableVersion {
     }
 }
 
+/// Half-open interval of stable releases, compared by SemVer precedence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionLine {
+    lower: StableVersion,
+    upper: StableVersion,
+}
+
+impl VersionLine {
+    pub fn parse(text: &str) -> Option<Self> {
+        let (lower, upper) = text
+            .trim()
+            .strip_prefix('[')?
+            .strip_suffix(')')?
+            .split_once(',')?;
+        let bound = |text: &str| {
+            let mut version = StableVersion::parse(text.trim())?;
+            // Build metadata has no effect on interval membership or equality.
+            if let Some(end) = version.0.find('+') {
+                version.0.truncate(end);
+            }
+            Some(version)
+        };
+        let lower = bound(lower)?;
+        let upper = bound(upper)?;
+        lower
+            .precedence(&upper)
+            .is_lt()
+            .then_some(Self { lower, upper })
+    }
+
+    pub fn contains(&self, version: &StableVersion) -> bool {
+        !version.precedence(&self.lower).is_lt() && version.precedence(&self.upper).is_lt()
+    }
+}
+
+impl fmt::Display for VersionLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}, {})", self.lower, self.upper)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TagFormat {
     prefix: String,

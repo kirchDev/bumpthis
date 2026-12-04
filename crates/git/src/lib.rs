@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-pub use tag::{StableVersion, TagFormat};
+pub use tag::{StableVersion, TagFormat, VersionLine};
 
 fn file_error(path: &Path, cause: std::io::Error, suggestion: &str) -> Error {
     Error::new("git.file_access", cause.to_string(), suggestion)
@@ -190,6 +190,19 @@ impl ReleaseState {
     }
 }
 
+/// Read the full branch name, or None when HEAD is detached.
+pub fn current_branch(path: &Path) -> Result<Option<String>, Error> {
+    let result = git(path, &["symbolic-ref", "--quiet", "HEAD"])?;
+    if result.output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let reference = output_text(result)?;
+    Ok(reference
+        .trim_end_matches('\n')
+        .strip_prefix("refs/heads/")
+        .map(str::to_owned))
+}
+
 /// Resolve HEAD once. An unborn branch has no commit to compare against.
 pub fn head_commit(path: &Path) -> Result<Option<String>, Error> {
     let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
@@ -298,13 +311,14 @@ fn tag_refs(path: &Path) -> Result<Vec<u8>, Error> {
 fn last_release(
     path: &Path,
     format: &TagFormat,
+    line: Option<&VersionLine>,
     tags: &[u8],
     graph: &HashMap<String, Commit>,
 ) -> Result<Option<Release>, Error> {
     let mut top: Vec<Release> = Vec::new();
-    for line in tags.split(|b| *b == b'\n') {
+    for record in tags.split(|b| *b == b'\n') {
         // A tag outside UTF-8 cannot match a UTF-8 template and a SemVer.
-        let Some((oid, tag)) = str::from_utf8(line)
+        let Some((oid, tag)) = str::from_utf8(record)
             .ok()
             .and_then(|line| line.split_once('\0'))
         else {
@@ -313,6 +327,9 @@ fn last_release(
         let Some(version) = format.version(tag) else {
             continue;
         };
+        if line.is_some_and(|line| !line.contains(&version)) {
+            continue;
+        }
         let target = format!("{oid}^{{commit}}");
         let peeled = git(path, &["rev-parse", "--verify", "--quiet", &target])?;
         if peeled.output.status.code() == Some(1) {
@@ -467,24 +484,53 @@ fn ordered_range(mut graph: HashMap<String, Commit>) -> Vec<Commit> {
 fn checked_baseline(
     path: &Path,
     format: &TagFormat,
+    line: Option<&VersionLine>,
     graph: &HashMap<String, Commit>,
     tags: &[u8],
 ) -> Result<(Option<Release>, HashSet<String>), Error> {
-    let last_release = last_release(path, format, tags, graph)?;
+    let last_release = last_release(path, format, line, tags, graph)?;
     let released = released_history(graph, last_release.as_ref());
     check_shallow(path, graph, &released)?;
+    if let Some(line) = line
+        && last_release.is_none()
+    {
+        return Err(Error::new(
+            "git.no_release_in_line",
+            format!("No reachable stable release tag matches the tag template in {line}."),
+            "Fetch the release tags and check the branch, configured range and tag template.",
+        )
+        .at(Location::Repository(path.display().to_string())));
+    }
     Ok((last_release, released))
 }
 
 /// Resolve the same baseline as a release preview without classifying pending commits.
 pub fn read_release_baseline(path: &Path, format: &TagFormat) -> Result<Option<Release>, Error> {
-    let (release, _) = checked_baseline(path, format, &history(path)?, &tag_refs(path)?)?;
+    read_release_baseline_in_line(path, format, None)
+}
+
+/// Resolve a release baseline within the selected maintenance line.
+pub fn read_release_baseline_in_line(
+    path: &Path,
+    format: &TagFormat,
+    line: Option<&VersionLine>,
+) -> Result<Option<Release>, Error> {
+    let (release, _) = checked_baseline(path, format, line, &history(path)?, &tag_refs(path)?)?;
     Ok(release)
 }
 
 /// Read the highest stable release reachable from HEAD and its unreleased range.
 pub fn read_release_state(path: &Path, format: &TagFormat) -> Result<ReleaseState, Error> {
-    let mut state = read_range(path, format, &history(path)?, &tag_refs(path)?)?;
+    read_release_state_in_line(path, format, None)
+}
+
+/// Read the unreleased commits relative to the highest reachable tag in a line.
+pub fn read_release_state_in_line(
+    path: &Path,
+    format: &TagFormat,
+    line: Option<&VersionLine>,
+) -> Result<ReleaseState, Error> {
+    let mut state = read_range(path, format, line, &history(path)?, &tag_refs(path)?)?;
     merges::classify(path, &mut state.commits)?;
     Ok(state)
 }
@@ -492,10 +538,11 @@ pub fn read_release_state(path: &Path, format: &TagFormat) -> Result<ReleaseStat
 fn read_range(
     path: &Path,
     format: &TagFormat,
+    line: Option<&VersionLine>,
     graph: &HashMap<String, Commit>,
     tags: &[u8],
 ) -> Result<ReleaseState, Error> {
-    let (last_release, released) = checked_baseline(path, format, graph, tags)?;
+    let (last_release, released) = checked_baseline(path, format, line, graph, tags)?;
     let pending = graph
         .iter()
         .filter(|(id, _)| !released.contains(*id))

@@ -257,3 +257,29 @@ fn component_selection_and_tool_errors_preserve_cli_diagnostics() {
     }
     client.disconnect();
 }
+
+#[test]
+fn detached_predictions_accept_the_source_branch_or_range() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[maintenance-branches]\n'old/*' = '[1.0.0,2.0.0)'",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.1.0"]);
+    repo.git(&["tag", "v2.0.0"]);
+    repo.commit("fix: backport");
+    repo.git(&["checkout", "--detach"]);
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for arguments in [json!({"branch":"old/v1"}), json!({"line":"[1.0.0, 2.0.0)"})] {
+        let reply = client.next(arguments);
+        assert_eq!(
+            reply["result"]["structuredContent"]["data"]["nextVersion"], "1.1.1",
+            "{reply}"
+        );
+    }
+    client.disconnect();
+}

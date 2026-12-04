@@ -6,8 +6,8 @@ use std::{
 };
 
 use crate::{
-    Commit, CommitKind, Error, ReleaseState, TagFormat, git, merges::MergeReader, output_bytes,
-    read_range,
+    Commit, CommitKind, Error, ReleaseState, TagFormat, VersionLine, git, merges::MergeReader,
+    output_bytes, read_range,
 };
 
 fn normalized(root: &Path) -> PathBuf {
@@ -84,7 +84,16 @@ impl<'a> ComponentHistory<'a> {
     }
 
     pub fn read(&mut self, format: &TagFormat, root: &Path) -> Result<ReleaseState, Error> {
-        let mut state = read_range(self.directory, format, &self.graph, &self.tags)?;
+        self.read_in_line(format, root, None)
+    }
+
+    pub fn read_in_line(
+        &mut self,
+        format: &TagFormat,
+        root: &Path,
+        line: Option<&VersionLine>,
+    ) -> Result<ReleaseState, Error> {
+        let mut state = read_range(self.directory, format, line, &self.graph, &self.tags)?;
         self.ownership.retain(&mut state, self.directory, root)?;
         Ok(state)
     }

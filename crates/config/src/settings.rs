@@ -6,11 +6,12 @@ use std::{
 };
 
 use bumpthis_core::{Bump, BumpRules, Diagnostic};
-use bumpthis_git::{StableVersion, TagFormat};
+use bumpthis_git::{StableVersion, TagFormat, VersionLine};
 use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub initial_version: StableVersion,
     /// Template for a release of the repository as a whole.
     pub tag_template: String,
@@ -23,6 +24,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            maintenance_branches: BTreeMap::new(),
             initial_version: StableVersion::parse("0.1.0").unwrap(),
             tag_template: "v{version}".into(),
             rules: BumpRules::default(),
@@ -49,6 +51,7 @@ pub enum LintTypePolicy {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    maintenance_branches: BTreeMap<String, String>,
     initial_version: Option<String>,
     tag_template: Option<String>,
     breaking_as_minor_before_one: Option<bool>,
@@ -118,6 +121,18 @@ impl Settings {
                 .rules
                 .set_type_bump(&kind, bump(&value, &format!("type-bumps.{kind}"))?);
         }
+        for (pattern, range) in self.maintenance_branches {
+            let line = VersionLine::parse(&range)
+                .filter(|_| !pattern.trim().is_empty())
+                .ok_or_else(|| {
+                    Diagnostic::new(
+                        "config.invalid_setting",
+                        format!("maintenance-branches.{pattern}: invalid pattern or range '{range}'"),
+                        "Map a nonempty branch pattern to an increasing range such as [1.0.0, 2.0.0).",
+                    )
+                })?;
+            config.maintenance_branches.insert(pattern, line);
+        }
         let mut paths = BTreeSet::new();
         let mut formats = Vec::new();
         for (name, component) in self.components {
@@ -164,5 +179,49 @@ impl Settings {
         }
         TagFormat::validate_namespaces(&formats)?;
         Ok(config)
+    }
+}
+
+/// Match a whole branch name. Each star spans any sequence of characters.
+fn matches_branch(pattern: &str, branch: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap();
+    let Some(last) = parts.next_back() else {
+        return first == branch;
+    };
+    let Some(mut middle) = branch
+        .strip_prefix(first)
+        .and_then(|s| s.strip_suffix(last))
+    else {
+        return false;
+    };
+    for part in parts {
+        let Some((_, rest)) = middle.split_once(part) else {
+            return false;
+        };
+        middle = rest;
+    }
+    true
+}
+
+impl Config {
+    pub fn branch_line(&self, branch: &str) -> Result<Option<&VersionLine>, Diagnostic> {
+        let mut matches = self
+            .maintenance_branches
+            .iter()
+            .filter(|(pattern, _)| matches_branch(pattern, branch));
+        let Some((pattern, line)) = matches.next() else {
+            return Ok(None);
+        };
+        if let Some((other_pattern, other)) = matches.find(|(_, other)| *other != line) {
+            return Err(Diagnostic::new(
+                "config.conflicting_lines",
+                format!(
+                    "Branch '{branch}' matches both '{pattern}' ({line}) and '{other_pattern}' ({other})."
+                ),
+                "Adjust the maintenance-branches patterns so the branch selects one version range.",
+            ));
+        }
+        Ok(Some(line))
     }
 }

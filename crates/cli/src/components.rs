@@ -1,34 +1,43 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use bumpthis_core::Diagnostic;
-use bumpthis_git::{TagFormat, read_release_state};
+use bumpthis_git::{TagFormat, read_release_state_in_line};
 
-use crate::{prediction::Prediction, repository::component_history};
+use crate::{
+    prediction::Prediction,
+    repository::{LineArgs, component_history},
+};
 
 #[derive(clap::Args)]
 pub struct Args {
     /// Repository to inspect.
     #[arg(long, default_value = ".")]
     path: PathBuf,
+    #[command(flatten)]
+    maintenance: LineArgs,
 }
 
 pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let preview = bumpthis_config::load_preview(&args.path)?;
     let config = &preview.config;
+    let line = args.maintenance.resolve(&args.path, config)?;
     let mut predictions = Vec::new();
     let mut unassigned = BTreeSet::new();
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
-        let state = read_release_state(&args.path, &format)?;
+        let state = read_release_state_in_line(&args.path, &format, line.as_ref())?;
         predictions.push((".", Prediction::from_state(state, config)));
     } else {
         let mut history = component_history(&args.path, config)?;
         for (name, settings) in &config.components {
             let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
-            let state = history.read(&format, &settings.path)?;
+            let state = history.read_in_line(&format, &settings.path, line.as_ref())?;
             predictions.push((name.as_str(), Prediction::from_state(state, config)));
         }
         unassigned = history.unassigned().clone();
+    }
+    for (_, prediction) in &predictions {
+        prediction.check_line(line.as_ref())?;
     }
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");

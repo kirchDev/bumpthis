@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{Diagnostic, Location};
-use bumpthis_git::{ComponentHistory, ReleaseState, TagFormat, read_release_state};
+use bumpthis_git::{
+    ComponentHistory, ReleaseState, TagFormat, VersionLine, read_release_state_in_line,
+};
 
 #[derive(clap::Args)]
 pub struct RepositoryArgs {
@@ -12,6 +14,66 @@ pub struct RepositoryArgs {
     /// Name of the configured component to inspect.
     #[arg(long)]
     pub component: Option<String>,
+    #[command(flatten)]
+    pub maintenance: LineArgs,
+}
+
+#[derive(clap::Args)]
+pub struct LineArgs {
+    /// Branch name to use for line selection when HEAD is detached.
+    #[arg(long, conflicts_with = "line")]
+    pub branch: Option<String>,
+    /// Explicit maintenance range, e.g. "[1.0.0, 2.0.0)".
+    #[arg(long)]
+    pub line: Option<String>,
+}
+
+impl LineArgs {
+    pub fn resolve(&self, path: &Path, config: &Config) -> Result<Option<VersionLine>, Diagnostic> {
+        if config.maintenance_branches.is_empty() && self.line.is_none() && self.branch.is_none() {
+            return Ok(None);
+        }
+        let explicit = match &self.line {
+            Some(text) => Some(VersionLine::parse(text).ok_or_else(|| {
+                Diagnostic::new(
+                    "cli.invalid_line",
+                    format!("Invalid maintenance range '{text}'."),
+                    "Pass an increasing stable version range such as --line '[1.0.0, 2.0.0)'.",
+                )
+            })?),
+            None => None,
+        };
+        let current = bumpthis_git::current_branch(path)?;
+        if let (Some(actual), Some(requested)) = (&current, &self.branch)
+            && actual != requested
+        {
+            return Err(Diagnostic::new(
+                "cli.branch_mismatch",
+                format!("HEAD is on '{actual}', but --branch names '{requested}'."),
+                "Use the checked-out branch or supply --branch with a detached HEAD.",
+            ));
+        }
+        let Some(branch) = current.as_ref().or(self.branch.as_ref()) else {
+            return explicit.map(Some).ok_or_else(|| {
+                Diagnostic::new(
+                    "release.detached_head",
+                    "HEAD is detached and maintenance branches are configured.",
+                    "Pass --branch with the source branch name or --line with an explicit range.",
+                )
+            });
+        };
+        let configured = config.branch_line(branch)?;
+        if let (Some(configured), Some(explicit)) = (configured, &explicit)
+            && configured != explicit
+        {
+            return Err(Diagnostic::new(
+                "config.conflicting_lines",
+                format!("Branch '{branch}' selects {configured}, but --line selects {explicit}."),
+                "Use the range configured for the checked-out branch.",
+            ));
+        }
+        Ok(explicit.or_else(|| configured.cloned()))
+    }
 }
 
 fn select_component<'a>(
@@ -59,9 +121,14 @@ impl RepositoryArgs {
         }
     }
 
-    pub fn history(&self, config: &Config, command: &str) -> Result<ReleaseState, Diagnostic> {
+    pub fn history(
+        &self,
+        config: &Config,
+        command: &str,
+        line: Option<&VersionLine>,
+    ) -> Result<ReleaseState, Diagnostic> {
         let (format, component) = self.select(config, command)?;
-        self.selected_history(config, &format, component)
+        self.selected_history(config, &format, component, line)
     }
 
     pub fn selected_history(
@@ -69,10 +136,13 @@ impl RepositoryArgs {
         config: &Config,
         format: &TagFormat,
         component: Option<&Component>,
+        line: Option<&VersionLine>,
     ) -> Result<ReleaseState, Diagnostic> {
         match component {
-            Some(settings) => component_history(&self.path, config)?.read(format, &settings.path),
-            None => read_release_state(&self.path, format),
+            Some(settings) => {
+                component_history(&self.path, config)?.read_in_line(format, &settings.path, line)
+            }
+            None => read_release_state_in_line(&self.path, format, line),
         }
     }
 }
