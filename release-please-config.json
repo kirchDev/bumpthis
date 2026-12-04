@@ -1,14 +1,48 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "release-type": "node",
-  "include-component-in-tag": false,
+  "release-type": "rust",
+  "include-component-in-tag": true,
   "include-v-in-tag": true,
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": false,
   "packages": {
-    ".": {
-      "package-name": "scaffold",
-      "changelog-path": "CHANGELOG.md"
+    "crates/cli": {
+      "component": "bumpthis",
+      "package-name": "bumpthis",
+      "include-component-in-tag": false
+    },
+    "crates/config": {
+      "component": "bumpthis-config",
+      "package-name": "bumpthis-config"
+    },
+    "crates/core": {
+      "component": "bumpthis-core",
+      "package-name": "bumpthis-core"
+    },
+    "crates/git": {
+      "component": "bumpthis-git",
+      "package-name": "bumpthis-git"
+    },
+    "crates/mcp": {
+      "component": "bumpthis-mcp",
+      "package-name": "bumpthis-mcp"
     }
-  }
+  },
+  "plugins": [
+    {
+      "type": "cargo-workspace",
+      "merge": false
+    },
+    {
+      "type": "linked-versions",
+      "groupName": "bumpthis",
+      "components": [
+        "bumpthis",
+        "bumpthis-config",
+        "bumpthis-core",
+        "bumpthis-git",
+        "bumpthis-mcp"
+      ]
+    }
+  ]
 }
