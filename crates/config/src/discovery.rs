@@ -85,6 +85,14 @@ struct Workspace {
     package: Option<Package>,
 }
 
+impl Workspace {
+    fn patterns(self) -> Vec<String> {
+        let mut patterns = self.members;
+        patterns.extend(self.exclude.into_iter().map(|p| format!("!{p}")));
+        patterns
+    }
+}
+
 #[derive(Deserialize)]
 struct Python {
     project: Option<Package>,
@@ -144,9 +152,13 @@ fn member_paths(
 ) -> Result<BTreeSet<String>, Diagnostic> {
     let mut paths = BTreeSet::new();
     for (name, file) in roots {
-        if let Some(members) = declared_members(root, commit, "", name, source(name, file)?)? {
-            paths.extend(members);
-        }
+        paths.extend(declared_members(
+            root,
+            commit,
+            "",
+            name,
+            source(name, file)?,
+        )?);
     }
     Ok(paths)
 }
@@ -158,15 +170,13 @@ pub(crate) fn declared_members(
     prefix: &str,
     name: &str,
     text: &str,
-) -> Result<Option<BTreeSet<String>>, Diagnostic> {
+) -> Result<BTreeSet<String>, Diagnostic> {
     let (patterns, manifest) = match name {
         "Cargo.toml" => {
             let w = toml::from_str::<Cargo>(text)
                 .map_err(|e| invalid(name, e))?
                 .workspace;
-            let mut patterns = w.members;
-            patterns.extend(w.exclude.into_iter().map(|p| format!("!{p}")));
-            (patterns, "Cargo.toml")
+            (w.patterns(), "Cargo.toml")
         }
         "package.json" => {
             let patterns = match serde_json::from_str::<Npm>(text)
@@ -175,7 +185,7 @@ pub(crate) fn declared_members(
             {
                 Some(NpmWorkspaces::List(p)) => p,
                 Some(NpmWorkspaces::Object(w)) => w.packages,
-                None => return Ok(None),
+                None => return Ok(BTreeSet::new()),
             };
             (patterns, "package.json")
         }
@@ -185,8 +195,49 @@ pub(crate) fn declared_members(
                 .packages,
             "package.json",
         ),
-        _ => return Ok(None),
+        _ => return Ok(BTreeSet::new()),
     };
+    resolve_member_patterns(root, commit, prefix, name, patterns, manifest)
+}
+
+/// Only uv's lock uses the workspace declaration in pyproject.toml.
+pub(crate) fn uv_workspace_members(
+    root: &Path,
+    head: &str,
+    prefix: &str,
+    text: &str,
+) -> Result<BTreeSet<String>, Diagnostic> {
+    let path = format!("{prefix}pyproject.toml");
+    let document: toml::Table = toml::from_str(text).map_err(|e| invalid(&path, e))?;
+    let Some(workspace) = document
+        .get("tool")
+        .and_then(|tool| tool.get("uv"))
+        .and_then(|uv| uv.get("workspace"))
+    else {
+        return Ok(BTreeSet::new());
+    };
+    let workspace: Workspace = workspace
+        .clone()
+        .try_into()
+        .map_err(|e| invalid(&path, e))?;
+    resolve_member_patterns(
+        root,
+        Some(head),
+        prefix,
+        &path,
+        workspace.patterns(),
+        "pyproject.toml",
+    )
+}
+
+fn resolve_member_patterns(
+    root: &Path,
+    commit: Option<&str>,
+    prefix: &str,
+    name: &str,
+    patterns: Vec<String>,
+    manifest: &str,
+) -> Result<BTreeSet<String>, Diagnostic> {
     let patterns = if manifest == "package.json" {
         npm_patterns(patterns, name)?
     } else {
@@ -213,21 +264,20 @@ pub(crate) fn declared_members(
             ));
         }
         has_member |= magic == "top,glob";
-        for filename in [manifest, "pyproject.toml"] {
-            specs.push(format!(":({magic}){prefix}{dir}/{filename}"));
+        specs.push(format!(":({magic}){prefix}{dir}/{manifest}"));
+        if manifest != "pyproject.toml" {
+            specs.push(format!(":({magic}){prefix}{dir}/pyproject.toml"));
         }
     }
     if has_member {
         if manifest == "package.json" {
             specs.push(":(top,glob,exclude)**/node_modules/**".into());
         }
-        return Ok(Some(
-            bumpthis_git::workspace_paths(root, commit, &specs)?
-                .into_iter()
-                .collect(),
-        ));
+        return Ok(bumpthis_git::workspace_paths(root, commit, &specs)?
+            .into_iter()
+            .collect());
     }
-    Ok(Some(BTreeSet::new()))
+    Ok(BTreeSet::new())
 }
 
 /// Read member contents only after the workspace declarations select their paths.

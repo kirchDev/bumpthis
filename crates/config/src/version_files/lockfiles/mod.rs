@@ -91,7 +91,7 @@ fn workspace_members(
     manifest: &str,
     lock: &str,
     sources: &Sources,
-) -> Result<Option<BTreeSet<String>>, Diagnostic> {
+) -> Result<BTreeSet<String>, Diagnostic> {
     let dir = dir
         .to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/");
@@ -100,7 +100,7 @@ fn workspace_members(
     } else {
         format!("{dir}/")
     };
-    if lock.ends_with("pnpm-lock.yaml") {
+    if lock == "pnpm-lock.yaml" {
         let config = format!("{prefix}pnpm-workspace.yaml");
         let files = read_root_files(root, head, &[&config])?;
         if let Some(RootFile::Regular(bytes)) = files.get(&config) {
@@ -114,10 +114,14 @@ fn workspace_members(
                 text,
             );
         }
+        return Ok(BTreeSet::new());
     }
     let Some(text) = sources.get(&format!("{prefix}{manifest}")) else {
-        return Ok(None);
+        return Ok(BTreeSet::new());
     };
+    if lock == "uv.lock" {
+        return crate::discovery::uv_workspace_members(root, head, &prefix, text);
+    }
     crate::discovery::declared_members(root, Some(head), &prefix, manifest, text)
 }
 
@@ -178,14 +182,12 @@ pub fn plan_lockfiles(
                 if files.contains_key(&key) {
                     if Some(dir) != path.parent() {
                         if !memberships.contains_key(&key) {
-                            let name = path.file_name().unwrap().to_str().unwrap();
-                            let members = workspace_members(root, head, dir, name, &key, sources)?;
+                            let filename = path.file_name().unwrap().to_str().unwrap();
+                            let members =
+                                workspace_members(root, head, dir, filename, name, sources)?;
                             memberships.insert(key.clone(), members);
                         }
-                        if memberships[&key]
-                            .as_ref()
-                            .is_some_and(|members| !members.contains(manifest))
-                        {
+                        if !memberships[&key].contains(manifest) {
                             continue;
                         }
                     }

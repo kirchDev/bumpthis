@@ -432,6 +432,7 @@ fn pnpm_v9_updates_local_importers_and_injected_package_metadata() {
             "lockfileVersion: '9.0'\nimporters:\n  lib: {{}}\n  app:\n    {group}:\n      lib:\n        specifier: 'workspace:^1.0.0' # pin\n        version: {reference}\npackages:\n  lib@file:lib:\n    resolution: {{directory: lib, type: directory}}\n    version: 1.0.0\n  lib@1.0.0:\n    resolution: {{integrity: sha512-external}}\nsnapshots:\n  lib@file:lib: {{}}\n  lib@1.0.0: {{}}\n"
         );
         let repo = repository(&[
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
             ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
             ("app/package.json", &app),
             ("pnpm-lock.yaml", &lock),
@@ -508,17 +509,20 @@ fn rejects_governing_unsupported_or_stale_locks_before_staging_any_file() {
 
 #[test]
 fn rejects_stale_local_references_without_touching_manifests() {
-    for (file, lock) in [
+    for (workspace, file, lock) in [
         (
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
             "pnpm-lock.yaml",
             "lockfileVersion: '9.0'\nimporters:\n  lib: {}\n  app:\n    dependencies:\n      lib: {specifier: ^1.0.0, version: 'link:../other'}\n",
         ),
         (
+            ("package.json", r#"{"workspaces":["app","lib"]}"#),
             "package-lock.json",
             r#"{"lockfileVersion":3,"packages":{"app":{"dependencies":{"lib":"^1.0.0"}},"lib":{"version":"1.0.0"},"node_modules/lib":{"link":true,"resolved":"other"}}}"#,
         ),
     ] {
         let repo = repository(&[
+            workspace,
             ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
             ("app/package.json", r#"{"dependencies":{"lib":"^1.0.0"}}"#),
             (file, lock),
@@ -527,6 +531,88 @@ fn rejects_stale_local_references_without_touching_manifests() {
         assert!(!result.status.success(), "{file}");
         assert_eq!(repo.git(&["status", "--porcelain"]), "");
     }
+}
+
+#[test]
+fn ignores_ancestor_locks_without_a_workspace_declaration() {
+    let node = r#"{"name":"foo","version":"1.0.0"}"#;
+    let python = "[project]\nname='foo'\nversion='1.0.0'\n";
+    for (lock, content, path, package, root) in [
+        (
+            "package-lock.json",
+            r#"{"lockfileVersion":3,"packages":{"":{}}}"#,
+            "packages/foo/package.json",
+            node,
+            Some(("package.json", r#"{"private":true}"#)),
+        ),
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+            "packages/foo/package.json",
+            node,
+            Some(("package.json", r#"{"private":true}"#)),
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\n",
+            "packages/foo/package.json",
+            node,
+            Some(("package.json", r#"{"private":true}"#)),
+        ),
+        (
+            "uv.lock",
+            "version = 1\n",
+            "tools/foo/pyproject.toml",
+            python,
+            Some((
+                "pyproject.toml",
+                "[project]\nname='tools'\nversion='0.1.0'\n",
+            )),
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\n",
+            "packages/foo/package.json",
+            node,
+            None,
+        ),
+    ] {
+        let mut files = vec![(path, package), (lock, content)];
+        files.extend(root);
+        let repo = repository(&files);
+        let result = repo.run("update-versions", &[&format!("{path}=1.1.0")]);
+        assert!(
+            result.status.success(),
+            "{lock}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), path);
+        assert_eq!(
+            repo.git(&["show", &format!(":{path}")]),
+            package.replace("1.0.0", "1.1.0").trim_end()
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(lock)).unwrap(), content);
+    }
+}
+
+#[test]
+fn uv_lock_governs_declared_workspace_members() {
+    let member = "tools/foo/pyproject.toml";
+    let repo = repository(&[
+        (
+            "pyproject.toml",
+            "[tool.uv.workspace]\nmembers=['tools/*']\n",
+        ),
+        (member, "[project]\nname='foo'\nversion='1.0.0'\n"),
+        ("uv.lock", "version = 1\n"),
+    ]);
+    let result = repo.run("update-versions", &[&format!("{member}=1.1.0")]);
+    assert!(!result.status.success());
+    let message = String::from_utf8_lossy(&result.stderr);
+    for expected in ["uv.lock", "format version 1", member] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
 }
 
 #[test]
@@ -545,6 +631,13 @@ fn ignores_locks_of_other_workspaces() {
             r#"{"name":"app","version":"1.0.0"}"#,
             "yarn.lock",
             "# yarn lockfile v1",
+        ),
+        (
+            "pyproject.toml",
+            "[tool.uv.workspace]\nmembers=['packages/*']\nexclude=['packages/standalone']\n",
+            "[project]\nname='app'\nversion='1.0.0'\n",
+            "uv.lock",
+            "version = 1",
         ),
     ] {
         let path = format!("packages/standalone/{manifest}");
@@ -609,6 +702,7 @@ fn pnpm_uses_the_installed_dependency_when_a_peer_has_the_same_name() {
         );
         let lock = "lockfileVersion: '9.0'\nimporters:\n  lib: {}\n  app:\n    devDependencies:\n      lib: {specifier: ^1.0.0, version: 'link:../lib'}\n";
         let repo = repository(&[
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
             ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
             ("app/package.json", &app),
             ("pnpm-lock.yaml", lock),
@@ -633,6 +727,7 @@ fn rejects_shared_pnpm_scalars_that_would_change_external_data() {
             "lockfileVersion: '9.0'\n{other}: &shared '^1.0.0'\nimporters:\n  lib: {{}}\n  app:\n    dependencies:\n      lib: {{specifier: *shared, version: 'link:../lib'}}\n"
         );
         let repo = repository(&[
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
             ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
             ("app/package.json", r#"{"dependencies":{"lib":"^1.0.0"}}"#),
             ("pnpm-lock.yaml", &lock),
