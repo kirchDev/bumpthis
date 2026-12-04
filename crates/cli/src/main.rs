@@ -125,19 +125,10 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("explain", error, cli.json),
         },
-        Some(Command::Mcp) => match bumpthis_mcp::serve_with_explain(
+        Some(Command::Mcp) => match bumpthis_mcp::serve_with_lint(
             std::io::stdin().lock(),
             std::io::stdout().lock(),
-            |request| {
-                next::document(repository::RepositoryArgs {
-                    path: request.path,
-                    component: request.component,
-                    maintenance: repository::LineArgs {
-                        branch: request.branch,
-                        line: request.line,
-                    },
-                })
-            },
+            |request| next::document(request.into()),
             |path| {
                 explain::document(repository::RepositoryArgs {
                     path,
@@ -148,6 +139,7 @@ fn main() -> ExitCode {
                     },
                 })
             },
+            |request, title| lint::document(request.into(), title),
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,

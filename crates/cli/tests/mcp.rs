@@ -432,3 +432,108 @@ fn detached_predictions_accept_the_source_branch_or_range() {
     }
     client.disconnect();
 }
+
+#[test]
+fn lint_title_matches_cli_findings_and_version_context() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v2.0.0"]);
+    let outside = Repo::new();
+    let standalone = outside.0.with_extension("standalone");
+    std::fs::create_dir(&standalone).unwrap();
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    let listed = client.request("tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "lint_title")
+        .expect("lint_title is advertised");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["inputSchema"]["required"], json!(["title"]));
+
+    let breaking = "feat: replace parser\n\nBREAKING CHANGE: remove old API";
+    for (title, path, valid) in [
+        (breaking, &repo.0, true),
+        (breaking, &outside.0, true),
+        (breaking, &standalone, true),
+        ("feat(api)!:search", &repo.0, false),
+        ("", &repo.0, false),
+    ] {
+        let reply = client.request(
+            "tools/call",
+            json!({
+                "name":"lint_title", "arguments":{"title":title,"path":path}
+            }),
+        );
+        let cli = repo.run(
+            "lint",
+            &["--json", "--path", path.to_str().unwrap(), "--", title],
+        );
+        let result = &reply["result"];
+        let doc = &result["structuredContent"];
+        assert_eq!(result["isError"], false, "{reply}");
+        assert_eq!(*doc, serde_json::from_slice::<Value>(&cli.stdout).unwrap());
+        assert_eq!(doc["data"]["valid"], valid);
+        if title == "feat(api)!:search" {
+            assert_eq!(
+                doc["data"]["findings"][0]["suggestion"],
+                "Example: feat(api)!: search"
+            );
+        }
+        assert_eq!(
+            result["content"],
+            json!([{"type":"text","text":doc.to_string()}])
+        );
+    }
+    client.disconnect();
+    std::fs::remove_dir(&standalone).unwrap();
+}
+
+#[test]
+fn lint_title_distinguishes_findings_from_tool_errors() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "api-v1.0.0"]);
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for (policy, component, status) in [
+        ("warn", "api", 0),
+        ("error", "api", 1),
+        ("warn", "absent", 2),
+    ] {
+        std::fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("lint-type-policy='{policy}'\n[components.api]\n[components.web]"),
+        )
+        .unwrap();
+        let title = "fet(api)!: search";
+        let cli = repo.run("lint", &["--json", "--component", component, title]);
+        assert_eq!(cli.status.code(), Some(status));
+        let reply = client.request(
+            "tools/call",
+            json!({
+                "name":"lint_title", "arguments":{"component":component, "title":title}
+            }),
+        );
+        let result = &reply["result"];
+        assert_eq!(result["isError"], status == 2, "{reply}");
+        assert_eq!(
+            result["structuredContent"],
+            serde_json::from_slice::<Value>(&cli.stdout).unwrap()
+        );
+    }
+    for params in [
+        json!({"name":"lint_title"}),
+        json!({"name":"lint_title","arguments":{}}),
+        json!({"name":"lint_title","arguments":{"title":false}}),
+    ] {
+        let reply = client.request("tools/call", params);
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        let diagnostic = &reply["result"]["structuredContent"]["error"];
+        assert_eq!(diagnostic["code"], "mcp.invalid_arguments");
+        assert!(diagnostic["message"].as_str().unwrap().contains("title"));
+    }
+    client.disconnect();
+}

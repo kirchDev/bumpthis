@@ -7,13 +7,16 @@ use std::path::PathBuf;
 
 const PROTOCOL_VERSION: &str = "2025-11-25";
 
-/// Inputs to the read-only next_version tool.
-pub struct NextRequest {
+/// Repository and version-line context shared by the read-only tools.
+pub struct RepositoryRequest {
     pub path: PathBuf,
     pub component: Option<String>,
     pub branch: Option<String>,
     pub line: Option<String>,
 }
+
+/// Repository context for the next_version tool.
+pub type NextRequest = RepositoryRequest;
 
 /// Serve until EOF. The caller supplies the CLI's next-version calculation
 /// with its versioned success and failure documents.
@@ -42,25 +45,62 @@ pub fn serve_with_explain(
     next_version: impl Fn(NextRequest) -> Result<Value, Value>,
     explain_bump: impl Fn(PathBuf) -> Result<Value, Value>,
 ) -> io::Result<()> {
-    let explain = |request: NextRequest| explain_bump(request.path);
+    serve_tools(
+        input,
+        output,
+        &[next_tool(&next_version, true), explain_tool(&explain_bump)],
+    )
+}
+
+/// Serve prediction, explanation and title linting with the CLI's versioned documents.
+pub fn serve_with_lint(
+    input: impl BufRead,
+    output: impl Write,
+    next_version: impl Fn(NextRequest) -> Result<Value, Value>,
+    explain_bump: impl Fn(PathBuf) -> Result<Value, Value>,
+    lint_title: impl Fn(RepositoryRequest, &str) -> Result<Value, Value>,
+) -> io::Result<()> {
+    let mut definition = repository_tool_definition(
+        "lint_title",
+        "Check a PR title or full commit message and report its prospective bump.",
+        true,
+    );
+    let schema = &mut definition["inputSchema"];
+    schema["properties"]["title"] = json!({"type":"string","description":"PR title or complete commit message, including any body and footers."});
+    schema["required"] = json!(["title"]);
     let tools = [
         next_tool(&next_version, true),
+        explain_tool(&explain_bump),
         Tool {
-            definition: tool_definition(
-                "explain_bump",
-                "Explain the bump and deciding commit from local Git history.",
-            ),
-            command: "explain",
-            run: &explain,
+            definition,
+            command: "lint",
+            run: Handler::Lint(&lint_title),
         },
     ];
     serve_tools(input, output, &tools)
 }
 
+enum Handler<'a> {
+    Next(&'a dyn Fn(NextRequest) -> Result<Value, Value>),
+    Explain(&'a dyn Fn(PathBuf) -> Result<Value, Value>),
+    Lint(&'a dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>),
+}
+
 struct Tool<'a> {
     definition: Value,
     command: &'static str,
-    run: &'a dyn Fn(NextRequest) -> Result<Value, Value>,
+    run: Handler<'a>,
+}
+
+fn explain_tool(run: &dyn Fn(PathBuf) -> Result<Value, Value>) -> Tool<'_> {
+    Tool {
+        definition: tool_definition(
+            "explain_bump",
+            "Explain the bump and deciding commit from local Git history.",
+        ),
+        command: "explain",
+        run: Handler::Explain(run),
+    }
 }
 
 fn serve_tools(
@@ -162,11 +202,8 @@ fn tool_definition(name: &str, description: &str) -> Value {
     })
 }
 
-fn next_tool(run: &dyn Fn(NextRequest) -> Result<Value, Value>, with_lines: bool) -> Tool<'_> {
-    let mut definition = tool_definition(
-        "next_version",
-        "Predict the next release version from local Git history.",
-    );
+fn repository_tool_definition(name: &str, description: &str, with_lines: bool) -> Value {
+    let mut definition = tool_definition(name, description);
     let schema = &mut definition["inputSchema"];
     schema["properties"]["component"] =
         json!({"type":"string","description":"Name of the configured component to inspect."});
@@ -176,10 +213,18 @@ fn next_tool(run: &dyn Fn(NextRequest) -> Result<Value, Value>, with_lines: bool
         schema["properties"]["line"] = json!({"type":"string","description":"Explicit maintenance range such as [1.0.0, 2.0.0)."});
         schema["not"] = json!({"required":["branch","line"]});
     }
+    definition
+}
+
+fn next_tool(run: &dyn Fn(NextRequest) -> Result<Value, Value>, with_lines: bool) -> Tool<'_> {
     Tool {
-        definition,
+        definition: repository_tool_definition(
+            "next_version",
+            "Predict the next release version from local Git history.",
+            with_lines,
+        ),
         command: "next",
-        run,
+        run: Handler::Next(run),
     }
 }
 
@@ -190,13 +235,13 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
         .find(|tool| tool.definition["name"] == name)
         .ok_or("Unknown tool name")?;
     let arguments = &params["arguments"];
+    let properties = tool.definition["inputSchema"]["properties"]
+        .as_object()
+        .expect("tool declares its argument properties");
     if params.get("arguments").is_some() {
         let args = arguments
             .as_object()
             .ok_or("Expected an object for arguments")?;
-        let properties = tool.definition["inputSchema"]["properties"]
-            .as_object()
-            .expect("tool declares its argument properties");
         for (key, value) in args {
             let message = match properties.get(key) {
                 Some(_) if value.is_string() => continue,
@@ -216,12 +261,28 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
     }
     let path = arguments["path"].as_str().unwrap_or(".");
     let component = arguments["component"].as_str().map(str::to_owned);
-    Ok(tool_result((tool.run)(NextRequest {
+    let request = RepositoryRequest {
         path: path.into(),
         component,
         branch: arguments["branch"].as_str().map(str::to_owned),
         line: arguments["line"].as_str().map(str::to_owned),
-    })))
+    };
+    let outcome = match tool.run {
+        Handler::Next(next) => next(request),
+        Handler::Explain(explain) => explain(request.path),
+        Handler::Lint(lint) => {
+            let Some(title) = arguments["title"].as_str() else {
+                return Ok(invalid_arguments(
+                    tool.command,
+                    name,
+                    properties,
+                    "Supply the required title argument.",
+                ));
+            };
+            lint(request, title)
+        }
+    };
+    Ok(tool_result(outcome))
 }
 
 fn invalid_arguments(

@@ -2,7 +2,8 @@ use std::{io, process::ExitCode};
 
 use crate::repository::RepositoryArgs;
 use bumpthis_config::LintTypePolicy;
-use bumpthis_core::{Diagnostic, Location, VersionStage, lint_message};
+use bumpthis_core::{Bump, Diagnostic, Location, VersionStage, lint_message};
+use serde_json::{Value, json};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -23,13 +24,81 @@ pub fn run(args: Args, json: bool) -> Result<ExitCode, Diagnostic> {
             )
         })?,
     };
-    let (commit, warning) = match lint_message(&message) {
-        Ok(result) => result,
-        Err(error) => {
-            return Ok(rejected(error, json));
+    let report = check(&args.repository, &message)?;
+    if json {
+        println!("{}", report.document());
+    } else {
+        match &report {
+            LintReport::Invalid(finding) => eprintln!("{finding}"),
+            LintReport::Valid {
+                bump,
+                pre_one,
+                warning,
+            } => {
+                if let Some(warning) = warning {
+                    print_warning(warning);
+                }
+                if let Some(early) = pre_one {
+                    println!("Valid (pre-1.0: {early}, stable: {bump})");
+                } else {
+                    println!("Valid (bump: {bump})");
+                }
+            }
         }
+    }
+    Ok(match report {
+        LintReport::Valid { .. } => ExitCode::SUCCESS,
+        LintReport::Invalid(_) => ExitCode::from(1),
+    })
+}
+
+pub fn document(repo: RepositoryArgs, message: &str) -> Result<Value, Value> {
+    check(&repo, message)
+        .map(|report| report.document())
+        .map_err(|error| crate::output::failure_document("lint", &error))
+}
+
+enum LintReport {
+    Invalid(Diagnostic),
+    Valid {
+        warning: Option<Diagnostic>,
+        bump: Bump,
+        pre_one: Option<Bump>,
+    },
+}
+
+impl LintReport {
+    fn rejected(error: Diagnostic) -> Self {
+        Self::Invalid(error.at(Location::Command("bumpthis lint".into())))
+    }
+
+    fn document(&self) -> Value {
+        let data = match self {
+            Self::Invalid(finding) => json!({"valid": false, "findings": [finding]}),
+            Self::Valid {
+                warning,
+                bump,
+                pre_one,
+            } => {
+                let mut data = json!({"valid": true, "findings": warning.as_slice()});
+                if let Some(early) = pre_one {
+                    data["preOneBump"] = json!(early.to_string());
+                    data["stableBump"] = json!(bump.to_string());
+                } else {
+                    data["bump"] = json!(bump.to_string());
+                }
+                data
+            }
+        };
+        crate::output::success_document("lint", data)
+    }
+}
+
+fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic> {
+    let (commit, warning) = match lint_message(message) {
+        Ok(result) => result,
+        Err(error) => return Ok(LintReport::rejected(error)),
     };
-    let repo = &args.repository;
     let preview = bumpthis_config::discover_preview(&repo.path)?;
     let notice = preview.as_ref().and_then(|preview| preview.notice());
     let in_repository = preview.is_some();
@@ -38,7 +107,7 @@ pub fn run(args: Args, json: bool) -> Result<ExitCode, Diagnostic> {
     if config.lint_type_policy == LintTypePolicy::Error
         && let Some(warning) = warning
     {
-        return Ok(rejected(warning, json));
+        return Ok(LintReport::rejected(warning));
     }
     let stage = if in_repository {
         let line = repo.maintenance.resolve(&repo.path, &config)?;
@@ -56,40 +125,11 @@ pub fn run(args: Args, json: bool) -> Result<ExitCode, Diagnostic> {
     let early = stage
         .is_none()
         .then(|| rules.classify(&commit, VersionStage::BelowOne).0);
-    let differing = early.filter(|&early| early != bump);
-    if json {
-        let mut data = serde_json::json!({"valid": true, "findings": warning.as_slice()});
-        if let Some(early) = differing {
-            data["preOneBump"] = serde_json::json!(early.to_string());
-            data["stableBump"] = serde_json::json!(bump.to_string());
-        } else {
-            data["bump"] = serde_json::json!(bump.to_string());
-        }
-        crate::output::success("lint", data);
-    } else {
-        if let Some(warning) = warning {
-            print_warning(&warning);
-        }
-        if let Some(early) = differing {
-            println!("Valid (pre-1.0: {early}, stable: {bump})");
-        } else {
-            println!("Valid (bump: {bump})");
-        }
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-fn rejected(error: Diagnostic, json: bool) -> ExitCode {
-    let finding = error.at(Location::Command("bumpthis lint".into()));
-    if json {
-        crate::output::success(
-            "lint",
-            serde_json::json!({"valid": false, "findings": [finding]}),
-        );
-    } else {
-        eprintln!("{finding}");
-    }
-    ExitCode::from(1)
+    Ok(LintReport::Valid {
+        warning,
+        bump,
+        pre_one: early.filter(|&early| early != bump),
+    })
 }
 
 pub fn print_warning(warning: &Diagnostic) {

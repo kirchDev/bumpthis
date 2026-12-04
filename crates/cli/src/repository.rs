@@ -18,6 +18,19 @@ pub struct RepositoryArgs {
     pub maintenance: LineArgs,
 }
 
+impl From<bumpthis_mcp::RepositoryRequest> for RepositoryArgs {
+    fn from(request: bumpthis_mcp::RepositoryRequest) -> Self {
+        Self {
+            path: request.path,
+            component: request.component,
+            maintenance: LineArgs {
+                branch: request.branch,
+                line: request.line,
+            },
+        }
+    }
+}
+
 #[derive(clap::Args)]
 pub struct LineArgs {
     /// Branch name to use for line selection when HEAD is detached.
