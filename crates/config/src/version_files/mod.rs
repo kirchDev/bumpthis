@@ -1,0 +1,304 @@
+//! Compute a complete release edit from the committed manifest contents.
+mod cargo;
+mod npm;
+mod python;
+
+use bumpthis_core::{Diagnostic, Location};
+use bumpthis_git::StableVersion;
+use std::{collections::BTreeMap, ops::Range};
+use toml::{
+    Spanned,
+    de::{DeTable, DeValue},
+};
+
+type Result<T> = std::result::Result<T, String>;
+struct ReleaseTarget<'a> {
+    path: &'a str,
+    version: &'a StableVersion,
+}
+type Versions<'a> = BTreeMap<String, ReleaseTarget<'a>>;
+
+fn invalid(path: &str, message: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(
+        "manifest.invalid",
+        message,
+        "Check the manifest layout and the requested release versions.",
+    )
+    .at(Location::File(path.into()))
+}
+
+struct Editor<'a> {
+    source: &'a str,
+    replacements: Vec<(Range<usize>, String)>,
+}
+
+impl Editor<'_> {
+    /// Replace a slice of a parsed string without changing the enclosing quotes,
+    /// comments, or (for a requirement) its extras and environment marker.
+    fn replace(
+        &mut self,
+        token: Range<usize>,
+        value: &str,
+        part: Range<usize>,
+        new: &str,
+    ) -> Result<()> {
+        let raw = &self.source[token.clone()];
+        let delimiter = ["\"\"\"", "'''", "\"", "'"]
+            .into_iter()
+            .find(|q| raw.starts_with(q))
+            .ok_or("Expected a quoted literal.")?;
+        let start = token.start + delimiter.len();
+        if !self.source[start..token.end].starts_with(&value[..part.end]) {
+            return Err(format!("Unsupported escape in version literal {raw}."));
+        }
+        if &value[part.clone()] != new {
+            self.replacements
+                .push((start + part.start..start + part.end, new.to_owned()));
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Option<String> {
+        if self.replacements.is_empty() {
+            return None;
+        }
+        let mut new = self.source.to_owned();
+        self.replacements.sort_by_key(|(r, _)| r.start);
+        for (range, text) in self.replacements.into_iter().rev() {
+            new.replace_range(range, &text);
+        }
+        Some(new)
+    }
+}
+
+fn table<'a, 's>(node: &'a Spanned<DeValue<'s>>) -> Result<&'a DeTable<'s>> {
+    node.get_ref()
+        .as_table()
+        .ok_or_else(|| "Expected a table.".into())
+}
+fn string<'a>(node: &'a Spanned<DeValue<'_>>) -> Result<&'a str> {
+    node.get_ref()
+        .as_str()
+        .ok_or_else(|| "Expected a literal string.".into())
+}
+
+// The release engine emits stable SemVer, but a manifest can currently hold
+// a prerelease. Keep the existing requirement operator when graduating it.
+fn semver(value: &str) -> bool {
+    if StableVersion::parse(value).is_some() {
+        return true;
+    }
+    let (version, build) = value
+        .split_once('+')
+        .map_or((value, None), |(v, b)| (v, Some(b)));
+    let Some((core, pre)) = version.split_once('-') else {
+        return false;
+    };
+    let identifiers = |list: &str| {
+        list.split('.')
+            .all(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    };
+    StableVersion::parse(core).is_some() && identifiers(pre) && build.is_none_or(identifiers)
+}
+fn requirement(
+    edit: &mut Editor,
+    token: Range<usize>,
+    value: &str,
+    prefix_len: usize,
+    new: &StableVersion,
+) -> Result<()> {
+    let requirement = &value[prefix_len..];
+    let old = requirement
+        .strip_prefix(['^', '~', '='])
+        .unwrap_or(requirement);
+    let short = old.split('.').count() <= 2
+        && old
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    if !semver(old) && !short {
+        return Err(format!(
+            "Cannot preserve internal dependency constraint '{value}'."
+        ));
+    }
+    edit.replace(
+        token,
+        value,
+        value.len() - old.len()..value.len(),
+        new.as_str(),
+    )
+}
+
+enum Document<'s> {
+    Cargo(DeTable<'s>),
+    Npm(npm::Package<'s>),
+    Python(DeTable<'s>),
+}
+
+impl<'s> Document<'s> {
+    fn parse(name: &str, source: &'s str) -> Result<Self> {
+        match name {
+            "package.json" => serde_json::from_str(source)
+                .map(Self::Npm)
+                .map_err(|e| e.to_string()),
+            "Cargo.toml" | "pyproject.toml" => {
+                let t = DeTable::parse(source)
+                    .map_err(|e| e.to_string())?
+                    .into_inner();
+                Ok(if name == "Cargo.toml" {
+                    Self::Cargo(t)
+                } else {
+                    Self::Python(t)
+                })
+            }
+            _ => Err("Unsupported release manifest.".into()),
+        }
+    }
+
+    fn name(&self) -> Result<Option<String>> {
+        let (t, section) = match self {
+            Self::Npm(p) => return Ok(p.name.clone()),
+            Self::Cargo(t) => (t, "package"),
+            Self::Python(t) => (t, "project"),
+        };
+        let name = t
+            .get(section)
+            .map(table)
+            .transpose()?
+            .and_then(|p| p.get("name"))
+            .map(string)
+            .transpose()?;
+        Ok(name.map(|n| {
+            if matches!(self, Self::Python(_)) {
+                python::normalized(n)
+            } else {
+                n.to_owned()
+            }
+        }))
+    }
+
+    fn edit(
+        &self,
+        path: &str,
+        edit: &mut Editor,
+        version: Option<&StableVersion>,
+        versions: &Versions,
+        shared: Option<&StableVersion>,
+    ) -> Result<()> {
+        match self {
+            Self::Npm(p) => p.edit(edit, version, versions),
+            Self::Cargo(t) => {
+                if let Some(new) = version
+                    && !cargo::inherits(t)
+                {
+                    toml_version(edit, t, "package", new)?;
+                }
+                if let Some(new) = shared {
+                    toml_version(
+                        edit,
+                        table(t.get("workspace").ok_or("Missing workspace.")?)?,
+                        "package",
+                        new,
+                    )?;
+                }
+                cargo::dependencies(path, t, versions, edit)
+            }
+            Self::Python(t) => {
+                if let Some(new) = version {
+                    python::check_static(t)?;
+                    toml_version(edit, t, "project", new)?;
+                }
+                python::dependencies(t, versions, edit)
+            }
+        }
+    }
+}
+
+fn toml_version(
+    edit: &mut Editor,
+    root: &DeTable,
+    section: &str,
+    new: &StableVersion,
+) -> Result<()> {
+    let version = root
+        .get(section)
+        .map(table)
+        .transpose()?
+        .and_then(|p| p.get("version"))
+        .ok_or_else(|| format!("Missing literal {section}.version."))?;
+    let old = string(version)?;
+    if section == "package" && !semver(old) {
+        return Err(format!(
+            "Expected a literal package version, found '{old}'."
+        ));
+    }
+    if section == "project" && !python::version_token(old) {
+        return Err(format!(
+            "Expected a literal project version, found '{old}'."
+        ));
+    }
+    edit.replace(version.span(), old, 0..old.len(), new.as_str())
+}
+
+pub fn plan(
+    sources: &BTreeMap<String, String>,
+    targets: &BTreeMap<String, StableVersion>,
+    workspace_owners: &[String],
+) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
+    let mut groups = BTreeMap::<_, Versions>::new();
+    for path in targets.keys() {
+        if !sources.contains_key(path) {
+            return Err(invalid(path, "Unsupported or untracked release manifest."));
+        }
+        groups.entry(path.rsplit('/').next().unwrap()).or_default();
+    }
+    let mut docs = BTreeMap::new();
+    let mut owners = BTreeMap::new();
+    for (path, source) in sources {
+        let filename = path.rsplit('/').next().unwrap();
+        let Some(versions) = groups.get_mut(&filename) else {
+            continue;
+        };
+        let doc = Document::parse(filename, source).map_err(|e| invalid(path, e))?;
+        if let Some(name) = doc.name().map_err(|e| invalid(path, e))? {
+            if let Some(other) = owners.insert((filename, name.clone()), path)
+                && (targets.contains_key(path) || targets.contains_key(other))
+            {
+                return Err(invalid(
+                    path,
+                    format!("Both {other} and {path} declare package {name}."),
+                ));
+            }
+            if let Some(new) = targets.get(path) {
+                versions.insert(name, ReleaseTarget { path, version: new });
+            }
+        }
+        docs.insert(path, (filename, doc));
+    }
+    let cargo_docs = docs
+        .iter()
+        .filter_map(|(path, (_, doc))| match doc {
+            Document::Cargo(t) => Some((path.as_str(), t)),
+            _ => None,
+        })
+        .collect();
+    let shared = cargo::shared_versions(&cargo_docs, targets, workspace_owners)?;
+    let mut edits = BTreeMap::new();
+    for (path, (filename, doc)) in docs {
+        let mut edit = Editor {
+            source: &sources[path],
+            replacements: Vec::new(),
+        };
+        doc.edit(
+            path,
+            &mut edit,
+            targets.get(path),
+            &groups[filename],
+            shared.get(path.as_str()).copied(),
+        )
+        .map_err(|e| invalid(path, e))?;
+        if let Some(text) = edit.finish() {
+            edits.insert(path.clone(), text);
+        }
+    }
+    Ok(edits)
+}

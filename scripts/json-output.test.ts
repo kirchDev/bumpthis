@@ -126,6 +126,16 @@ test('CLI output validates against schema version 1', (t) => {
     assert.equal(data.findings.length, 1);
     assert.equal(data.findings[0].code, 'lint.unknown_type');
   }
+  writeFileSync(join(repo, 'package.json'), '{"name":"api","version":"1.0.0"}');
+  git('add', 'package.json');
+  git('commit', '-qm', 'chore: add package manifest');
+  const staged = run(
+    ['update-versions', '--path', repo, 'package.json=2.0.0', '--json'],
+    0,
+    'update-versions',
+    true
+  );
+  assert.deepEqual(staged.files, ['package.json']);
 });
 
 test('schema distinguishes completion, failure and prediction states', () => {

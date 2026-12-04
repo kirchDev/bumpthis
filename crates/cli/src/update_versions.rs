@@ -1,0 +1,62 @@
+use bumpthis_core::Diagnostic;
+use bumpthis_git::{StableVersion, head_commit, manifest_sources, stage_edits, worktree_root};
+use std::{collections::BTreeMap, path::PathBuf};
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Repository to edit.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// Cargo.toml owning workspace.package.version for inherited release targets.
+    #[arg(long, value_name = "CARGO_TOML")]
+    workspace_owner: Vec<String>,
+    /// Repository-relative manifest and its new stable version (repeat for each package).
+    #[arg(required = true, value_name = "MANIFEST=VERSION")]
+    targets: Vec<String>,
+}
+
+pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+    let root = worktree_root(&args.path)?;
+    let head = head_commit(&root)?.ok_or_else(|| {
+        Diagnostic::new(
+            "manifest.no_commit",
+            "The repository has no release snapshot.",
+            "Commit the manifests before updating their versions.",
+        )
+    })?;
+    let mut versions = BTreeMap::new();
+    for input in args.targets {
+        let invalid = || {
+            Diagnostic::new(
+                "manifest.invalid_target",
+                format!("Invalid release target {input}."),
+                "Specify a repository-relative manifest path and a stable version as MANIFEST=VERSION.",
+            )
+        };
+        let (path, requested) = input.rsplit_once('=').ok_or_else(invalid)?;
+        let version = StableVersion::parse(requested).ok_or_else(invalid)?;
+        if versions.insert(path.to_owned(), version).is_some() {
+            return Err(Diagnostic::new(
+                "manifest.duplicate_target",
+                format!("Multiple versions requested for {path}."),
+                "Specify each release target once.",
+            ));
+        }
+    }
+    let formats = versions
+        .keys()
+        .filter_map(|path| path.rsplit('/').next())
+        .collect();
+    let sources = manifest_sources(&root, &head, &formats)?;
+    let edits = bumpthis_config::version_files::plan(&sources, &versions, &args.workspace_owner)?;
+    stage_edits(&root, &head, &sources, &edits)?;
+    let files: Vec<_> = edits.keys().collect();
+    if json {
+        crate::output::success("update-versions", serde_json::json!({"files":files}));
+    } else {
+        for file in files {
+            println!("Staged {file}");
+        }
+    }
+    Ok(())
+}

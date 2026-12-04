@@ -13,7 +13,7 @@ workspace = true
 bumpthis-core = { path = "../core", version = "0.0.0" }
 bumpthis-git = { path = "../git", version = "0.0.0" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 serde_path_to_error = "0.1"
 serde_yaml_ng = "0.10"
 toml = "1"

@@ -1,6 +1,8 @@
 //! Read release state from stable tags reachable from HEAD.
 
 mod command_config;
+mod edit;
+pub use edit::{manifest_sources, stage_edits};
 mod files;
 mod merges;
 mod paths;
@@ -58,7 +60,7 @@ fn local_git() -> Command {
     command
 }
 
-fn git<'a>(path: &'a Path, args: &[&str]) -> Result<GitOutput<'a>, Error> {
+fn git_command() -> Result<Command, Error> {
     let mut command = local_git();
     // Git itself must evaluate protected configuration for the caller's
     // checkout, including includes, empty resets, and home-relative paths.
@@ -77,12 +79,12 @@ fn git<'a>(path: &'a Path, args: &[&str]) -> Result<GitOutput<'a>, Error> {
         }
     }
     command_config::apply(&mut command)?;
-    capture(
-        path,
-        command
-            .args(["--no-optional-locks", "-c", "credential.helper="])
-            .args(args),
-    )
+    command.args(["--no-optional-locks", "-c", "credential.helper="]);
+    Ok(command)
+}
+
+fn git<'a>(path: &'a Path, args: &[&str]) -> Result<GitOutput<'a>, Error> {
+    capture(path, git_command()?.args(args))
 }
 
 fn output_bytes(result: GitOutput<'_>) -> Result<Vec<u8>, Error> {

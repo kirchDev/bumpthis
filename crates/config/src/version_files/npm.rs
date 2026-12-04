@@ -1,0 +1,116 @@
+use super::{Editor, Result, StableVersion, Versions, requirement};
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error as _, MapAccess, Visitor},
+};
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Package<'a> {
+    pub name: Option<String>,
+    #[serde(borrow)]
+    version: Option<&'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "dependencies")]
+    dependencies: BTreeMap<String, &'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "dependencies")]
+    dev_dependencies: BTreeMap<String, &'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "dependencies")]
+    peer_dependencies: BTreeMap<String, &'a RawValue>,
+    #[serde(default, borrow, deserialize_with = "dependencies")]
+    optional_dependencies: BTreeMap<String, &'a RawValue>,
+}
+
+// Reject ambiguous dependency declarations instead of letting the last key win.
+fn dependencies<'de, D: Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<BTreeMap<String, &'de RawValue>, D::Error> {
+    struct Dependencies;
+    impl<'de> Visitor<'de> for Dependencies {
+        type Value = BTreeMap<String, &'de RawValue>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a dependency object")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut deps = BTreeMap::new();
+            while let Some((name, raw)) = map.next_entry::<String, &RawValue>()? {
+                if deps.contains_key(&name) {
+                    return Err(A::Error::custom(format!("duplicate dependency '{name}'")));
+                }
+                deps.insert(name, raw);
+            }
+            Ok(deps)
+        }
+    }
+    input.deserialize_map(Dependencies)
+}
+
+fn text(raw: &RawValue, source: &str) -> Result<(std::ops::Range<usize>, String)> {
+    let raw = raw.get();
+    // RawValue borrows its complete token directly from the input.
+    let start = raw.as_ptr() as usize - source.as_ptr() as usize;
+    let value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    Ok((start..start + raw.len(), value))
+}
+
+impl Package<'_> {
+    pub(super) fn edit(
+        &self,
+        edit: &mut Editor,
+        new: Option<&StableVersion>,
+        versions: &Versions,
+    ) -> Result<()> {
+        if let Some(new) = new {
+            let (span, old) = text(
+                self.version.ok_or("Missing literal package version.")?,
+                edit.source,
+            )?;
+            if !super::semver(&old) {
+                return Err(format!(
+                    "Expected a literal package version, found '{old}'."
+                ));
+            }
+            edit.replace(span, &old, 0..old.len(), new.as_str())?;
+        }
+        for group in [
+            &self.dependencies,
+            &self.dev_dependencies,
+            &self.peer_dependencies,
+            &self.optional_dependencies,
+        ] {
+            for (key, raw) in group {
+                let (span, value) = text(raw, edit.source)?;
+                let workspace = value.strip_prefix("workspace:");
+                let alias = workspace
+                    .or_else(|| value.strip_prefix("npm:"))
+                    .and_then(|s| s.rsplit_once('@'))
+                    .filter(|(name, _)| !name.is_empty());
+                let (name, spec) = alias.unwrap_or((key.as_str(), workspace.unwrap_or(&value)));
+                let Some(version) = versions.get(name) else {
+                    continue;
+                };
+                if value.starts_with("file:")
+                    || value.starts_with("link:")
+                    || (workspace.is_some()
+                        && (matches!(spec, "*" | "^" | "~")
+                            || spec.starts_with("./")
+                            || spec.starts_with("../")))
+                {
+                    continue;
+                }
+                requirement(
+                    edit,
+                    span,
+                    &value,
+                    value.len() - spec.len(),
+                    version.version,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}

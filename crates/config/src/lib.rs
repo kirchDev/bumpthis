@@ -1,6 +1,7 @@
 //! Repository settings shared by previews and release writes.
 
 mod settings;
+pub mod version_files;
 
 use std::{collections::BTreeMap, fs, io, path::Path};
 

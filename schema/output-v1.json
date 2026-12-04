@@ -39,6 +39,18 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "update-versions" },
+          "data": {
+            "type": "object",
+            "required": ["files"],
+            "properties": {
+              "files": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": {
             "const": "next"
           },

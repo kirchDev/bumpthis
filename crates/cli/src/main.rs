@@ -8,6 +8,7 @@ mod next;
 mod output;
 mod prediction;
 mod repository;
+mod update_versions;
 
 use bumpthis_core::{Diagnostic, Location};
 use clap::{
@@ -29,6 +30,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Update and stage release manifests and their internal dependencies.
+    UpdateVersions(update_versions::Args),
     /// Serve read-only tools over MCP on stdin and stdout.
     Mcp,
     /// Predict the next release version and bump kind.
@@ -98,6 +101,10 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
+        Some(Command::UpdateVersions(args)) => match update_versions::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("update-versions", error, cli.json),
+        },
         Some(Command::Components(args)) => match components::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("components", error, cli.json),
