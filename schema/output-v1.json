@@ -132,7 +132,32 @@
             "const": "next"
           },
           "data": {
-            "$ref": "#/definitions/prediction"
+            "allOf": [{ "$ref": "#/definitions/prediction" }],
+            "type": "object",
+            "properties": {
+              "apiCheck": {
+                "type": "object",
+                "required": ["status"],
+                "oneOf": [
+                  { "properties": { "status": { "const": "ok" } } },
+                  {
+                    "required": ["claimed", "detected"],
+                    "properties": {
+                      "status": { "const": "warning" },
+                      "claimed": { "$ref": "#/definitions/bump" },
+                      "detected": { "$ref": "#/definitions/bump" }
+                    }
+                  },
+                  {
+                    "required": ["diagnostic"],
+                    "properties": {
+                      "status": { "const": "unavailable" },
+                      "diagnostic": { "$ref": "#/definitions/diagnostic" }
+                    }
+                  }
+                ]
+              }
+            }
           }
         }
       },

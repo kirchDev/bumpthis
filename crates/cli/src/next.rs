@@ -1,13 +1,32 @@
 use bumpthis_core::Diagnostic;
 
-use crate::{prediction::ForecastArgs, prediction::predict};
+use crate::prediction::{ForecastArgs, predict, predict_with_config};
 
-pub fn run(args: ForecastArgs, json: bool) -> Result<(), Diagnostic> {
-    let prediction = predict(args, "next")?;
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(flatten)]
+    forecast: ForecastArgs,
+    /// Compare the committed Rust library API with its last release.
+    #[arg(long)]
+    check_api: bool,
+}
+
+pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+    let (prediction, config) = predict_with_config(&args.forecast, "next")?;
+    let check = args
+        .check_api
+        .then(|| crate::api_check::compare(&args.forecast.repository, &prediction, &config));
     if json {
-        crate::output::success("next", prediction.json_summary());
+        let mut data = prediction.json_summary();
+        if let Some(check) = check {
+            data["apiCheck"] = check.json();
+        }
+        crate::output::success("next", data);
     } else {
         prediction.print_summary();
+        if let Some(check) = check {
+            check.print();
+        }
     }
     Ok(())
 }

@@ -9,6 +9,9 @@ mod paths;
 mod pull_requests;
 pub use pull_requests::{MergeStrategy, PullRequests};
 mod revert;
+mod scratch;
+mod snapshot;
+pub use snapshot::ApiSnapshots;
 mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;

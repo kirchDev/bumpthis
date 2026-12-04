@@ -96,6 +96,12 @@ All planned for the first version:
 
 Configure bump rules, component paths and tag templates with an optional file at the repository root. See the [configuration reference](docs/2.configuration.md) for all keys and defaults.
 
+### Compare a Rust library’s public API
+
+Run `bumpthis next --check-api` to check the predicted bump against the public API at the last release tag and at HEAD. For a configured crate, use `bumpthis next --component api --check-api`. The check builds temporary copies of both committed revisions with `cargo-semver-checks`. Install the checker with `cargo install cargo-semver-checks --locked` and cache the library’s dependencies before running offline.
+
+For example, removing a public function after `v1.2.3` in a `fix:` commit still predicts `1.2.4 (patch)`. The check warns that the public API requires a major bump. Before 1.0, a breaking change requires a minor bump by default. If a release tag, checker or build input is missing, the command returns the prediction and explains how to make the check available.
+
 ## 🤖 MCP server
 
 `bumpthis mcp` serves read-only tools over stdio. With `bumpthis` on your PATH, register it in Claude Code from the project directory:

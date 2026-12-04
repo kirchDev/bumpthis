@@ -52,13 +52,20 @@ impl From<RepositoryArgs> for ForecastArgs {
 }
 
 pub fn predict(request: ForecastArgs, command: &str) -> Result<Prediction, Diagnostic> {
-    let args = request.repository;
+    predict_with_config(&request, command).map(|(prediction, _)| prediction)
+}
+
+pub fn predict_with_config(
+    request: &ForecastArgs,
+    command: &str,
+) -> Result<(Prediction, Config), Diagnostic> {
+    let args = &request.repository;
     let preview = bumpthis_config::load_preview_from(&args.path, args.config_source.as_deref())?;
     let line = args.maintenance.resolve(&args.path, &preview.config)?;
     report_import(&preview.config, args.component.as_deref())?;
     let (format, component) = args.select(&preview.config, command)?;
     let mut prediction = selected_prediction(
-        &args,
+        args,
         &preview.config,
         &format,
         component,
@@ -69,9 +76,9 @@ pub fn predict(request: ForecastArgs, command: &str) -> Result<Prediction, Diagn
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    prediction.detection = preview.config.detection;
+    prediction.detection = preview.config.detection.clone();
     prediction.check_line(line.as_ref())?;
-    Ok(prediction)
+    Ok((prediction, preview.config))
 }
 
 pub fn selected_prediction(

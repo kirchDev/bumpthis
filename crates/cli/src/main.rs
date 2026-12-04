@@ -1,5 +1,6 @@
 //! The `bumpthis` command-line interface.
 
+mod api_check;
 mod changelog;
 mod components;
 mod doctor;
@@ -51,7 +52,7 @@ enum Command {
     /// Serve read-only tools over MCP on stdin and stdout.
     Mcp,
     /// Predict the next release version and bump kind.
-    Next(prediction::ForecastArgs),
+    Next(next::Args),
     /// Preview the pending release notes as Markdown.
     Changelog(changelog::ChangelogArgs),
     /// List current and predicted versions for all components.
