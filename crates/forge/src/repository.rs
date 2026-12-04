@@ -1,7 +1,7 @@
 use crate::Error;
 use std::{fmt, path::Path};
 
-/// Canonical repository identity. The project is the owner and repository name.
+/// Canonical repository identity. The project is its namespace and repository name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Repository {
     pub(crate) host: String,
@@ -40,10 +40,10 @@ pub(crate) fn host(value: &str) -> Result<String, Error> {
 impl Repository {
     /// Explicit host/project override, independent of any Git configuration.
     pub fn new(hostname: &str, project: &str) -> Result<Self, Error> {
-        let Some((owner, repo)) = project.split_once('/') else {
-            return Err(Error::Invalid("Expected owner/repository"));
-        };
-        if !name(owner) || !name(repo) {
+        if !project.contains('/') {
+            return Err(Error::Invalid("Expected namespace/repository"));
+        }
+        if !project.split('/').all(name) {
             return Err(Error::Invalid("Invalid repository project"));
         }
         Ok(Self {
@@ -53,7 +53,7 @@ impl Repository {
     }
 
     fn from_url(url: &str) -> Result<Self, Error> {
-        let invalid = Error::Invalid("Expected a GitHub HTTPS or SSH remote");
+        let invalid = Error::Invalid("Expected an HTTPS or SSH remote");
         let (hostname, path) = if let Some(url) = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("http://"))

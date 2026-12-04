@@ -1,10 +1,17 @@
-//! Shared release-forge operations and the GitHub REST adapter.
+//! Shared release-forge operations for GitHub and GitLab.
 //!
 //! Online callers select a repository from Git (optionally naming a remote) or
 //! supply a host and project with [`Repository::new`]. Bind the environment
 //! credential to a trusted host independently of that selection. The GitHub
 //! adapter uses `curl` on PATH, reads `GITHUB_TOKEN` before `GH_TOKEN`, and
 //! defaults to `https://api.github.com` or the enterprise host's `/api/v3`.
+//!
+//! For GitLab, call [`GitLab::new`] with [`GitLabToken::from_env`], which reads
+//! `GITLAB_TOKEN`. The default base is `https://<host>/api/v4`. For an instance
+//! mounted at a prefix, pass its complete API base (e.g. `https://forge.example/gitlab/api/v4`)
+//! and the project path relative to the instance (e.g. `team/subgroup/repo`).
+//! Writes check the project features, membership and active access token's
+//! `api` scope. Advancing a branch uses a non-forced Git push over HTTPS.
 //!
 //! ```no_run
 //! use bumpthis_forge::{Branch, Change, Forge, GitHub, ObjectId, Repository, Token};
@@ -21,11 +28,14 @@
 //! # }
 //! ```
 mod github;
+mod gitlab;
 mod http;
 mod refs;
 mod repository;
 
-pub use github::{GitHub, Token};
+pub use github::GitHub;
+pub use gitlab::{GitLab, GitLabToken};
+pub use http::Token;
 pub use refs::{Branch, Tag};
 pub use repository::Repository;
 
@@ -65,9 +75,9 @@ impl fmt::Display for Error {
                 expected.as_str()
             ),
             Self::Git(error) => error.fmt(f),
-            Self::Http(status) => write!(f, "GitHub API returned HTTP {status}"),
-            Self::Transport => f.write_str("GitHub HTTPS request failed"),
-            Self::InvalidResponse => f.write_str("Invalid GitHub API response"),
+            Self::Http(status) => write!(f, "Forge API returned HTTP {status}"),
+            Self::Transport => f.write_str("Forge HTTPS request failed"),
+            Self::InvalidResponse => f.write_str("Invalid forge API response"),
         }
     }
 }
@@ -113,7 +123,8 @@ pub enum Capability {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
-    pub id: u64,
+    /// Numeric release ID when the forge exposes one. GitLab addresses releases by tag.
+    pub id: Option<u64>,
     pub tag: Tag,
     pub name: String,
     pub body: String,

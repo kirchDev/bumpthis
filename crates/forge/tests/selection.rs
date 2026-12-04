@@ -50,6 +50,11 @@ fn selects_one_normalized_repository_or_requires_an_override() {
     let fork = ("fork", "ssh://git@ghe.example.com/Member/Repo.git");
     for (urls, remote, expected) in [
         (vec![https, ssh], None, Some("github.com/org/repo")),
+        (
+            vec![("origin", "git@gitlab.com:Org/Sub/Repo.git")],
+            None,
+            Some("gitlab.com/org/sub/repo"),
+        ),
         (vec![https, fork], None, None),
         (vec![https, ("origin", fork.1)], None, None),
         (

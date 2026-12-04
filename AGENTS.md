@@ -1,6 +1,6 @@
 # AGENTS.md
 
-bumpthis is a Rust CLI and MCP server that predicts and explains the next release version from Conventional Commits. The code is a Cargo workspace under `crates/` (`core`, `git`, `config`, `forge` for the forge interface and GitHub REST adapter, `cli` with the binary `bumpthis`, `mcp`); the Node package at the root is only the meta layer around it: lint, format, hooks and the gate. Why the meta defaults are set the way they are is in `docs/1.concepts/`.
+bumpthis is a Rust CLI and MCP server that predicts and explains the next release version from Conventional Commits. The code is a Cargo workspace under `crates/` (`core`, `git`, `config`, `forge` for the forge interface and its GitHub and GitLab adapters, `cli` with the binary `bumpthis`, `mcp`); the Node package at the root is only the meta layer around it: lint, format, hooks and the gate. Why the meta defaults are set the way they are is in `docs/1.concepts/`.
 
 ## Commands
 

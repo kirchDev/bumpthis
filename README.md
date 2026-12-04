@@ -99,7 +99,7 @@ Call `doctor` with `{}` to inspect the launch directory or pass `{"path":"../ser
 | `crates/core`   | Commit parsing, bump rules and changelog rendering — no I/O, WASM-ready |
 | `crates/git`    | Reads commits and tags from the repository                              |
 | `crates/config` | Loads the configuration                                                 |
-| `crates/forge`  | The forge interface and GitHub REST adapter                             |
+| `crates/forge`  | Shared forge interface with GitHub and GitLab adapters                  |
 | `crates/cli`    | The `bumpthis` binary                                                   |
 | `crates/mcp`    | The MCP server behind `bumpthis mcp`                                    |
 

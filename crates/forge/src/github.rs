@@ -1,53 +1,18 @@
 use crate::{
     Applied, Branch, Capability, Change, Error, Forge, ObjectId, PullRequest, Release, Repository,
-    Tag,
-    http::{Curl, Http},
-    repository::host,
+    Tag, Token,
+    http::{Rest, encode, validated_base},
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[cfg(test)]
 mod tests;
 
-/// The operator chooses the credential host independently of repository discovery.
-/// Construct this only when starting an online operation.
-pub struct Token {
-    host: String,
-    pub(super) secret: String,
-}
-
-impl Token {
-    pub fn from_env(trusted_host: &str) -> Result<Self, Error> {
-        Self::from_lookup(trusted_host, |name| std::env::var(name).ok())
-    }
-
-    fn from_lookup(
-        trusted_host: &str,
-        mut lookup: impl FnMut(&str) -> Option<String>,
-    ) -> Result<Self, Error> {
-        let secret = ["GITHUB_TOKEN", "GH_TOKEN"]
-            .into_iter()
-            .find_map(|name| lookup(name).filter(|s| !s.is_empty()))
-            .ok_or(Error::Invalid(
-                "Set GITHUB_TOKEN or GH_TOKEN for this forge operation",
-            ))?;
-        if !secret.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(Error::Invalid("Invalid GitHub token"));
-        }
-        Ok(Self {
-            host: host(trusted_host)?,
-            secret,
-        })
-    }
-}
-
 /// A GitHub REST client scoped to one repository.
 pub struct GitHub {
-    endpoint: String,
-    token: Token,
+    api: Rest,
     repository: Repository,
-    http: Box<dyn Http>,
 }
 
 impl GitHub {
@@ -56,6 +21,9 @@ impl GitHub {
         api_base: Option<&str>,
         token: Token,
     ) -> Result<Self, Error> {
+        if repository.project.split('/').count() != 2 {
+            return Err(Error::Invalid("Expected GitHub owner/repository"));
+        }
         if token.host != repository.host {
             return Err(Error::Invalid("GitHub token belongs to a different host"));
         }
@@ -64,50 +32,17 @@ impl GitHub {
         } else {
             format!("https://{}/api/v3", repository.host)
         };
-        let invalid = || Error::Invalid("Expected an HTTPS API base on the credential host");
-        let base = api_base.unwrap_or(&default).trim_end_matches('/');
-        let url = base.strip_prefix("https://").ok_or_else(invalid)?;
-        let (authority, path) = url.split_once('/').unwrap_or((url, ""));
-        let authority = host(authority)?;
-        if !(authority == repository.host
-            || repository.host == "github.com" && authority == "api.github.com")
-            || path.split('/').any(|p| {
-                matches!(p, "." | "..")
-                    || !p
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
-            })
-        {
-            return Err(invalid());
-        }
+        let alternate_host = (repository.host == "github.com").then_some("api.github.com");
+        let base = validated_base(
+            api_base.unwrap_or(&default),
+            &repository.host,
+            alternate_host,
+        )?;
         let endpoint = format!("{base}/repos/{}", repository.project);
         Ok(Self {
-            endpoint,
-            token,
+            api: Rest::new(endpoint, token, "Accept: application/vnd.github+json"),
             repository,
-            http: Box::new(Curl),
         })
-    }
-
-    fn request<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<T, Error> {
-        let url = format!("{}{path}", self.endpoint);
-        let (status, bytes) = self.http.send(method, &url, &self.token, body)?;
-        if !(200..300).contains(&status) {
-            return Err(Error::Http(status));
-        }
-        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
-    }
-
-    fn lookup<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>, Error> {
-        match self.request("GET", path, None) {
-            Err(Error::Http(404)) => Ok(None),
-            result => result.map(Some),
-        }
     }
 }
 
@@ -152,19 +87,6 @@ impl GitHubPull {
     }
 }
 
-fn encode(value: &str) -> String {
-    use std::fmt::Write as _;
-    let mut result = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            result.push(char::from(byte));
-        } else {
-            write!(result, "%{byte:02X}").unwrap();
-        }
-    }
-    result
-}
-
 fn ref_path(name: &str) -> String {
     name.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
@@ -188,7 +110,7 @@ impl GitHub {
         allow_missing: bool,
     ) -> Result<(), Error> {
         let path = format!("/git/ref/tags/{}", ref_path(tag.as_str()));
-        let mut entry: GitObjectTarget = match self.request("GET", &path, None) {
+        let mut entry: GitObjectTarget = match self.api.request("GET", &path, None) {
             Err(Error::Http(404)) if allow_missing => return Ok(()),
             result => result?,
         };
@@ -205,7 +127,9 @@ impl GitHub {
                     });
                 }
                 "tag" if seen.insert(id.as_str().to_owned()) => {
-                    entry = self.request("GET", &format!("/git/tags/{}", id.as_str()), None)?;
+                    entry = self
+                        .api
+                        .request("GET", &format!("/git/tags/{}", id.as_str()), None)?;
                 }
                 _ => return Err(Error::InvalidResponse),
             }
@@ -230,7 +154,7 @@ impl GitHub {
             "name": name,
             "body": body
         });
-        let release: GitHubRelease = self.request("POST", "/releases", Some(&payload))?;
+        let release: GitHubRelease = self.api.request("POST", "/releases", Some(&payload))?;
         let release = release.metadata(tag)?;
         // A tag created between the lookup and POST takes precedence over target_commitish.
         self.verify_release_target(tag, target, false)?;
@@ -250,7 +174,7 @@ impl GitHub {
             "/pulls?state=open&head={filter}&base={}",
             encode(base.as_str())
         );
-        let pulls: Vec<GitHubPull> = self.request("GET", &path, None)?;
+        let pulls: Vec<GitHubPull> = self.api.request("GET", &path, None)?;
         let mut matching = pulls.into_iter().filter(|pr| {
             pr.head.r#ref == head.as_str()
                 && pr.base.r#ref == base.as_str()
@@ -266,12 +190,12 @@ impl GitHub {
                 return Err(Error::Invalid("Ambiguous managed pull request"));
             }
             Some(pr) if pr.title == title && pr.body.as_deref().unwrap_or_default() == body => pr,
-            Some(pr) => self.request(
+            Some(pr) => self.api.request(
                 "PATCH",
                 &format!("/pulls/{}", pr.number),
                 Some(&json!({"title":title,"body":body})),
             )?,
-            None => self.request(
+            None => self.api.request(
                 "POST",
                 "/pulls",
                 Some(&json!({"head":head.as_str(),"base":base.as_str(),"title":title,"body":body})),
@@ -282,10 +206,12 @@ impl GitHub {
 
     fn branch(&self, name: &Branch, target: &ObjectId) -> Result<Applied, Error> {
         let path = ref_path(name.as_str());
-        let current = self.lookup::<Value>(&format!("/git/ref/heads/{path}"))?;
+        let current = self
+            .api
+            .lookup::<Value>(&format!("/git/ref/heads/{path}"))?;
         match current {
             None => {
-                self.request::<Value>(
+                self.api.request::<Value>(
                     "POST",
                     "/git/refs",
                     Some(&json!({
@@ -299,7 +225,7 @@ impl GitHub {
                     .and_then(Value::as_str)
                     .ok_or(Error::InvalidResponse)?;
                 if ObjectId::new(sha)? != *target {
-                    self.request::<Value>(
+                    self.api.request::<Value>(
                         "PATCH",
                         &format!("/git/refs/heads/{path}"),
                         Some(&json!({"sha":target.as_str(), "force":false})),
@@ -326,7 +252,7 @@ impl GitHubRelease {
             return Err(Error::InvalidResponse);
         }
         Ok(Release {
-            id: self.id,
+            id: Some(self.id),
             tag,
             name: self.name.unwrap_or_default(),
             body: self.body.unwrap_or_default(),
@@ -350,7 +276,7 @@ impl Forge for GitHub {
             push: bool,
         }
 
-        let access: Access = self.request("GET", "", None)?;
+        let access: Access = self.api.request("GET", "", None)?;
         let mut available = vec![Capability::ReleaseLookup];
         let pulls = access.has_pull_requests != Some(false);
         if pulls {
@@ -397,13 +323,15 @@ impl Forge for GitHub {
     }
 
     fn release_by_tag(&self, tag: &Tag) -> Result<Option<Release>, Error> {
-        self.lookup::<GitHubRelease>(&format!("/releases/tags/{}", encode(tag.as_str())))?
+        self.api
+            .lookup::<GitHubRelease>(&format!("/releases/tags/{}", encode(tag.as_str())))?
             .map(|r| r.metadata(tag))
             .transpose()
     }
 
     fn pull_request(&self, number: u64) -> Result<Option<PullRequest>, Error> {
-        self.lookup::<GitHubPull>(&format!("/pulls/{number}"))?
+        self.api
+            .lookup::<GitHubPull>(&format!("/pulls/{number}"))?
             .map(GitHubPull::metadata)
             .transpose()
     }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::Repository;
+use crate::http::Http;
 
 #[test]
 fn binds_the_preferred_token_to_one_https_api_origin() {
@@ -51,7 +52,7 @@ fn binds_the_preferred_token_to_one_https_api_origin() {
         assert_eq!(
             GitHub::new(repo, base, token)
                 .ok()
-                .map(|g| g.endpoint)
+                .map(|g| g.api.endpoint)
                 .as_deref(),
             expected
         );
@@ -99,7 +100,7 @@ fn server(exchanges: Vec<Exchange>) -> GitHub {
         token,
     )
     .unwrap();
-    hub.http = Box::new(Server(RefCell::new(exchanges.into())));
+    hub.api.http = Box::new(Server(RefCell::new(exchanges.into())));
     hub
 }
 
@@ -422,7 +423,7 @@ fn looks_up_or_creates_a_release_once_by_its_case_sensitive_tag() {
         }]);
         if matches!(mode, "exists" | "missing") {
             assert!(
-                matches!(result.unwrap().as_slice(), [Applied::Release(r)] if r.id == 42 && r.tag == tag)
+                matches!(result.unwrap().as_slice(), [Applied::Release(r)] if r.id == Some(42) && r.tag == tag)
             );
         } else if mode == "racing tag" {
             assert!(matches!(result, Err(Error::ReleaseTargetMismatch { .. })));
