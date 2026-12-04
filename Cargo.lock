@@ -87,6 +87,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bumpthis-forge"
+version = "0.0.0"
+dependencies = [
+ "bumpthis-git",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bumpthis-git"
 version = "0.0.0"
 dependencies = [

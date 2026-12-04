@@ -19,6 +19,10 @@
       "component": "bumpthis-core",
       "package-name": "bumpthis-core"
     },
+    "crates/forge": {
+      "component": "bumpthis-forge",
+      "package-name": "bumpthis-forge"
+    },
     "crates/git": {
       "component": "bumpthis-git",
       "package-name": "bumpthis-git"
@@ -40,6 +44,7 @@
         "bumpthis",
         "bumpthis-config",
         "bumpthis-core",
+        "bumpthis-forge",
         "bumpthis-git",
         "bumpthis-mcp"
       ]

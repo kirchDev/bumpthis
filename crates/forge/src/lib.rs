@@ -1,0 +1,164 @@
+//! Shared release-forge operations and the GitHub REST adapter.
+//!
+//! Online callers select a repository from Git (optionally naming a remote) or
+//! supply a host and project with [`Repository::new`]. Bind the environment
+//! credential to a trusted host independently of that selection. The GitHub
+//! adapter uses `curl` on PATH, reads `GITHUB_TOKEN` before `GH_TOKEN`, and
+//! defaults to `https://api.github.com` or the enterprise host's `/api/v3`.
+//!
+//! ```no_run
+//! use bumpthis_forge::{Branch, Change, Forge, GitHub, ObjectId, Repository, Token};
+//! use std::path::Path;
+//!
+//! # fn example(commit: &str) -> Result<(), bumpthis_forge::Error> {
+//! let repo = Repository::from_git(Path::new("."), Some("origin"))?;
+//! let forge = GitHub::new(repo, None, Token::from_env("github.com")?)?;
+//! forge.apply(&[Change::Branch {
+//!     name: Branch::new("release/main")?,
+//!     target: ObjectId::new(commit)?,
+//! }])?;
+//! # Ok(())
+//! # }
+//! ```
+mod github;
+mod http;
+mod refs;
+mod repository;
+
+pub use github::{GitHub, Token};
+pub use refs::{Branch, Tag};
+pub use repository::Repository;
+
+use std::fmt;
+
+#[derive(Debug)]
+pub enum Error {
+    Invalid(&'static str),
+    Unsupported(Capability),
+    Git(bumpthis_git::Error),
+    Http(u16),
+    Transport,
+    InvalidResponse,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) => f.write_str(message),
+            Self::Unsupported(capability) => {
+                write!(f, "Forge capability unavailable: {capability:?}")
+            }
+            Self::Git(error) => error.fmt(f),
+            Self::Http(status) => write!(f, "GitHub API returned HTTP {status}"),
+            Self::Transport => f.write_str("GitHub HTTPS request failed"),
+            Self::InvalidResponse => f.write_str("Invalid GitHub API response"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObjectId(String);
+impl ObjectId {
+    /// Accept complete SHA-1 or SHA-256 object names.
+    pub fn new(value: &str) -> Result<Self, Error> {
+        if matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(Self(value.to_ascii_lowercase()))
+        } else {
+            Err(Error::Invalid("Expected a full Git object ID"))
+        }
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub state: String,
+    pub merged: bool,
+    pub head: String,
+    pub head_oid: ObjectId,
+    pub base: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Capability {
+    PullRequestMetadata,
+    ManagedBranch,
+    ManagedPullRequest,
+    ReleaseLookup,
+    ReleaseCreate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    pub id: u64,
+    pub tag: Tag,
+    pub name: String,
+    pub body: String,
+}
+
+pub enum Change {
+    Release {
+        tag: Tag,
+        target: ObjectId,
+        name: String,
+        body: String,
+    },
+    Branch {
+        name: Branch,
+        target: ObjectId,
+    },
+    PullRequest {
+        head: Branch,
+        base: Branch,
+        title: String,
+        body: String,
+    },
+}
+
+impl Change {
+    fn required(&self) -> &'static [Capability] {
+        match self {
+            Self::Branch { .. } => &[Capability::ManagedBranch],
+            Self::PullRequest { .. } => &[
+                Capability::ManagedPullRequest,
+                Capability::PullRequestMetadata,
+            ],
+            Self::Release { .. } => &[Capability::ReleaseLookup, Capability::ReleaseCreate],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Applied {
+    Release(Release),
+    Branch,
+    PullRequest(PullRequest),
+}
+
+pub trait Forge {
+    fn capabilities(&self) -> Result<Vec<Capability>, Error>;
+
+    fn require(&self, required: &[Capability]) -> Result<(), Error> {
+        let available = self.capabilities()?;
+        for capability in required {
+            if !available.contains(capability) {
+                return Err(Error::Unsupported(*capability));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check capabilities for the entire batch before performing the first write.
+    /// Operations are applied in order and can be retried after a partial failure.
+    fn apply(&self, changes: &[Change]) -> Result<Vec<Applied>, Error>;
+    fn release_by_tag(&self, tag: &Tag) -> Result<Option<Release>, Error>;
+
+    fn pull_request(&self, number: u64) -> Result<Option<PullRequest>, Error>;
+}

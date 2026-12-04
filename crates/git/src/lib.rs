@@ -192,6 +192,20 @@ impl ReleaseState {
     }
 }
 
+/// Resolve the fetch URLs of the selected remote, or of all configured remotes.
+pub fn remote_urls(directory: &Path, selected: Option<&str>) -> Result<Vec<String>, Error> {
+    let names = output_text(git(directory, &["remote"])?)?;
+    let mut urls = Vec::new();
+    for name in names
+        .lines()
+        .filter(|name| selected.is_none_or(|s| s == *name))
+    {
+        let output = output_text(git(directory, &["remote", "get-url", "--all", "--", name])?)?;
+        urls.extend(output.lines().map(String::from));
+    }
+    Ok(urls)
+}
+
 /// Read the full branch name, or None when HEAD is detached.
 pub fn current_branch(path: &Path) -> Result<Option<String>, Error> {
     let result = git(path, &["symbolic-ref", "--quiet", "HEAD"])?;
