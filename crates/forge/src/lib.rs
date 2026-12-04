@@ -35,6 +35,11 @@ use std::fmt;
 pub enum Error {
     Invalid(&'static str),
     Unsupported(Capability),
+    ReleaseTargetMismatch {
+        tag: Tag,
+        expected: ObjectId,
+        actual: ObjectId,
+    },
     Git(bumpthis_git::Error),
     Http(u16),
     Transport,
@@ -48,6 +53,17 @@ impl fmt::Display for Error {
             Self::Unsupported(capability) => {
                 write!(f, "Forge capability unavailable: {capability:?}")
             }
+            Self::ReleaseTargetMismatch {
+                tag,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "Release tag {} points to {}, expected {}",
+                tag.as_str(),
+                actual.as_str(),
+                expected.as_str()
+            ),
             Self::Git(error) => error.fmt(f),
             Self::Http(status) => write!(f, "GitHub API returned HTTP {status}"),
             Self::Transport => f.write_str("GitHub HTTPS request failed"),

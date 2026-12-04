@@ -165,7 +165,53 @@ fn encode(value: &str) -> String {
     result
 }
 
+fn ref_path(name: &str) -> String {
+    name.split('/').map(encode).collect::<Vec<_>>().join("/")
+}
+
+#[derive(Deserialize)]
+struct GitObjectTarget {
+    object: GitObject,
+}
+
+#[derive(Deserialize)]
+struct GitObject {
+    r#type: String,
+    sha: String,
+}
+
 impl GitHub {
+    fn verify_release_target(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        allow_missing: bool,
+    ) -> Result<(), Error> {
+        let path = format!("/git/ref/tags/{}", ref_path(tag.as_str()));
+        let mut entry: GitObjectTarget = match self.request("GET", &path, None) {
+            Err(Error::Http(404)) if allow_missing => return Ok(()),
+            result => result?,
+        };
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let id = ObjectId::new(&entry.object.sha)?;
+            match entry.object.r#type.as_str() {
+                "commit" if id == *target => return Ok(()),
+                "commit" => {
+                    return Err(Error::ReleaseTargetMismatch {
+                        tag: tag.clone(),
+                        expected: target.clone(),
+                        actual: id,
+                    });
+                }
+                "tag" if seen.insert(id.as_str().to_owned()) => {
+                    entry = self.request("GET", &format!("/git/tags/{}", id.as_str()), None)?;
+                }
+                _ => return Err(Error::InvalidResponse),
+            }
+        }
+    }
+
     fn release(
         &self,
         tag: &Tag,
@@ -173,7 +219,9 @@ impl GitHub {
         name: &str,
         body: &str,
     ) -> Result<Applied, Error> {
-        if let Some(existing) = self.release_by_tag(tag)? {
+        let existing = self.release_by_tag(tag)?;
+        self.verify_release_target(tag, target, existing.is_none())?;
+        if let Some(existing) = existing {
             return Ok(Applied::Release(existing));
         }
         let payload = json!({
@@ -183,7 +231,10 @@ impl GitHub {
             "body": body
         });
         let release: GitHubRelease = self.request("POST", "/releases", Some(&payload))?;
-        Ok(Applied::Release(release.metadata(tag)?))
+        let release = release.metadata(tag)?;
+        // A tag created between the lookup and POST takes precedence over target_commitish.
+        self.verify_release_target(tag, target, false)?;
+        Ok(Applied::Release(release))
     }
 
     fn managed_pull(
@@ -230,12 +281,7 @@ impl GitHub {
     }
 
     fn branch(&self, name: &Branch, target: &ObjectId) -> Result<Applied, Error> {
-        let path = name
-            .as_str()
-            .split('/')
-            .map(encode)
-            .collect::<Vec<_>>()
-            .join("/");
+        let path = ref_path(name.as_str());
         let current = self.lookup::<Value>(&format!("/git/ref/heads/{path}"))?;
         match current {
             None => {
@@ -310,7 +356,8 @@ impl Forge for GitHub {
         if pulls {
             available.push(Capability::PullRequestMetadata);
         }
-        if !access.archived && !access.disabled && access.permissions.is_some_and(|p| p.push) {
+        // Installation tokens may omit permissions. GitHub authorizes each write.
+        if !access.archived && !access.disabled && access.permissions.is_none_or(|p| p.push) {
             available.extend([Capability::ManagedBranch, Capability::ReleaseCreate]);
             if pulls {
                 available.push(Capability::ManagedPullRequest);

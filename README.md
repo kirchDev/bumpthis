@@ -91,6 +91,7 @@ Call `explain_bump` with `{}` or an optional `path` to get the same JSON documen
 | `crates/core`   | Commit parsing, bump rules and changelog rendering — no I/O, WASM-ready |
 | `crates/git`    | Reads commits and tags from the repository                              |
 | `crates/config` | Loads the configuration                                                 |
+| `crates/forge`  | The forge interface and GitHub REST adapter                             |
 | `crates/cli`    | The `bumpthis` binary                                                   |
 | `crates/mcp`    | The MCP server behind `bumpthis mcp`                                    |
 

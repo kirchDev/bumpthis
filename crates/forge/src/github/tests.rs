@@ -199,6 +199,33 @@ fn creates_fast_forwards_or_retains_a_managed_branch_after_preflight() {
 }
 
 #[test]
+fn omitted_permissions_leave_write_authorization_to_github() {
+    let change = Change::Branch {
+        name: Branch::new("managed").unwrap(),
+        target: ObjectId::new(SHA).unwrap(),
+    };
+    for status in [201, 403] {
+        let hub = server(vec![
+            Exchange("GET", "", None, 200, json!({})),
+            Exchange("GET", "/git/ref/heads/managed", None, 404, json!({})),
+            Exchange(
+                "POST",
+                "/git/refs",
+                Some(json!({"ref":"refs/heads/managed","sha":SHA})),
+                status,
+                json!({}),
+            ),
+        ]);
+        let result = hub.apply(std::slice::from_ref(&change));
+        if status == 201 {
+            assert_eq!(result.unwrap(), vec![Applied::Branch]);
+        } else {
+            assert!(matches!(result, Err(Error::Http(403))));
+        }
+    }
+}
+
+#[test]
 fn checks_all_required_capabilities_before_mutating() {
     let change = Change::Branch {
         name: Branch::new("managed").unwrap(),
@@ -288,14 +315,65 @@ fn a_missing_later_capability_stops_the_first_write() {
 
 use crate::Tag;
 
+fn tag_ref(kind: &str, sha: &str) -> Exchange {
+    Exchange(
+        "GET",
+        "/git/ref/tags/Tools/v1.0%2Bbuild",
+        None,
+        200,
+        json!({"object":{"type":kind,"sha":sha}}),
+    )
+}
+
+#[test]
+fn rejects_a_release_on_another_commit_even_when_only_the_tag_exists() {
+    const OTHER: &str = "1111111111111111111111111111111111111111";
+    const TAG_OBJECT: &str = "2222222222222222222222222222222222222222";
+    for (release_status, annotated) in [(200, false), (404, true)] {
+        let tag = Tag::new("Tools/v1.0+build").unwrap();
+        let mut steps = vec![
+            permissions(true),
+            Exchange(
+                "GET",
+                "/releases/tags/Tools%2Fv1.0%2Bbuild",
+                None,
+                release_status,
+                json!({"id":42,"tag_name":tag.as_str()}),
+            ),
+        ];
+        if annotated {
+            steps.push(tag_ref("tag", TAG_OBJECT));
+            steps.push(Exchange(
+                "GET",
+                "/git/tags/2222222222222222222222222222222222222222",
+                None,
+                200,
+                json!({"object":{"type":"commit","sha":OTHER}}),
+            ));
+        } else {
+            steps.push(tag_ref("commit", OTHER));
+        }
+        let result = server(steps).apply(&[Change::Release {
+            tag,
+            target: ObjectId::new(SHA).unwrap(),
+            name: "Tools".into(),
+            body: "notes".into(),
+        }]);
+        assert!(
+            matches!(result, Err(Error::ReleaseTargetMismatch { tag, expected, actual })
+            if tag.as_str() == "Tools/v1.0+build" && expected.as_str() == SHA && actual.as_str() == OTHER)
+        );
+    }
+}
+
 #[test]
 fn looks_up_or_creates_a_release_once_by_its_case_sensitive_tag() {
-    for mode in ["exists", "missing", "forbidden", "wrong tag"] {
+    for mode in ["exists", "missing", "racing tag", "forbidden", "wrong tag"] {
         let tag = Tag::new("refs/tags/Tools/v1.0+build").unwrap();
         let data = json!({"id":42,"tag_name":"Tools/v1.0+build","name":"Tools","body":"notes"});
         let (status, response) = match mode {
             "exists" => (200, data.clone()),
-            "missing" => (404, json!({})),
+            "missing" | "racing tag" => (404, json!({})),
             "wrong tag" => (
                 200,
                 json!({"id":42,"tag_name":"other","name":null,"body":null}),
@@ -312,8 +390,29 @@ fn looks_up_or_creates_a_release_once_by_its_case_sensitive_tag() {
                 response,
             ),
         ];
-        if mode == "missing" {
-            steps.push(Exchange("POST","/releases",Some(json!({"tag_name":"Tools/v1.0+build","target_commitish":SHA,"name":"Tools","body":"notes"})),201,data));
+        if mode == "exists" {
+            steps.push(tag_ref("commit", SHA));
+        } else if matches!(mode, "missing" | "racing tag") {
+            steps.push(Exchange(
+                "GET",
+                "/git/ref/tags/Tools/v1.0%2Bbuild",
+                None,
+                404,
+                json!({}),
+            ));
+            steps.push(Exchange(
+                "POST",
+                "/releases",
+                Some(json!({"tag_name":tag.as_str(),"target_commitish":SHA,"name":"Tools","body":"notes"})),
+                201,
+                data,
+            ));
+            let actual = if mode == "racing tag" {
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            } else {
+                SHA
+            };
+            steps.push(tag_ref("commit", actual));
         }
         let result = server(steps).apply(&[Change::Release {
             tag: tag.clone(),
@@ -325,6 +424,8 @@ fn looks_up_or_creates_a_release_once_by_its_case_sensitive_tag() {
             assert!(
                 matches!(result.unwrap().as_slice(), [Applied::Release(r)] if r.id == 42 && r.tag == tag)
             );
+        } else if mode == "racing tag" {
+            assert!(matches!(result, Err(Error::ReleaseTargetMismatch { .. })));
         } else {
             assert!(result.is_err());
         }
