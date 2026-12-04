@@ -55,6 +55,9 @@ fn json_data(prediction: &Prediction) -> Value {
         })
         .collect();
     let mut data = prediction.json_summary();
+    if !prediction.detection.is_empty() {
+        data["detection"] = json!(prediction.detection);
+    }
     data["commits"] = Value::Array(commits);
     data["decidingCommit"] = json!(deciding_commit(prediction).map(|commit| &commit.id));
     data
@@ -71,6 +74,9 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<(), Diagnostic> {
     if json {
         crate::output::success("explain", json_data(&prediction));
         return Ok(());
+    }
+    for note in &prediction.detection {
+        println!("{note}");
     }
     for (commit, decision) in prediction
         .state

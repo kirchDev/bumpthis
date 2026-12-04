@@ -14,7 +14,9 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
         Err(mut finding)
             if matches!(
                 finding.code,
-                "config.invalid_document"
+                "config.discovery_failed"
+                    | "config.ambiguous_tag_family"
+                    | "config.invalid_document"
                     | "config.invalid_setting"
                     | "config.invalid_encoding"
                     | "config.multiple_files"
@@ -39,6 +41,9 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
         }
         Err(error) => return Err(error),
     };
+    report
+        .information
+        .extend(preview.config.detection.iter().cloned());
     let (format, component) = args.select(&preview.config, "doctor")?;
     let mut formats = preview
         .config
@@ -92,7 +97,7 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
 #[derive(Default)]
 struct Report {
     findings: Vec<Diagnostic>,
-    information: Vec<&'static str>,
+    information: Vec<String>,
     unavailable: Vec<&'static str>,
 }
 
@@ -101,12 +106,12 @@ impl Report {
         let state = prediction.state;
         if state.last_release.is_none() {
             self.information
-                .push("No matching release tag. The next release is a first release.");
+                .push("No matching release tag. The next release is a first release.".into());
         }
         let report = prediction.report;
         if report.bump == Bump::None {
             self.information
-                .push("The unreleased range produces no bump under the configured rules.");
+                .push("The unreleased range produces no bump under the configured rules.".into());
         }
         for (commit, decision) in state.commits.into_iter().zip(report.commits) {
             if decision.rule == Rule::UnresolvedRevert {

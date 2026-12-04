@@ -12,12 +12,14 @@ pub fn predict(args: RepositoryArgs, command: &str) -> Result<Prediction, Diagno
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    let prediction = Prediction::from_state(state, &preview.config, component);
+    let mut prediction = Prediction::from_state(state, &preview.config, component);
+    prediction.detection = preview.config.detection;
     prediction.check_line(line.as_ref())?;
     Ok(prediction)
 }
 
 pub struct Prediction {
+    pub detection: Vec<String>,
     pub state: ReleaseState,
     pub report: BumpReport<String>,
     pub version: Option<StableVersion>,
@@ -34,6 +36,7 @@ impl Prediction {
             report.bump,
         );
         Self {
+            detection: Vec::new(),
             state,
             report,
             version,

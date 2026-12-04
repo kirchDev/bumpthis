@@ -12,7 +12,9 @@ mod tag;
 pub use bumpthis_core::Diagnostic as Error;
 use bumpthis_core::Location;
 pub use bumpthis_core::{StableVersion, VersionLine};
-pub use files::{RootFile, discover_worktree, read_root_files, worktree_root};
+pub use files::{
+    RootFile, discover_worktree, read_root_files, resolve_commit, workspace_paths, worktree_root,
+};
 pub use paths::ComponentHistory;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -295,6 +297,11 @@ pub fn reachable_tags(path: &Path) -> Result<Vec<String>, Error> {
     let Some(head) = head_commit(path)? else {
         return Ok(Vec::new());
     };
+    reachable_tags_at(path, &head)
+}
+
+/// List tags reachable from this commit, independently of the current checkout.
+pub fn reachable_tags_at(path: &Path, commit: &str) -> Result<Vec<String>, Error> {
     let tags = output_bytes(git(
         path,
         &[
@@ -302,7 +309,7 @@ pub fn reachable_tags(path: &Path) -> Result<Vec<String>, Error> {
             "--sort=refname",
             "--format=%(refname:strip=2)",
             "--merged",
-            &head,
+            commit,
             "refs/tags/",
         ],
     )?)?;

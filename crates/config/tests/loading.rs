@@ -368,3 +368,200 @@ fn omitted_settings_inherit_the_documented_defaults() {
         "{component}-v{version}"
     );
 }
+
+#[test]
+fn detects_the_root_package_in_the_selected_tree() {
+    for (manifest, original, changed) in [
+        (
+            "Cargo.toml",
+            "[package]\nname='tool'\nversion='1.0.0'\n",
+            "[package]\nname='other'\nversion='2.0.0'\n",
+        ),
+        (
+            "package.json",
+            r#"{"name":"tool","version":"1.0.0"}"#,
+            r#"{"name":"other","version":"2.0.0"}"#,
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname='tool'\nversion='1.0.0'\n",
+            "[project]\nname='other'\nversion='2.0.0'\n",
+        ),
+    ] {
+        let repo = Repository::new();
+        fs::write(repo.0.join(manifest), original).unwrap();
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "chore: set up project"]);
+        fs::write(repo.0.join(manifest), changed).unwrap();
+        let working = bumpthis_config::load_preview(&repo.0).unwrap();
+        assert!(
+            working.config.components.contains_key("other"),
+            "{manifest}"
+        );
+        assert!(working.differs_from_head);
+        let committed = bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap();
+        assert!(committed.components.contains_key("tool"));
+    }
+}
+
+#[test]
+fn discovers_only_declared_members_and_static_python_projects() {
+    for (workspace, contents) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers=['pkgs/*']\nexclude=['pkgs/vendor']\n[workspace.package]\nversion='3.1.0'\n",
+        ),
+        (
+            "package.json",
+            r#"{"workspaces":{"packages":["pkgs/*","!pkgs/vendor"]}}"#,
+        ),
+        (
+            "pnpm-workspace.yaml",
+            "packages:\n  - 'pkgs/*'\n  - '!pkgs/vendor'\n",
+        ),
+    ] {
+        let repo = Repository::new();
+        fs::write(repo.0.join(workspace), contents).unwrap();
+        for (dir, filename, content) in [
+            (
+                "pkgs/py",
+                "pyproject.toml",
+                "[project]\nname='py'\nversion='1.2.0'",
+            ),
+            ("pkgs/vendor", "package.json", "bad json"),
+            ("examples/demo", "Cargo.toml", "bad toml"),
+            ("pkgs/demo/examples", "package.json", "bad json"),
+            (
+                "pkgs/dynamic",
+                "pyproject.toml",
+                "[project]\nname='dyn'\ndynamic=['version']",
+            ),
+        ] {
+            fs::create_dir_all(repo.0.join(dir)).unwrap();
+            fs::write(repo.0.join(dir).join(filename), content).unwrap();
+        }
+        let (filename, package) = if workspace == "Cargo.toml" {
+            (
+                "Cargo.toml",
+                "[package]\nname='demo'\nversion.workspace=true",
+            )
+        } else {
+            ("package.json", r#"{"name":"demo","version":"2.1.0"}"#)
+        };
+        fs::write(repo.0.join("pkgs/demo").join(filename), package).unwrap();
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "chore: configure workspace"]);
+        let preview = bumpthis_config::load_preview(&repo.0).unwrap();
+        assert!(!preview.differs_from_head);
+        fs::remove_dir_all(repo.0.join("pkgs")).unwrap();
+        for config in [
+            preview.config,
+            bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap(),
+        ] {
+            assert_eq!(
+                config
+                    .components
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                ["demo", "py"],
+                "{workspace}"
+            );
+            assert_eq!(config.components["demo"].path, PathBuf::from("pkgs/demo"));
+        }
+        assert!(
+            bumpthis_config::load_preview(&repo.0)
+                .unwrap()
+                .differs_from_head
+        );
+    }
+}
+
+#[test]
+fn the_unqualified_tag_family_belongs_to_the_root_or_sole_package() {
+    let repo = Repository::new();
+    fs::create_dir(repo.0.join("child")).unwrap();
+    fs::write(
+        repo.0.join("package.json"),
+        r#"{"name":"root","private":true,"workspaces":["child"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("child/package.json"),
+        r#"{"name":"@scope/child","version":"0.4.0"}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "chore: configure workspace"]);
+    repo.git(&["tag", "v2.0.0"]);
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["commit", "--allow-empty", "-qm", "chore: release"]);
+    repo.git(&["tag", "@scope/child@1.2.3"]);
+    for (revision, expected) in [
+        (first.as_str(), "{component}-v{version}"),
+        ("HEAD", "{component}@{version}"),
+    ] {
+        let config = bumpthis_config::load_at_revision(&repo.0.join("child"), revision).unwrap();
+        assert_eq!(config.components["root"].tag_template, "v{version}");
+        assert_eq!(config.components["@scope/child"].tag_template, expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_working_copy_member_cannot_follow_a_replaced_directory() {
+    let repo = Repository::new();
+    let other = Repository::new();
+    fs::write(repo.0.join("pnpm-workspace.yaml"), "packages: ['member']").unwrap();
+    fs::create_dir(repo.0.join("member")).unwrap();
+    fs::write(
+        repo.0.join("member/package.json"),
+        r#"{"name":"inside","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "chore: set up workspace"]);
+    fs::remove_dir_all(repo.0.join("member")).unwrap();
+    fs::write(
+        other.0.join("package.json"),
+        r#"{"name":"outside","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&other.0, repo.0.join("member")).unwrap();
+    let error = bumpthis_config::load_preview(&repo.0).unwrap_err();
+    assert_eq!(error.code, "config.discovery_failed");
+}
+
+#[test]
+fn npm_workspace_braces_select_only_the_named_directories() {
+    for (manifest, declaration) in [
+        ("package.json", r#"{"workspaces":["{apps,libs}/[ab]*"]}"#),
+        ("pnpm-workspace.yaml", "packages: ['{apps,libs}/[ab]*']"),
+    ] {
+        let repo = Repository::new();
+        fs::write(repo.0.join(manifest), declaration).unwrap();
+        for (dir, name) in [
+            ("apps/api", "one"),
+            ("libs/base", "two"),
+            ("libs/tool", "three"),
+            ("vendor/api", "four"),
+        ] {
+            fs::create_dir_all(repo.0.join(dir)).unwrap();
+            fs::write(
+                repo.0.join(dir).join("package.json"),
+                format!(r#"{{"name":"{name}","version":"1.0.0"}}"#),
+            )
+            .unwrap();
+        }
+        let preview = bumpthis_config::load_preview(&repo.0).unwrap();
+        assert_eq!(
+            preview
+                .config
+                .components
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+    }
+}

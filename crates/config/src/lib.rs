@@ -1,5 +1,6 @@
 //! Repository settings shared by previews and release writes.
 
+mod discovery;
 mod foreign;
 mod settings;
 pub mod version_files;
@@ -163,20 +164,28 @@ fn preview_at_root(root: &Path, source: Option<&str>) -> Result<Preview, Diagnos
     } else {
         native
     };
-    let config = parse(&files)?;
-    let committed = match head_commit(root)? {
-        Some(id) => revision_files(root, &id, &names)?,
+    let head = head_commit(root)?;
+    let committed = match &head {
+        Some(id) => revision_files(root, id, &names)?,
         None => BTreeMap::new(),
     };
+    if files.is_empty() {
+        return discovery::preview(root, head.as_deref(), !committed.is_empty());
+    }
     Ok(Preview {
-        config,
+        config: parse(&files)?,
         differs_from_head: files != committed,
     })
 }
 
 /// Load only the config recorded at the release target, independent of the index and working tree.
 pub fn load_at_revision(root: &Path, revision: &str) -> Result<Config, Diagnostic> {
-    let config = parse(&revision_files(root, revision, foreign::NAMES)?)?;
+    let commit = bumpthis_git::resolve_commit(root, revision)?;
+    let files = revision_files(root, &commit, foreign::NAMES)?;
+    if files.is_empty() {
+        return discovery::at_revision(root, &commit);
+    }
+    let config = parse(&files)?;
     config.import_notice(None)?;
     Ok(config)
 }

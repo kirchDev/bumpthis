@@ -50,25 +50,7 @@ pub fn read_root_files(
     revision: &str,
     names: &[&str],
 ) -> Result<BTreeMap<String, RootFile>, Error> {
-    let target = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &format!("{revision}^{{commit}}"),
-        ],
-    )?;
-    if target.output.status.code() == Some(1) {
-        return Err(Error::new(
-            "git.unknown_revision",
-            format!("Cannot resolve revision {revision} to a commit."),
-            "Check the revision with `git rev-parse --verify` and fetch any missing history or tags.",
-        )
-        .at(Location::Commit(revision.into())));
-    }
-    let commit = output_text(target)?;
+    let commit = resolve_commit(root, revision)?;
     let mut files = BTreeMap::new();
     if names.is_empty() {
         return Ok(files);
@@ -101,4 +83,77 @@ pub fn read_root_files(
         files.insert(name.to_owned(), file);
     }
     Ok(files)
+}
+
+/// Pin a revision for a sequence of reads.
+pub fn resolve_commit(root: &Path, revision: &str) -> Result<String, Error> {
+    let target = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{revision}^{{commit}}"),
+        ],
+    )?;
+    if target.output.status.code() == Some(1) {
+        return Err(Error::new(
+            "git.unknown_revision",
+            format!("Cannot resolve revision {revision} to a commit."),
+            "Check the revision with `git rev-parse --verify` and fetch any missing history or tags.",
+        )
+        .at(Location::Commit(revision.into())));
+    }
+    Ok(output_text(target)?.trim_end().to_owned())
+}
+
+/// Match repository-relative workspace globs using the same Git pathspec semantics
+/// in a working copy and in a committed tree. Only return names, never file contents.
+pub fn workspace_paths(
+    root: &Path,
+    commit: Option<&str>,
+    patterns: &[String],
+) -> Result<Vec<String>, Error> {
+    let empty_tree;
+    let mut args = if let Some(id) = commit {
+        // Git knows the empty tree in both SHA-1 and SHA-256 repositories.
+        empty_tree = output_text(git(root, &["hash-object", "-t", "tree", "--stdin"])?)?;
+        vec![
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--no-relative",
+            "--no-commit-id",
+            "--name-only",
+            "-z",
+            empty_tree.trim_end(),
+            id,
+            "--",
+        ]
+    } else {
+        vec![
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ]
+    };
+    args.extend(patterns.iter().map(String::as_str));
+    let bytes = output_bytes(git(root, &args)?)?;
+    bytes
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|path| {
+            String::from_utf8(path.to_vec()).map_err(|_| {
+                Error::new(
+                    "manifest.invalid_path",
+                    "A declared workspace manifest path is not UTF-8.",
+                    "Use a UTF-8 release manifest path.",
+                )
+            })
+        })
+        .collect()
 }

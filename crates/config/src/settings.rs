@@ -12,6 +12,8 @@ use serde::Deserialize;
 #[derive(Clone, Debug)]
 pub struct Config {
     pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
+    /// Manifest and tag evidence for automatically discovered components.
+    pub detection: Vec<String>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub initial_version: StableVersion,
     /// Template for a release of the repository as a whole.
@@ -26,6 +28,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             unmapped: Vec::new(),
+            detection: Vec::new(),
             maintenance_branches: BTreeMap::new(),
             initial_version: StableVersion::parse("0.1.0").unwrap(),
             tag_template: "v{version}".into(),
