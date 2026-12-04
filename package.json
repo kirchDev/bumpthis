@@ -1,34 +1,28 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
-  "name": "scaffold",
+  "name": "bumpthis",
   "version": "0.6.0",
   "private": true,
-  "description": "Language-agnostic baseline template for new kirchDev repositories.",
+  "description": "Meta layer (lint, format, hooks, policy check and the gate) for the bumpthis Rust workspace.",
   "keywords": [
-    "commitlint",
+    "bumpthis",
+    "changelog",
+    "cli",
     "conventional-commits",
-    "dependabot",
-    "github-template",
-    "husky",
-    "kirchdev",
-    "nodejs",
-    "oxfmt",
-    "oxlint",
-    "pnpm",
-    "release-please",
-    "scaffold",
-    "template",
-    "typescript"
+    "mcp",
+    "release",
+    "rust",
+    "semver"
   ],
-  "homepage": "https://github.com/TitusKirch/scaffold#readme",
+  "homepage": "https://github.com/kirchDev/bumpthis#readme",
   "bugs": {
-    "url": "https://github.com/TitusKirch/scaffold/issues"
+    "url": "https://github.com/kirchDev/bumpthis/issues"
   },
   "license": "MIT",
   "author": "Titus Kirch <titus.kirch@kirch.dev>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/TitusKirch/scaffold.git"
+    "url": "git+https://github.com/kirchDev/bumpthis.git"
   },
   "type": "module",
   "scripts": {
