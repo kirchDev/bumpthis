@@ -431,19 +431,27 @@ fn repository_access_errors_identify_the_directory_and_next_command() {
 #[test]
 fn revert_pairs_cancel_before_computing_the_bump_and_notes() {
     use bumpthis_core::{Bump, BumpRules, VersionStage};
-    for default_message in [false, true] {
+    for template in [
+        None, // Git's generated message
+        Some("revert: withdraw feature\n\nRefs: SHORT"),
+        Some("revert: SHORT"),
+        Some("revert: SHORT\n\nRefs: #16"),
+        Some("revert: withdraw feature\n\nThis reverts commit FULL.\n\nRefs: #16"),
+        Some("revert: withdraw feature\n\nReverts: SHORT\nRefs: #16"),
+    ] {
         let repo = Repository::new();
         repo.commit("chore: base");
         fs::write(repo.0.join("feature"), "on").unwrap();
         repo.git(&["add", "feature"]);
         let original = repo.commit("feat: ship feature");
-        if default_message {
-            repo.git(&["revert", "--no-edit", &original]);
+        if let Some(message) = template {
+            repo.commit(
+                &message
+                    .replace("SHORT", &original[..9])
+                    .replace("FULL", &original),
+            );
         } else {
-            repo.commit(&format!(
-                "revert: withdraw feature\n\nRefs: {}",
-                &original[..9]
-            ));
+            repo.git(&["revert", "--no-edit", &original]);
         }
         let revert = repo.git(&["rev-parse", "HEAD"]);
         let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
@@ -539,6 +547,7 @@ fn revert_requires_one_explicit_reachable_object() {
         format!("revert: {tree}"),
         "revert: deadbeef".to_owned(),
         format!("revert: rollback\n\nRefs: {original}, {other}"),
+        format!("revert: {original}\n\nReverts: {other}"),
         format!("revert: title mentions {original} in passing"),
     ] {
         repo.commit(&message);
@@ -564,4 +573,114 @@ fn revert_requires_one_explicit_reachable_object() {
         report.release_commits().map(|c| &c.id).collect::<Vec<_>>(),
         [&other]
     );
+}
+
+#[test]
+fn revert_merge_undoes_only_the_changes_outside_its_mainline() {
+    use bumpthis_core::{Bump, BumpRules, Rule, VersionStage};
+
+    for (mainline, restore, impact) in [
+        ("1", false, Bump::Patch),
+        ("2", false, Bump::Minor),
+        ("1", true, Bump::Minor),
+        ("2", true, Bump::Minor),
+    ] {
+        let repo = Repository::new();
+        repo.commit("chore: base");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.git(&["switch", "-c", "topic"]);
+        fs::write(repo.0.join("feature"), "on").unwrap();
+        repo.git(&["add", "feature"]);
+        let feature = repo.commit("feat: ship feature");
+        repo.git(&["switch", "main"]);
+        fs::write(repo.0.join("fix"), "fixed").unwrap();
+        repo.git(&["add", "fix"]);
+        let fix = repo.commit("fix: keep this change");
+        repo.git(&["merge", "--no-ff", "--no-edit", "topic"]);
+        let merge = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["revert", "-m", mainline, "--no-edit", &merge]);
+        let revert = repo.git(&["rev-parse", "HEAD"]);
+        if restore {
+            repo.git(&["revert", "--no-edit", &revert]);
+        }
+
+        let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+        let report = state.bump(VersionStage::OneAndAbove, &BumpRules::default());
+        let (kept, removed) = if mainline == "1" {
+            (&fix, &feature)
+        } else {
+            (&feature, &fix)
+        };
+        let mut entries: Vec<_> = report.release_commits().map(|c| &c.id).collect();
+        let mut expected = vec![kept];
+        if restore {
+            expected.push(removed);
+        }
+        entries.sort();
+        expected.sort();
+        assert_eq!(report.bump, impact);
+        assert_eq!(entries, expected);
+        let decision = |id: &String| report.commits.iter().find(|c| &c.id == id).unwrap();
+        assert_eq!(decision(&revert).revert_target.as_ref(), Some(&merge));
+        assert_eq!(
+            decision(removed).cancelled_by.as_ref(),
+            (!restore).then_some(&revert)
+        );
+        if restore {
+            assert_eq!(report.commits.last().unwrap().rule, Rule::RevertInRange);
+            assert_eq!(
+                report.commits.last().unwrap().revert_target.as_ref(),
+                Some(&revert)
+            );
+        }
+    }
+}
+
+#[test]
+fn revert_merge_requires_mainline_evidence_and_cancels_the_introduced_range_once() {
+    use bumpthis_core::{Bump, BumpRules, Rule, VersionStage};
+
+    let repo = Repository::new();
+    let base = repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.git(&["switch", "-c", "topic"]);
+    fs::write(repo.0.join("feature"), "on").unwrap();
+    repo.git(&["add", "feature"]);
+    let feature = repo.commit("feat: introduce feature");
+    let fix = repo.commit("fix: adjust feature");
+    let removed = repo.commit("feat: abandoned idea");
+    let undo = repo.commit(&format!("revert: {removed}"));
+    repo.git(&["switch", "main"]);
+    repo.git(&["merge", "--no-ff", "--no-edit", "topic"]);
+    let merge = repo.git(&["rev-parse", "HEAD"]);
+    let marker = |parent: &str| {
+        format!(
+            "revert: rollback\n\nThis reverts commit {merge}, reversing\nchanges made to {parent}."
+        )
+    };
+
+    for (message, rule, impact) in [
+        (
+            format!("revert: {merge}"),
+            Rule::UnresolvedRevert,
+            Bump::Minor,
+        ),
+        (marker(&feature), Rule::UnresolvedRevert, Bump::Minor), // not a parent
+        (marker(&base), Rule::RevertInRange, Bump::None),
+        (marker(&base), Rule::RevertNoEffect, Bump::None),
+    ] {
+        repo.commit(&message);
+        let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+        let report = state.bump(VersionStage::OneAndAbove, &BumpRules::default());
+        let last = report.commits.last().unwrap();
+        assert_eq!((last.rule, report.bump), (rule, impact));
+        let entries: Vec<_> = report.release_commits().map(|c| &c.id).collect();
+        if impact == Bump::None {
+            assert!(entries.is_empty());
+        } else {
+            assert_eq!(entries, [&feature, &fix]);
+        }
+        let abandoned = report.commits.iter().find(|c| c.id == removed).unwrap();
+        assert_eq!(abandoned.cancelled_by.as_ref(), Some(&undo));
+    }
 }
