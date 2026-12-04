@@ -59,6 +59,7 @@ dependencies = [
  "bumpthis-config",
  "bumpthis-core",
  "bumpthis-git",
+ "bumpthis-mcp",
  "clap",
  "serde_json",
 ]
@@ -94,6 +95,9 @@ dependencies = [
 [[package]]
 name = "bumpthis-mcp"
 version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "clap"

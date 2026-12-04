@@ -1,0 +1,259 @@
+mod support;
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use support::Repo;
+
+struct Client {
+    child: Child,
+    next_id: u64,
+    replies: BufReader<ChildStdout>,
+}
+
+impl Client {
+    fn launch(repo: &Repo) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .args(["mcp", "--json"])
+            .current_dir(&repo.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let replies = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            replies,
+            next_id: 0,
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    fn reply(&mut self) -> Value {
+        let mut line = String::new();
+        assert_ne!(
+            self.replies.read_line(&mut line).unwrap(),
+            0,
+            "server exited"
+        );
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn initialize(&mut self, version: &str) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":"hello","method":"initialize","params":{
+            "protocolVersion":version, "capabilities":{}, "clientInfo":{"name":"client","version":"1"}
+        }}));
+        let reply = self.reply();
+        assert_eq!(reply["jsonrpc"], "2.0");
+        assert_eq!(reply["id"], "hello");
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        reply["result"].clone()
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        self.send(json!({"jsonrpc":"2.0", "id":self.next_id, "method":method, "params":params}));
+        let reply = self.reply();
+        assert_eq!(reply["id"], self.next_id);
+        reply
+    }
+
+    fn next(&mut self, arguments: Value) -> Value {
+        self.request(
+            "tools/call",
+            json!({"name":"next_version","arguments":arguments}),
+        )
+    }
+
+    fn disconnect(mut self) {
+        drop(self.child.stdin.take());
+        assert!(self.child.wait().unwrap().success());
+        assert_eq!(self.replies.lines().count(), 0);
+    }
+}
+
+#[test]
+fn handshake_negotiates_tools_and_eof_stops_the_server() {
+    let repo = Repo::new();
+    for (requested, expected) in [("2025-06-18", "2025-06-18"), ("future", "2025-11-25")] {
+        let mut client = Client::launch(&repo);
+        let info = client.initialize(requested);
+        assert_eq!(info["protocolVersion"], expected);
+        assert_eq!(info["serverInfo"]["name"], "bumpthis");
+        assert!(info["capabilities"]["tools"].is_object());
+        client.disconnect();
+    }
+}
+
+#[test]
+fn listed_tool_predicts_from_the_selected_repository_on_each_call() {
+    let launch = Repo::new();
+    launch.commit("chore: base");
+    launch.git(&["tag", "v2.1.0"]);
+    let target = Repo::new();
+    let nested = target.0.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    target.commit("chore: base");
+    target.git(&["tag", "v3.0.0"]);
+    target.commit("feat: add search");
+    let relative = std::path::Path::new("..")
+        .join(target.0.file_name().unwrap())
+        .join("nested");
+
+    let mut client = Client::launch(&launch);
+    client.initialize("2025-11-25");
+    let tools = client.request("tools/list", json!({}));
+    let tool = &tools["result"]["tools"][0];
+    assert_eq!(tool["name"], "next_version");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    for argument in ["path", "component"] {
+        assert_eq!(
+            tool["inputSchema"]["properties"][argument]["type"],
+            "string"
+        );
+    }
+
+    let refs = target.git(&["show-ref"]);
+    for (arguments, current, version, bump) in [
+        (json!({}), "2.1.0", None, "none"),
+        (json!({"path":relative}), "3.0.0", Some("3.1.0"), "minor"),
+        (json!({"path":nested}), "3.0.0", Some("3.1.0"), "minor"),
+    ] {
+        let mut cli_args = vec!["--json"];
+        if let Some(path) = arguments["path"].as_str() {
+            cli_args.extend(["--path", path]);
+        }
+        let cli = launch.run("next", &cli_args);
+        assert!(cli.status.success());
+        let reply = client.next(arguments);
+        let result = &reply["result"];
+        let document = &result["structuredContent"];
+        assert_eq!(
+            *document,
+            serde_json::from_slice::<Value>(&cli.stdout).unwrap()
+        );
+        assert_eq!(document["schemaVersion"], 1, "{reply}");
+        assert_eq!(document["command"], "next");
+        assert_eq!(document["ok"], true);
+        let data = &document["data"];
+        assert_eq!(data["pending"], version.is_some());
+        assert_eq!(data["currentVersion"], current);
+        assert_eq!(data.get("nextVersion"), Some(&json!(version)));
+        assert_eq!(data["bump"], bump);
+        assert_eq!(
+            serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+            *document
+        );
+    }
+    assert_eq!(target.git(&["show-ref"]), refs);
+    assert!(target.git(&["status", "--porcelain"]).is_empty());
+    launch.commit("fix: repair search");
+    assert_eq!(
+        client.next(json!({}))["result"]["structuredContent"]["data"]["nextVersion"],
+        "2.1.1"
+    );
+    client.disconnect();
+}
+
+#[test]
+fn malformed_messages_are_protocol_errors_and_leave_the_session_usable() {
+    let repo = Repo::new();
+    let mut client = Client::launch(&repo);
+    writeln!(client.child.stdin.as_mut().unwrap(), "{{").unwrap();
+    let parse_error = client.reply();
+    assert_eq!(parse_error["id"], Value::Null);
+    assert_eq!(parse_error["error"]["code"], -32700);
+    for (method, params, code) in [
+        (
+            "initialize",
+            json!({"protocolVersion":"2025-11-25"}),
+            -32602,
+        ),
+        ("tools/list", json!({}), -32600),
+    ] {
+        assert_eq!(client.request(method, params)["error"]["code"], code);
+    }
+
+    client.initialize("2025-11-25");
+    for (method, params, code) in [
+        ("unknown", json!({}), -32601),
+        ("tools/list", json!([]), -32602),
+        ("tools/call", json!({"name":"missing"}), -32602),
+        (
+            "tools/call",
+            json!({"name":"next_version","arguments":[]}),
+            -32602,
+        ),
+        (
+            "tools/call",
+            json!({"name":"next_version","arguments":{"path":null}}),
+            -32602,
+        ),
+        (
+            "tools/call",
+            json!({"name":"next_version","arguments":{"component":3}}),
+            -32602,
+        ),
+        (
+            "tools/call",
+            json!({"name":"next_version","arguments":{"typo":1}}),
+            -32602,
+        ),
+    ] {
+        let reply = client.request(method, params);
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+        assert!(reply.get("result").is_none());
+    }
+    assert!(client.request("ping", json!({}))["result"].is_object());
+    client.disconnect();
+}
+
+#[test]
+fn component_selection_and_tool_errors_preserve_cli_diagnostics() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.api]\n[components.web]",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "api-v4.2.0"]);
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    let selected = client.next(json!({"component":"api"}));
+    assert_eq!(
+        selected["result"]["structuredContent"]["data"]["currentVersion"],
+        "4.2.0"
+    );
+    for (arguments, args, code) in [
+        (json!({}), vec![], "cli.component_required"),
+        (
+            json!({"component":"nope"}),
+            vec!["--component", "nope"],
+            "cli.unknown_component",
+        ),
+        (
+            json!({"path":"missing"}),
+            vec!["--path", "missing"],
+            "git.cannot_run",
+        ),
+    ] {
+        let reply = client.next(arguments);
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_eq!(reply["result"]["isError"], true);
+        let document = &reply["result"]["structuredContent"];
+        assert_eq!(document["error"]["code"], code);
+        let mut args = args;
+        args.push("--json");
+        let cli = repo.run("next", &args);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&cli.stdout).unwrap(),
+            *document
+        );
+    }
+    client.disconnect();
+}

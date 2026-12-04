@@ -6,5 +6,8 @@ license = "MIT"
 edition.workspace = true
 repository.workspace = true
 
+[dependencies]
+serde_json = "1"
+
 [lints]
 workspace = true

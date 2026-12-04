@@ -11,3 +11,10 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<(), Diagnostic> {
     }
     Ok(())
 }
+
+/// The MCP tool returns the same success or failure document as next --json.
+pub fn document(args: RepositoryArgs) -> Result<serde_json::Value, serde_json::Value> {
+    predict(args, "next")
+        .map(|prediction| crate::output::success_document("next", prediction.json_summary()))
+        .map_err(|error| crate::output::failure_document("next", &error))
+}

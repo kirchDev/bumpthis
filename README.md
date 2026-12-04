@@ -72,13 +72,15 @@ Configure bump rules, component paths and tag templates with an optional file at
 
 ## 🤖 MCP server
 
-`bumpthis mcp` will speak MCP over stdio, so a client such as Claude Code starts it in the project folder:
+`bumpthis mcp` serves read-only tools over stdio. With `bumpthis` on your PATH, register it in Claude Code from the project directory:
 
 ```bash
 claude mcp add bumpthis -- bumpthis mcp
 ```
 
-The planned tools are `next_version`, `explain_bump`, `preview_changelog`, `lint_title` and `impact_of_change`. Each takes an optional `path`, so one server can answer for other repositories too. The server is read-only.
+For another stdio client, set the command to `bumpthis` and the arguments to `["mcp"]`. The client launches the server and closes its input to stop it.
+
+Call `next_version` with `{}` to predict the next release in the launch directory. An optional `path` selects another checkout or a subdirectory, using an absolute path or one relative to the launch directory. For a repository with multiple configured components, supply its name, for example `{"path":"../service","component":"api"}`. The result includes the current version, next version, bump kind, and whether a release is pending.
 
 ## 🗂️ Layout
 

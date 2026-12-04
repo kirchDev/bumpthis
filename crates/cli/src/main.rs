@@ -28,6 +28,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Serve read-only tools over MCP on stdin and stdout.
+    Mcp,
     /// Predict the next release version and bump kind.
     Next(repository::RepositoryArgs),
     /// Show how each unreleased commit contributes to the next version.
@@ -108,6 +110,18 @@ fn main() -> ExitCode {
         Some(Command::Explain(args)) => match explain::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("explain", error, cli.json),
+        },
+        Some(Command::Mcp) => match bumpthis_mcp::serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+            |path, component| next::document(repository::RepositoryArgs { path, component }),
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("MCP transport failed: {error}");
+                ExitCode::from(2)
+            }
         },
         None => {
             if cli.json {
