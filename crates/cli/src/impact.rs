@@ -1,9 +1,12 @@
 use bumpthis_config::Config;
-use bumpthis_core::Diagnostic;
+use bumpthis_core::{Bump, ChangeImpact, Diagnostic, StableVersion, pending_components};
 use bumpthis_git::{ReleaseState, TagFormat, VersionLine};
 use bumpthis_mcp::ImpactRequest;
 use serde_json::{Value, json};
-use std::path::{Component, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Component, PathBuf},
+};
 
 use crate::{
     lint, output,
@@ -23,15 +26,64 @@ fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
     let config = &preview.config;
     let _advisory = lint::apply_type_policy(warning, config.lint_type_policy)?;
     let line = args.maintenance.resolve(&args.path, config)?;
+    let mut forecasts = Vec::new();
+    let mut before = BTreeSet::new();
+    let mut after = BTreeSet::new();
+    let mut proposal = BTreeSet::new();
+    for (name, state, touched) in
+        affected_history(&args, config, request.paths.as_deref(), line.as_ref())?
+    {
+        let baseline = state.last_release.as_ref().map(|r| &r.version);
+        let rules = config.rules_for(config.components.get(name));
+        let patch = StableVersion::next_release(baseline, &config.initial_version, Bump::Patch);
+        let impact = if touched {
+            state.impact_of_change(
+                &args.path,
+                &request.message,
+                &commit,
+                &config.initial_version,
+                rules,
+            )?
+        } else {
+            let prediction = crate::prediction::Prediction::from_state(
+                state,
+                config,
+                config.components.get(name),
+            );
+            ChangeImpact {
+                before: prediction.version.clone(),
+                after: prediction.version,
+                bump: Bump::None,
+            }
+        };
+        if impact.before.is_some() {
+            before.insert(name.to_owned());
+        }
+        if impact.after.is_some() {
+            after.insert(name.to_owned());
+        }
+        if impact.bump != Bump::None {
+            proposal.insert(name.to_owned());
+        }
+        forecasts.push((name, touched, impact, patch));
+    }
+    let before = pending_components(&config.dependencies, &before);
+    let after = pending_components(&config.dependencies, &after);
+    let proposal = pending_components(&config.dependencies, &proposal);
     let mut rows = Vec::new();
-    for (name, state) in affected_history(&args, config, request.paths.as_deref(), line.as_ref())? {
-        let impact = state.impact_of_change(
-            &args.path,
-            &request.message,
-            &commit,
-            &config.initial_version,
-            config.rules_for(config.components.get(name)),
-        )?;
+    for (name, touched, mut impact, patch) in forecasts {
+        if before.contains(name) && impact.before.is_none() {
+            impact.before = patch.clone();
+        }
+        if after.contains(name) && impact.after.is_none() {
+            impact.after = patch;
+        }
+        if !touched && !proposal.contains(name) && impact.before == impact.after {
+            continue;
+        }
+        if proposal.contains(name) {
+            impact.bump = impact.bump.max(Bump::Patch);
+        }
         if let Some(line) = &line {
             for version in impact.before.iter().chain(&impact.after) {
                 if !line.contains(version) {
@@ -61,7 +113,7 @@ fn affected_history<'a>(
     config: &'a Config,
     paths: Option<&[PathBuf]>,
     line: Option<&VersionLine>,
-) -> Result<Vec<(&'a str, ReleaseState)>, Diagnostic> {
+) -> Result<Vec<(&'a str, ReleaseState, bool)>, Diagnostic> {
     let mut rows = Vec::new();
     if let Some(paths) = paths {
         for path in paths {
@@ -81,19 +133,20 @@ fn affected_history<'a>(
             let mut history = component_history(&args.path, config)?;
             let affected = history.affected_roots(paths);
             for (name, settings) in &config.components {
-                if affected.contains(&settings.path) {
+                let touched = affected.contains(&settings.path);
+                if touched || !config.dependencies.is_empty() {
                     report_import(config, Some(name))?;
                     let format =
                         TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
                     let state = history.read_in_line(&format, &settings.path, line)?;
-                    rows.push((name.as_str(), state));
+                    rows.push((name.as_str(), state, touched));
                 }
             }
         } else if !paths.is_empty() {
             report_import(config, None)?;
             let format = TagFormat::for_component(None, Some(&config.tag_template))?;
             let state = args.selected_history(config, &format, None, line)?;
-            rows.push((".", state));
+            rows.push((".", state, true));
         }
     } else {
         report_import(config, args.component.as_deref())?;
@@ -103,13 +156,26 @@ fn affected_history<'a>(
             }
             err
         })?;
-        let state = args.selected_history(config, &format, component, line)?;
         let name = args
             .component
             .as_ref()
             .or_else(|| config.components.keys().next())
             .map_or(".", String::as_str);
-        rows.push((name, state));
+        if config.dependencies.is_empty() {
+            rows.push((
+                name,
+                args.selected_history(config, &format, component, line)?,
+                true,
+            ));
+        } else {
+            let mut history = component_history(&args.path, config)?;
+            for (candidate, settings) in &config.components {
+                let format =
+                    TagFormat::for_component(Some(candidate), Some(&settings.tag_template))?;
+                let state = history.read_in_line(&format, &settings.path, line)?;
+                rows.push((candidate.as_str(), state, candidate == name));
+            }
+        }
     }
     Ok(rows)
 }

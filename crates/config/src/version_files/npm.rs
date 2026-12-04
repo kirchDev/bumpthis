@@ -58,6 +58,56 @@ fn text(raw: &RawValue, source: &str) -> Result<(std::ops::Range<usize>, String)
 }
 
 impl Package<'_> {
+    pub(super) fn release_dependencies(
+        &self,
+        path: &str,
+        include_dev: bool,
+    ) -> Result<Vec<super::graph::Dependency>> {
+        use super::graph::{Dependency, relative_manifest};
+        let mut found = Vec::new();
+        for group in [
+            Some(&self.dependencies),
+            Some(&self.optional_dependencies),
+            Some(&self.peer_dependencies),
+            include_dev.then_some(&self.dev_dependencies),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for (key, raw) in group {
+                let spec: String = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+                let workspace_spec = spec.strip_prefix("workspace:").unwrap_or(&spec);
+                let local = spec
+                    .strip_prefix("file:")
+                    .or_else(|| spec.strip_prefix("link:"))
+                    .or_else(|| {
+                        (workspace_spec.starts_with("./") || workspace_spec.starts_with("../"))
+                            .then_some(workspace_spec)
+                    });
+                if let Some(dir) = local {
+                    if let Some(target) = relative_manifest(path, dir, "package.json") {
+                        found.push(Dependency::Manifest(target));
+                    }
+                } else if let Some(alias) = spec
+                    .strip_prefix("npm:")
+                    .or_else(|| spec.strip_prefix("workspace:"))
+                {
+                    let name = alias
+                        .rsplit_once('@')
+                        .filter(|(name, _)| !name.is_empty())
+                        .map_or_else(
+                            || if spec.starts_with("npm:") { alias } else { key },
+                            |(name, _)| name,
+                        );
+                    found.push(Dependency::Name(name.into()));
+                } else if !spec.contains([':', '/']) {
+                    found.push(Dependency::Name(key.clone()));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     pub(super) fn edit(
         &self,
         edit: &mut Editor,

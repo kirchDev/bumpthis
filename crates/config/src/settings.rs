@@ -14,6 +14,10 @@ pub struct Config {
     pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
     /// Manifest and tag evidence for automatically discovered components.
     pub detection: Vec<String>,
+    pub bump_dependents: bool,
+    pub include_dev_dependencies: bool,
+    /// Internal component names required by each dependent.
+    pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub initial_version: StableVersion,
     /// Template for a release of the repository as a whole.
@@ -29,6 +33,9 @@ impl Default for Config {
         Self {
             unmapped: Vec::new(),
             detection: Vec::new(),
+            bump_dependents: false,
+            include_dev_dependencies: false,
+            dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
             initial_version: StableVersion::parse("0.1.0").unwrap(),
             tag_template: "v{version}".into(),
@@ -57,6 +64,8 @@ pub enum LintTypePolicy {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    bump_dependents: bool,
+    include_dev_dependencies: bool,
     maintenance_branches: BTreeMap<String, String>,
     initial_version: Option<String>,
     tag_template: Option<String>,
@@ -101,6 +110,8 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
 impl Settings {
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
         let mut config = Config {
+            bump_dependents: self.bump_dependents,
+            include_dev_dependencies: self.include_dev_dependencies,
             lint_type_policy: self.lint_type_policy,
             ..Config::default()
         };

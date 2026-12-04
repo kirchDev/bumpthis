@@ -210,3 +210,182 @@ fn octopus_merge_uses_every_parent_before_attributing_its_resolution() {
         assert_eq!(result["unassignedPaths"], json!([]));
     }
 }
+
+#[test]
+fn repository_can_opt_into_dependent_releases() {
+    for (setting, expected) in [("", "none"), ("bump-dependents = true\n", "patch")] {
+        let repo = Repo::new();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("{setting}[components.api]\n[components.web]"),
+        )
+        .unwrap();
+        for (dir, manifest) in [
+            ("api", json!({"name":"@app/sdk"})),
+            (
+                "web",
+                json!({"name":"client","peerDependencies":{"@app/sdk":"^1"}}),
+            ),
+        ] {
+            fs::create_dir(repo.0.join(dir)).unwrap();
+            fs::write(repo.0.join(dir).join("package.json"), manifest.to_string()).unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        for name in ["api", "web"] {
+            repo.git(&["tag", &format!("{name}-v1.0.0")]);
+        }
+        fs::write(repo.0.join("api/file"), "new").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: extend API");
+        assert_eq!(
+            data(&repo, "components", &[])["components"][1]["bump"],
+            expected
+        );
+        assert_eq!(
+            data(&repo, "next", &["--component", "web"])["bump"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn explains_dependency_chains_through_cycles_and_preserves_direct_bumps() {
+    let repo = Repo::new();
+    let mut config = "bump-dependents = true\n".to_string();
+    for (name, deps) in [
+        ("base", json!({"middle":"*"})),
+        ("middle", json!({"base":"*"})),
+        ("leaf", json!({"middle":"*"})),
+        ("other", json!({"base":"*"})),
+        ("idle", json!({"idle":"*"})),
+    ] {
+        config.push_str(&format!("[components.{name}]\n"));
+        fs::create_dir(repo.0.join(name)).unwrap();
+        fs::write(
+            repo.0.join(name).join("package.json"),
+            json!({"name":name,"dependencies":deps}).to_string(),
+        )
+        .unwrap();
+    }
+    fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for name in ["base", "middle", "leaf", "other", "idle"] {
+        repo.git(&["tag", &format!("{name}-v1.0.0")]);
+    }
+    fs::write(repo.0.join("base/file"), "base").unwrap();
+    fs::write(repo.0.join("other/file"), "other").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("feat: extend both packages");
+    for (name, next) in [
+        ("base", Some("1.1.0")),
+        ("middle", Some("1.0.1")),
+        ("leaf", Some("1.0.1")),
+        ("other", Some("1.1.0")),
+        ("idle", None),
+    ] {
+        assert_eq!(
+            data(&repo, "next", &["--component", name])["nextVersion"],
+            json!(next)
+        );
+    }
+    let report = data(&repo, "explain", &["--component", "leaf"]);
+    assert_eq!(
+        report["dependencyPaths"],
+        json!([["base", "middle", "leaf"]])
+    );
+    assert_eq!(report["decidingCommit"], Value::Null);
+    let out = repo.run("explain", &["--component", "leaf"]);
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("base -> middle -> leaf")
+    );
+}
+
+#[test]
+fn reads_internal_runtime_build_and_optional_development_edges() {
+    for include_dev in [false, true] {
+        let repo = Repo::new();
+        let mut config =
+            format!("bump-dependents = true\ninclude-dev-dependencies = {include_dev}\n");
+        fs::write(repo.0.join("Cargo.toml"), "[workspace]\nmembers=['base','rust','dev']\n[workspace.dependencies]\nrenamed={package='engine',path='base'}\n").unwrap();
+        for (dir, filename, content) in [
+            (
+                "base",
+                "Cargo.toml",
+                "[package]\nname='engine'\nversion='1.0.0'",
+            ),
+            (
+                "rust",
+                "Cargo.toml",
+                "[package]\nname='builder'\n[target.'cfg(unix)'.build-dependencies]\nrenamed.workspace=true",
+            ),
+            (
+                "dev",
+                "Cargo.toml",
+                "[package]\nname='harness'\n[dev-dependencies]\nengine={path='../base'}",
+            ),
+            (
+                "foreign",
+                "Cargo.toml",
+                "[package]\nname='unrelated'\n[dependencies]\nengine={path='../outside'}",
+            ),
+            (
+                "base",
+                "pyproject.toml",
+                "[project]\nname='My_Lib'\nversion='1.0.0'",
+            ),
+            (
+                "wheel",
+                "pyproject.toml",
+                "[project]\nname='wheel-app'\n[build-system]\nrequires=['my.lib >= 1']",
+            ),
+            (
+                "pydev",
+                "pyproject.toml",
+                "[project]\nname='tests'\n[dependency-groups]\ntest=['my-lib[extra]']",
+            ),
+            ("base", "package.json", r#"{"name":"@app/lib"}"#),
+            (
+                "client",
+                "package.json",
+                r#"{"name":"client","optionalDependencies":{"lib":"npm:@app/lib@^1"}}"#,
+            ),
+            (
+                "jsdev",
+                "package.json",
+                r#"{"name":"tools","devDependencies":{"@app/lib":"workspace:*"}}"#,
+            ),
+        ] {
+            if !repo.0.join(dir).exists() {
+                fs::create_dir(repo.0.join(dir)).unwrap();
+                config.push_str(&format!("[components.{dir}]\n"));
+            }
+            fs::write(repo.0.join(dir).join(filename), content).unwrap();
+        }
+        fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        fs::write(repo.0.join("base/file"), "repair").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("fix: repair");
+        for row in data(&repo, "components", &[])["components"]
+            .as_array()
+            .unwrap()
+        {
+            let name = row["name"].as_str().unwrap();
+            let pending = match name {
+                "base" | "rust" | "wheel" | "client" => true,
+                "dev" | "pydev" | "jsdev" => include_dev,
+                "foreign" => false,
+                _ => panic!("unexpected component {name}"),
+            };
+            assert_eq!(
+                row["pending"], pending,
+                "{name} (include dev = {include_dev})"
+            );
+        }
+    }
+}

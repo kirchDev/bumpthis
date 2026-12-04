@@ -1,6 +1,8 @@
 //! Compute a complete release edit from the committed manifest contents.
 mod cargo;
+mod graph;
 mod lockfiles;
+pub(crate) use graph::{dependency_graph, dependency_manifest_paths, explicit_workspaces};
 pub use lockfiles::plan_lockfiles;
 mod npm;
 mod python;

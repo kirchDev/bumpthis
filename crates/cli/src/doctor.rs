@@ -85,10 +85,15 @@ fn inspect(args: RepositoryArgs) -> Result<Report, Diagnostic> {
         eprintln!("{notice}");
     }
     let line = args.maintenance.resolve(&args.path, &preview.config)?;
-    match args.selected_history(&preview.config, &format, component, line.as_ref()) {
-        Ok(state) => {
-            let prediction =
-                crate::prediction::Prediction::from_state(state, &preview.config, component);
+    match crate::prediction::selected_prediction(
+        &args,
+        &preview.config,
+        &format,
+        component,
+        line.as_ref(),
+        false,
+    ) {
+        Ok(prediction) => {
             if let Err(finding) = prediction.check_line(line.as_ref()) {
                 report.findings.push(finding);
             }
@@ -128,7 +133,7 @@ impl Report {
                 .push("No matching release tag. The next release is a first release.".into());
         }
         let report = prediction.report;
-        if report.bump == Bump::None {
+        if prediction.bump == Bump::None {
             self.information
                 .push("The unreleased range produces no bump under the configured rules.".into());
         }

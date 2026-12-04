@@ -855,3 +855,50 @@ fn impact_respects_the_rules_of_each_selected_component() {
     }
     client.disconnect();
 }
+
+#[test]
+fn proposed_releases_include_dependent_versions() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "bump-dependents=true\n[components.api]\n[components.web]",
+    )
+    .unwrap();
+    for (name, manifest) in [
+        ("api", json!({"name":"api"})),
+        ("web", json!({"name":"web","dependencies":{"api":"*"}})),
+    ] {
+        std::fs::create_dir(repo.0.join(name)).unwrap();
+        std::fs::write(repo.0.join(name).join("package.json"), manifest.to_string()).unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for name in ["api", "web"] {
+        repo.git(&["tag", &format!("{name}-v1.0.0")]);
+    }
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for (component, message, before, after, bump) in [
+        ("api", "feat: extend", Value::Null, json!("1.0.1"), "patch"),
+        ("web", "chore: tidy", json!("1.0.1"), json!("1.0.1"), "none"),
+    ] {
+        let reply = client.request("tools/call",json!({"name":"impact_of_change","arguments":{"message":message,"component":component}}));
+        let rows = reply["result"]["structuredContent"]["data"]["components"]
+            .as_array()
+            .unwrap();
+        let web = rows
+            .iter()
+            .find(|r| r["name"] == "web")
+            .expect("consumer prediction");
+        assert_eq!(
+            web,
+            &json!({"name":"web","bump":bump,"beforeNextVersion":before,"afterNextVersion":after})
+        );
+        if component == "api" {
+            std::fs::write(repo.0.join("api/file"), "feature").unwrap();
+            repo.git(&["add", "."]);
+            repo.commit(message);
+        }
+    }
+    client.disconnect();
+}

@@ -255,6 +255,16 @@
       "type": "object",
       "required": ["commits", "decidingCommit"],
       "properties": {
+        "dependencyPaths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "items": { "type": "string" },
+            "uniqueItems": true
+          }
+        },
         "detection": {
           "type": "array",
           "items": { "type": "string" }
@@ -302,11 +312,13 @@
         }
       },
       "then": {
-        "properties": {
-          "decidingCommit": {
-            "type": "string"
+        "anyOf": [
+          { "properties": { "decidingCommit": { "type": "string" } } },
+          {
+            "required": ["dependencyPaths"],
+            "properties": { "decidingCommit": { "type": "null" } }
           }
-        }
+        ]
       },
       "else": {
         "properties": {

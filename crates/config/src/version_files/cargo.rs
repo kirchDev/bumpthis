@@ -78,24 +78,10 @@ pub(super) fn inherits(root: &DeTable) -> bool {
         == Some(true)
 }
 
-type Workspaces<'a> = std::collections::BTreeMap<&'a str, &'a DeTable<'a>>;
+pub(super) type Workspaces<'a> = std::collections::BTreeMap<&'a str, &'a DeTable<'a>>;
 
 pub(super) fn relative_manifest(manifest: &str, directory: &str) -> Option<String> {
-    use std::path::{Component, Path};
-    let mut dir = Path::new(manifest).parent()?.to_path_buf();
-    for part in Path::new(directory).components() {
-        match part {
-            Component::Normal(name) => dir.push(name),
-            Component::CurDir => (),
-            Component::ParentDir if dir.pop() => (),
-            _ => return None,
-        }
-    }
-    Some(
-        dir.join("Cargo.toml")
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/"),
-    )
+    super::graph::relative_manifest(manifest, directory, "Cargo.toml")
 }
 
 pub(super) fn owner(path: &str, root: &DeTable, manifests: &Workspaces) -> Result<String> {
@@ -128,7 +114,7 @@ pub(super) fn owner(path: &str, root: &DeTable, manifests: &Workspaces) -> Resul
             }
         }
     }
-    Err("Cannot resolve the inherited Cargo workspace version owner.".into())
+    Err("Cannot resolve the Cargo workspace owner.".into())
 }
 
 pub(super) fn shared_versions<'a>(
@@ -180,4 +166,66 @@ pub(super) fn shared_versions<'a>(
         }
     }
     Ok(shared)
+}
+
+pub(super) fn release_dependencies(
+    path: &str,
+    root: &DeTable,
+    manifests: &Workspaces,
+    include_dev: bool,
+) -> Result<Vec<super::graph::Dependency>> {
+    use super::graph::Dependency;
+    let mut sections = vec![root];
+    if let Some(targets) = root.get("target") {
+        for target in table(targets)?.values() {
+            sections.push(table(target)?);
+        }
+    }
+    let mut found = Vec::new();
+    for section in sections {
+        for key in ["dependencies", "build-dependencies", "dev-dependencies"] {
+            if key == "dev-dependencies" && !include_dev {
+                continue;
+            }
+            let Some(deps) = section.get(key) else {
+                continue;
+            };
+            for (alias, spec) in table(deps)? {
+                let name = alias.get_ref().as_ref();
+                let inherited = spec
+                    .get_ref()
+                    .get("workspace")
+                    .and_then(|v| v.get_ref().as_bool())
+                    == Some(true);
+                let (base, spec) = if inherited {
+                    let owner = owner(path, root, manifests)?;
+                    let spec = manifests[owner.as_str()]
+                        .get("workspace")
+                        .and_then(|w| w.get_ref().get("dependencies"))
+                        .and_then(|deps| deps.get_ref().get(name))
+                        .ok_or_else(|| format!("Missing workspace dependency '{name}'."))?;
+                    (owner, spec)
+                } else {
+                    (path.to_owned(), spec)
+                };
+                let detail = spec.get_ref();
+                if detail.get("git").is_some() {
+                    continue;
+                }
+                if let Some(dir) = detail.get("path") {
+                    if let Some(path) = relative_manifest(&base, string(dir)?) {
+                        found.push(Dependency::Manifest(path));
+                    }
+                } else if detail.get("registry").is_none() {
+                    let name = detail
+                        .get("package")
+                        .map(string)
+                        .transpose()?
+                        .unwrap_or(name);
+                    found.push(Dependency::Name(name.into()));
+                }
+            }
+        }
+    }
+    Ok(found)
 }

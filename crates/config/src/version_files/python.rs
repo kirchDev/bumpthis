@@ -98,3 +98,62 @@ pub(super) fn version_token(value: &str) -> bool {
         && v.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-+_!".contains(&b))
 }
+
+pub(super) fn release_dependencies(
+    path: &str,
+    root: &DeTable,
+    include_dev: bool,
+) -> Result<Vec<super::graph::Dependency>> {
+    use super::graph::{Dependency, relative_manifest};
+    let mut lists = Vec::new();
+    if let Some(project) = root.get("project") {
+        let project = table(project)?;
+        lists.extend(project.get("dependencies"));
+        if let Some(extras) = project.get("optional-dependencies") {
+            for (group, requirements) in table(extras)? {
+                if include_dev
+                    || !matches!(
+                        normalized(group.get_ref()).as_str(),
+                        "dev" | "test" | "tests" | "testing"
+                    )
+                {
+                    lists.push(requirements);
+                }
+            }
+        }
+    }
+    if let Some(build) = root.get("build-system") {
+        lists.extend(table(build)?.get("requires"));
+    }
+    if include_dev && let Some(groups) = root.get("dependency-groups") {
+        lists.extend(table(groups)?.values());
+    }
+    let mut found = Vec::new();
+    for list in lists {
+        for node in list
+            .get_ref()
+            .as_array()
+            .ok_or("Expected an array of Python requirements.")?
+        {
+            // Dependency-group includes refer to another group collected above.
+            if node.get_ref().get("include-group").is_some() {
+                continue;
+            }
+            let spec = string(node)?.split(';').next().unwrap().trim();
+            let name = spec
+                .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+                .next()
+                .unwrap();
+            if let Some((_, url)) = spec.split_once('@') {
+                if let Some(dir) = url.trim().strip_prefix("file:")
+                    && let Some(path) = relative_manifest(path, dir, "pyproject.toml")
+                {
+                    found.push(Dependency::Manifest(path));
+                }
+            } else {
+                found.push(Dependency::Name(normalized(name)));
+            }
+        }
+    }
+    Ok(found)
+}

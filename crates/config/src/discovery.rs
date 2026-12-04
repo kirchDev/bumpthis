@@ -45,7 +45,7 @@ pub(super) fn at_revision(root: &Path, commit: &str) -> Result<Config, Diagnosti
     detect(root, Some(commit), &manifests)
 }
 
-fn invalid(path: &str, message: impl ToString) -> Diagnostic {
+pub(super) fn invalid(path: &str, message: impl ToString) -> Diagnostic {
     Diagnostic::new(
         "config.discovery_failed",
         message.to_string(),
@@ -232,32 +232,7 @@ pub(crate) fn declared_members(
 
 /// Read member contents only after the workspace declarations select their paths.
 fn members(root: &Path, commit: Option<&str>, roots: &Files) -> Result<Files, Diagnostic> {
-    let paths = member_paths(root, commit, roots)?;
-    let names: Vec<_> = paths.iter().map(String::as_str).collect();
-    let mut files = Files::new();
-    for chunk in names.chunks(128) {
-        files.extend(match commit {
-            Some(id) => bumpthis_git::read_root_files(root, id, chunk)?,
-            None => {
-                for &path in chunk {
-                    // Index entries survive a directory being replaced by a symlink.
-                    // Check each parent before opening the working manifest.
-                    let mut parent = root.to_path_buf();
-                    for part in Path::new(path).parent().unwrap().components() {
-                        parent.push(part);
-                        if parent.is_symlink() {
-                            return Err(invalid(
-                                path,
-                                "Workspace manifest is below a symbolic link.",
-                            ));
-                        }
-                    }
-                }
-                working_files(root, chunk)?
-            }
-        });
-    }
-    Ok(files)
+    crate::manifest_files(root, commit, &member_paths(root, commit, roots)?)
 }
 
 fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Diagnostic> {

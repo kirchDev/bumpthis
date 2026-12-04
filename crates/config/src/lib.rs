@@ -5,7 +5,11 @@ mod foreign;
 mod settings;
 pub mod version_files;
 
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 use bumpthis_core::{Diagnostic, Location};
 use bumpthis_git::{RootFile, head_commit, read_root_files, worktree_root};
@@ -172,9 +176,20 @@ fn preview_at_root(root: &Path, source: Option<&str>) -> Result<Preview, Diagnos
     if files.is_empty() {
         return discovery::preview(root, head.as_deref(), !committed.is_empty());
     }
+    let mut config = parse(&files)?;
+    let mut differs = files != committed;
+    if config.bump_dependents {
+        let (paths, working) = dependency_files(root, None, &config)?;
+        let recorded = match head {
+            Some(id) => manifest_files(root, Some(&id), &paths)?,
+            None => Files::new(),
+        };
+        differs |= working != recorded;
+        config.dependencies = version_files::dependency_graph(&config, &working)?;
+    }
     Ok(Preview {
-        config: parse(&files)?,
-        differs_from_head: files != committed,
+        config,
+        differs_from_head: differs,
     })
 }
 
@@ -185,7 +200,13 @@ pub fn load_at_revision(root: &Path, revision: &str) -> Result<Config, Diagnosti
     if files.is_empty() {
         return discovery::at_revision(root, &commit);
     }
-    let config = parse(&files)?;
+    let mut config = parse(&files)?;
+    if config.bump_dependents {
+        config.dependencies = version_files::dependency_graph(
+            &config,
+            &dependency_files(root, Some(&commit), &config)?.1,
+        )?;
+    }
     config.import_notice(None)?;
     Ok(config)
 }
@@ -203,4 +224,49 @@ fn revision_files(
     } else {
         Ok(foreign::sources(files))
     }
+}
+
+fn dependency_files(
+    root: &Path,
+    revision: Option<&str>,
+    config: &Config,
+) -> Result<(BTreeSet<String>, Files), Diagnostic> {
+    let mut paths = version_files::dependency_manifest_paths(config);
+    let mut files = manifest_files(root, revision, &paths)?;
+    let explicit = version_files::explicit_workspaces(&files)?;
+    files.extend(manifest_files(root, revision, &explicit)?);
+    paths.extend(explicit);
+    Ok((paths, files))
+}
+
+fn manifest_files(
+    root: &Path,
+    commit: Option<&str>,
+    paths: &BTreeSet<String>,
+) -> Result<Files, Diagnostic> {
+    let names: Vec<_> = paths.iter().map(String::as_str).collect();
+    let mut files = Files::new();
+    for chunk in names.chunks(128) {
+        files.extend(match commit {
+            Some(id) => bumpthis_git::read_root_files(root, id, chunk)?,
+            None => {
+                for &path in chunk {
+                    // Index entries survive a directory being replaced by a symlink.
+                    // Check each parent before opening the working manifest.
+                    let mut parent = root.to_path_buf();
+                    for part in Path::new(path).parent().unwrap().components() {
+                        parent.push(part);
+                        if parent.is_symlink() {
+                            return Err(discovery::invalid(
+                                path,
+                                "Workspace manifest is below a symbolic link.",
+                            ));
+                        }
+                    }
+                }
+                working_files(root, chunk)?
+            }
+        });
+    }
+    Ok(files)
 }

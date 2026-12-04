@@ -55,6 +55,9 @@ fn json_data(prediction: &Prediction) -> Value {
         })
         .collect();
     let mut data = prediction.json_summary();
+    if !prediction.dependency_paths.is_empty() {
+        data["dependencyPaths"] = json!(prediction.dependency_paths);
+    }
     if !prediction.detection.is_empty() {
         data["detection"] = json!(prediction.detection);
     }
@@ -98,6 +101,9 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<(), Diagnostic> {
     }
     if let Some(commit) = deciding_commit(&prediction) {
         println!("Deciding commit: {}  {}", commit.short_id, commit.subject);
+    }
+    for path in &prediction.dependency_paths {
+        println!("Dependency: {}", path.join(" -> "));
     }
     prediction.print_summary();
     Ok(())

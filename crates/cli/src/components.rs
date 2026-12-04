@@ -1,12 +1,14 @@
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use bumpthis_core::Diagnostic;
-use bumpthis_git::{TagFormat, read_release_state_in_line};
 use serde_json::{Value, json};
 
 use crate::{
-    prediction::Prediction,
-    repository::{LineArgs, component_history},
+    prediction::{Prediction, component_predictions},
+    repository::LineArgs,
 };
 
 #[derive(clap::Args)]
@@ -22,7 +24,7 @@ pub struct Args {
 }
 
 struct ComponentList {
-    predictions: Vec<(String, Prediction)>,
+    predictions: BTreeMap<String, Prediction>,
     unassigned: BTreeSet<PathBuf>,
 }
 
@@ -31,25 +33,8 @@ fn collect(args: Args) -> Result<ComponentList, Diagnostic> {
     let config = &preview.config;
     crate::repository::report_import(config, None)?;
     let line = args.maintenance.resolve(&args.path, config)?;
-    let mut predictions = Vec::new();
-    let mut unassigned = BTreeSet::new();
-    if config.components.is_empty() {
-        let format = TagFormat::for_component(None, Some(&config.tag_template))?;
-        let state = read_release_state_in_line(&args.path, &format, line.as_ref())?;
-        predictions.push((".".into(), Prediction::from_state(state, config, None)));
-    } else {
-        let mut history = component_history(&args.path, config)?;
-        for (name, settings) in &config.components {
-            let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
-            let state = history.read_in_line(&format, &settings.path, line.as_ref())?;
-            predictions.push((
-                name.clone(),
-                Prediction::from_state(state, config, Some(settings)),
-            ));
-        }
-        unassigned = history.unassigned().clone();
-    }
-    for (_, prediction) in &predictions {
+    let (predictions, unassigned) = component_predictions(&args.path, config, line.as_ref(), None)?;
+    for prediction in predictions.values() {
         prediction.check_line(line.as_ref())?;
     }
     if let Some(notice) = preview.notice() {
@@ -99,7 +84,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     } else {
         for (name, prediction) in list.predictions {
             let current = prediction.state.current_version();
-            let bump = prediction.report.bump;
+            let bump = prediction.bump;
             match prediction.version {
                 Some(version) => println!("{name}  {current} -> {version} ({bump})"),
                 None => println!("{name}  {current}  No release pending. ({bump})"),
