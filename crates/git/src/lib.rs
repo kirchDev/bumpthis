@@ -126,6 +126,46 @@ pub struct ReleaseState {
 }
 
 impl ReleaseState {
+    /// Keep unreleased history touching a component's repository-relative path.
+    pub fn retain_component_path(
+        &mut self,
+        directory: &Path,
+        component: &Path,
+    ) -> Result<(), Error> {
+        // The last commit in the parent-before-child range is the HEAD we already read.
+        let Some(tip) = self.commits.last() else {
+            return Ok(());
+        };
+        let root = worktree_root(directory)?;
+        let range = match &self.last_release {
+            Some(release) => format!("{}..{}", release.commit, tip.id),
+            None => tip.id.clone(),
+        };
+        // Component paths come from UTF-8 configuration. Literal pathspecs also
+        // cover names containing glob characters, colons or leading dashes.
+        let path = component.to_str().ok_or_else(|| {
+            Error::new(
+                "git.invalid_component_path",
+                "The component path is not UTF-8.",
+                "Set a UTF-8 repository-relative component path.",
+            )
+        })?;
+        let ids = output_text(git(
+            &root,
+            &[
+                "--literal-pathspecs",
+                "rev-list",
+                "--full-history",
+                &range,
+                "--",
+                path,
+            ],
+        )?)?;
+        let matching: HashSet<_> = ids.lines().collect();
+        self.commits.retain(|c| matching.contains(c.id.as_str()));
+        Ok(())
+    }
+
     /// Apply first-release policy to a bump decision. No qualifying change
     /// (for example only chores) stays None, even with an initial override.
     pub fn next_version(

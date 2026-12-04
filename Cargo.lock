@@ -56,7 +56,9 @@ dependencies = [
 name = "bumpthis"
 version = "0.0.0"
 dependencies = [
+ "bumpthis-config",
  "bumpthis-core",
+ "bumpthis-git",
  "clap",
  "serde_json",
 ]

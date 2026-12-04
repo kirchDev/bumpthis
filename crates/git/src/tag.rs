@@ -1,5 +1,6 @@
 //! Matching and ordering stable SemVer tags.
 
+use bumpthis_core::{Bump, VersionStage};
 use std::{cmp::Ordering, fmt};
 
 /// A stable SemVer version, preserving build metadata and arbitrary-length numbers.
@@ -38,6 +39,39 @@ impl StableVersion {
                 .map(|n| (n.len(), n))
         }
         numbers(&self.0).cmp(numbers(&other.0))
+    }
+
+    pub fn stage(&self) -> VersionStage {
+        if self.0.starts_with("0.") {
+            VersionStage::BelowOne
+        } else {
+            VersionStage::OneAndAbove
+        }
+    }
+
+    /// Increment the chosen field at any precision, dropping build metadata.
+    pub fn bumped(&self, bump: Bump) -> Option<Self> {
+        let field = match bump {
+            Bump::None => return None,
+            Bump::Major => 0,
+            Bump::Minor => 1,
+            Bump::Patch => 2,
+        };
+        let core = self.0.split('+').next().unwrap();
+        let mut parts: Vec<_> = core.split('.').collect();
+        let number = parts[field];
+        let prefix = number.trim_end_matches('9');
+        let mut next = String::new();
+        if let Some((last, rest)) = prefix.as_bytes().split_last() {
+            next.push_str(str::from_utf8(rest).unwrap());
+            next.push(char::from(last + 1));
+        } else {
+            next.push('1');
+        }
+        next.extend(std::iter::repeat_n('0', number.len() - prefix.len()));
+        parts[field] = &next;
+        parts[field + 1..].fill("0");
+        Some(Self(parts.join(".")))
     }
 
     pub fn as_str(&self) -> &str {
