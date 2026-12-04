@@ -6,10 +6,10 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-struct BareRepository(PathBuf);
+pub(super) struct ScratchRepository(pub(super) PathBuf);
 
-impl BareRepository {
-    fn create() -> Result<Self, Error> {
+impl ScratchRepository {
+    pub(super) fn create() -> Result<Self, Error> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let path = env::temp_dir().join(format!(
@@ -37,23 +37,17 @@ impl BareRepository {
     ) -> Result<(), Error> {
         // The helper supplies the token on Git's credential pipe. The caller's
         // checkout, rewrite rules, credential helpers and hooks are never loaded.
-        let helper = r#"!f() { if test "$1" = get; then printf '%s\n' "username=$BUMPTHIS_GIT_USERNAME" "password=$BUMPTHIS_GIT_PASSWORD"; fi; }; f"#;
-        let status = Command::new("git")
-            .current_dir(&self.0)
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&self.0)
             .env_clear()
             .env("PATH", env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.0)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", protocol)
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("BUMPTHIS_GIT_USERNAME", username)
-            .env("BUMPTHIS_GIT_PASSWORD", &token.secret)
-            .args([
-                "-c",
-                "http.followRedirects=false",
-                "-c",
-                &format!("credential.helper={helper}"),
-            ])
+            .args(["-c", "http.followRedirects=false"]);
+        credentials(&mut cmd, token, username);
+        let status = cmd
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -68,7 +62,7 @@ impl BareRepository {
     }
 }
 
-impl Drop for BareRepository {
+impl Drop for ScratchRepository {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
@@ -95,7 +89,7 @@ fn transfer(
     token: &Token,
     username: &str,
 ) -> Result<(), Error> {
-    let scratch = BareRepository::create()?;
+    let scratch = ScratchRepository::create()?;
     let format = if target.as_str().len() == 64 {
         "--object-format=sha256"
     } else {
@@ -128,13 +122,20 @@ fn transfer(
     )
 }
 
+pub(super) fn credentials(cmd: &mut Command, token: &Token, username: &str) {
+    let helper = r#"!f() { if test "$1" = get; then printf '%s\n' "username=$BUMPTHIS_GIT_USERNAME" "password=$BUMPTHIS_GIT_PASSWORD"; fi; }; f"#;
+    cmd.env("BUMPTHIS_GIT_USERNAME", username)
+        .env("BUMPTHIS_GIT_PASSWORD", &token.secret)
+        .args(["-c", &format!("credential.helper={helper}")]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn push_fast_forwards_and_preserves_a_diverged_remote_ref() {
-        let remote = BareRepository::create().unwrap();
+        let remote = ScratchRepository::create().unwrap();
         let run = |args: &[&str]| -> String {
             let out = Command::new("git")
                 .current_dir(&remote.0)

@@ -174,13 +174,7 @@ impl Gitea {
         Ok(())
     }
 
-    fn managed_pull(
-        &self,
-        head: &Branch,
-        base: &Branch,
-        title: &str,
-        body: &str,
-    ) -> Result<Applied, Error> {
+    fn find_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullResponse>, Error> {
         let mut existing = None;
         for page in 1_u64.. {
             let path = format!("/pulls?state=open&limit=50&page={page}");
@@ -193,6 +187,17 @@ impl Gitea {
                 pull.select(&mut existing, &self.repository.project, head, base)?;
             }
         }
+        Ok(existing)
+    }
+
+    fn managed_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<Applied, Error> {
+        let existing = self.find_pull(head, base)?;
         self.api.reconcile_pull(existing, head, base, title, body)
     }
 }
@@ -244,5 +249,42 @@ impl Forge for Gitea {
 
     fn release_by_tag(&self, tag: &Tag) -> Result<Option<Release>, Error> {
         self.api.release_by_tag(tag)
+    }
+}
+
+impl crate::ReleasePulls for Gitea {
+    fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
+        #[derive(Deserialize)]
+        struct User {
+            login: String,
+        }
+        let project: Project = self.api.request("GET", "", None)?;
+        let url = self
+            .repository
+            .checked_clone_url(project.clone_url.as_deref())?;
+        let user: User = self.api.request_url("GET", &self.user_endpoint, None)?;
+        crate::GitRemote::new(&self.repository, &self.api.token, Some(url), user.login)
+    }
+    fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error> {
+        self.find_pull(head, base)?
+            .map(PullResponse::metadata)
+            .transpose()
+    }
+    fn create_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequest, Error> {
+        self.api.create_pull(head, base, title, body)?.metadata()
+    }
+    fn close_pull(&self, number: u64) -> Result<(), Error> {
+        self.api.request::<serde_json::Value>(
+            "PATCH",
+            &format!("/pulls/{number}"),
+            Some(&json!({"state":"closed"})),
+        )?;
+        Ok(())
     }
 }

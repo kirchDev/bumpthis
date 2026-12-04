@@ -1,0 +1,310 @@
+//! Rebuild a release in a private index. Credentials are only supplied to Git
+//! transports against the selected forge. No caller checkout is modified.
+use crate::{Branch, Error, ObjectId, Repository, Token, push::ScratchRepository};
+use std::{
+    collections::BTreeMap,
+    env,
+    io::Write,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+pub struct GitRemote<'a> {
+    url: String,
+    username: String,
+    token: &'a Token,
+}
+
+impl<'a> GitRemote<'a> {
+    pub(super) fn new(
+        repo: &Repository,
+        token: &'a Token,
+        url: Option<&str>,
+        username: String,
+    ) -> Result<Self, Error> {
+        if username.is_empty() || username.chars().any(char::is_control) {
+            return Err(Error::InvalidResponse);
+        }
+        let url = url
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("https://{repo}.git"));
+        repo.checked_clone_url(Some(&url))?;
+        Ok(Self {
+            url,
+            token,
+            username,
+        })
+    }
+
+    fn git(&self, dir: &Path) -> Command {
+        let mut cmd = git(dir);
+        crate::push::credentials(&mut cmd, self.token, &self.username);
+        cmd
+    }
+
+    fn refs(
+        &self,
+        dir: &Path,
+        base: &Branch,
+        head: &Branch,
+    ) -> Result<BTreeMap<String, ObjectId>, Error> {
+        let out = checked(self.git(dir).args([
+            "ls-remote",
+            "--refs",
+            &self.url,
+            &branch_ref(base),
+            &branch_ref(head),
+            "refs/tags/*",
+        ]))?;
+        out.lines()
+            .map(|line| {
+                let (id, name) = line.split_once('\t').ok_or(Error::InvalidResponse)?;
+                Ok((name.into(), ObjectId::new(id)?))
+            })
+            .collect()
+    }
+
+    /// A competing change during the fetch invalidates this attempt.
+    pub fn capture(&self, base: &Branch, head: &Branch) -> Result<Option<ReleaseSnapshot>, Error> {
+        if head.as_str() != format!("bumpthis/release/{}", base.as_str())
+            || base.as_str().starts_with("bumpthis/release/")
+        {
+            return Err(Error::Invalid("Invalid managed release branch"));
+        }
+        let dir = ScratchRepository::create()?;
+        let refs = self.refs(&dir.0, base, head)?;
+        let target = refs
+            .get(&branch_ref(base))
+            .ok_or(Error::Invalid("Target branch does not exist"))?
+            .clone();
+        let previous = refs.get(&branch_ref(head)).cloned();
+        let format = if target.as_str().len() == 64 {
+            "--object-format=sha256"
+        } else {
+            "--object-format=sha1"
+        };
+        checked(git(&dir.0).args(["init", "--template=", format]))?;
+        let mut fetch = self.git(&dir.0);
+        fetch.args([
+            "fetch",
+            "--tags",
+            "--no-recurse-submodules",
+            &self.url,
+            target.as_str(),
+        ]);
+        if let Some(id) = &previous {
+            fetch.arg(id.as_str());
+        }
+        let result = checked(&mut fetch);
+        if self.refs(&dir.0, base, head)? != refs {
+            return Ok(None);
+        }
+        result?;
+        checked(git(&dir.0).args(["update-ref", "--no-deref", "HEAD", target.as_str()]))?;
+
+        let snapshot = ReleaseSnapshot {
+            dir,
+            target,
+            previous,
+            refs,
+            base: base.clone(),
+            head: head.clone(),
+        };
+        snapshot.check_managed_head()?;
+        Ok(Some(snapshot))
+    }
+}
+
+fn branch_ref(branch: &Branch) -> String {
+    format!("refs/heads/{}", branch.as_str())
+}
+
+fn git(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env_clear()
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .env("HOME", dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap_or(dir))
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_ALLOW_PROTOCOL", "https")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "user.name=bumpthis",
+            "-c",
+            "user.email=bumpthis@localhost",
+        ])
+        .current_dir(dir)
+        .stdin(Stdio::null());
+    cmd
+}
+
+fn stdout(out: Output) -> Result<String, Error> {
+    if !out.status.success() {
+        return Err(Error::Invalid("Git release operation failed"));
+    }
+    String::from_utf8(out.stdout).map_err(|_| Error::InvalidResponse)
+}
+fn checked(cmd: &mut Command) -> Result<String, Error> {
+    stdout(cmd.output().map_err(|_| Error::Transport)?)
+}
+
+pub struct ReleaseSnapshot {
+    dir: ScratchRepository,
+    pub target: ObjectId,
+    pub previous: Option<ObjectId>,
+    refs: BTreeMap<String, ObjectId>,
+    base: Branch,
+    head: Branch,
+}
+
+impl ReleaseSnapshot {
+    pub fn path(&self) -> &Path {
+        &self.dir.0
+    }
+
+    fn commit(&self, tree: &str, parent: &str) -> Result<ObjectId, Error> {
+        let timestamp = checked(git(self.path()).args(["show", "-s", "--format=%ct", parent]))?;
+        let date = format!("@{} +0000", timestamp.trim_end());
+        let message = format!(
+            "chore: prepare release for {}\n\nBumpthis-Tree: {tree}",
+            self.base.as_str()
+        );
+        let id = checked(
+            git(self.path())
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date)
+                .args(["commit-tree", tree, "-p", parent, "-m", &message]),
+        )?;
+        ObjectId::new(id.trim_end())
+    }
+
+    fn check_managed_head(&self) -> Result<(), Error> {
+        if let Some(id) = &self.previous {
+            let info =
+                checked(git(self.path()).args(["show", "-s", "--format=%T %P", id.as_str()]))?;
+            let fields: Vec<_> = info.split_whitespace().collect();
+            if let [tree, parent] = fields.as_slice()
+                && self.commit(tree, parent)? == *id
+            {
+                return Ok(());
+            }
+            return Err(Error::Invalid(
+                "Unrecognised manual edit on the managed release branch. Preserve or remove the edit before retrying.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Write exact blobs, preserving existing file modes. Reject tree/file
+    /// conflicts, symlinks and submodules at any level of a changed path.
+    pub fn prepare(&self, edits: &BTreeMap<String, String>) -> Result<ObjectId, Error> {
+        let root = self.path();
+        checked(git(root).args(["read-tree", self.target.as_str()]))?;
+        for (path, text) in edits {
+            let mut prefix = String::new();
+            let mut mode = String::from("100644");
+            let mut parts = path.split('/').peekable();
+            while let Some(part) = parts.next() {
+                if matches!(part, "" | "." | "..")
+                    || part.eq_ignore_ascii_case(".git")
+                    || part.contains(['\\', '\0'])
+                {
+                    return Err(Error::Invalid("Invalid release file path"));
+                }
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(part);
+                let entry = checked(git(root).args([
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    self.target.as_str(),
+                    "--",
+                    &prefix,
+                ]))?;
+                if !entry.is_empty() {
+                    let actual = entry
+                        .split_whitespace()
+                        .next()
+                        .ok_or(Error::InvalidResponse)?;
+                    if parts.peek().is_some() && actual == "040000" {
+                        continue;
+                    }
+                    if parts.peek().is_none() && matches!(actual, "100644" | "100755") {
+                        mode = actual.into();
+                    } else {
+                        return Err(Error::Invalid(
+                            "Release file path conflicts with a tracked entry",
+                        ));
+                    }
+                }
+            }
+            let mut child = git(root)
+                .args(["hash-object", "-w", "--stdin"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|_| Error::Transport)?;
+            let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
+            let blob = stdout(child.wait_with_output().map_err(|_| Error::Transport)?)?;
+            sent.map_err(|_| Error::Transport)?;
+            checked(git(root).args([
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &mode,
+                blob.trim_end(),
+                path,
+            ]))?;
+        }
+        let tree = checked(git(root).arg("write-tree"))?;
+        self.commit(tree.trim_end(), self.target.as_str())
+    }
+
+    /// Check the target, tags and managed head around the forge operation.
+    pub fn current(
+        &self,
+        remote: &GitRemote<'_>,
+        expected: Option<&ObjectId>,
+    ) -> Result<bool, Error> {
+        let mut refs = remote.refs(self.path(), &self.base, &self.head)?;
+        let head = refs.remove(&branch_ref(&self.head));
+        let mut recorded = self.refs.clone();
+        recorded.remove(&branch_ref(&self.head));
+        Ok(head.as_ref() == expected && refs == recorded)
+    }
+
+    /// Compare-and-swap also when the branch is expected to be absent.
+    pub fn publish(&self, remote: &GitRemote<'_>, commit: &ObjectId) -> Result<bool, Error> {
+        if !self.current(remote, self.previous.as_ref())? {
+            return Ok(false);
+        }
+        if self.previous.as_ref() == Some(commit) {
+            return Ok(true);
+        }
+        let name = branch_ref(&self.head);
+        let lease = format!(
+            "--force-with-lease={name}:{}",
+            self.previous.as_ref().map_or("", ObjectId::as_str)
+        );
+        let spec = format!("{}:{name}", commit.as_str());
+        let result = checked(remote.git(self.path()).args([
+            "push",
+            "--porcelain",
+            &lease,
+            &remote.url,
+            &spec,
+        ]));
+        if result.is_err() && !self.current(remote, self.previous.as_ref())? {
+            return Ok(false);
+        }
+        result.map(|_| true)
+    }
+}

@@ -211,13 +211,23 @@ impl CloudPull {
 }
 
 impl BitbucketCloud {
-    fn managed_pull(
+    fn create_managed_pull(
         &self,
         head: &Branch,
         base: &Branch,
         title: &str,
         body: &str,
-    ) -> Result<Applied, Error> {
+    ) -> Result<CloudPull, Error> {
+        self.api.request(
+            "POST",
+            "/pullrequests",
+            Some(&json!({
+                "title":title, "description":body, "source":{"branch":{"name":head.as_str()}},
+                "destination":{"branch":{"name":base.as_str()}}
+            })),
+        )
+    }
+    fn find_pull(&self, head: &Branch, base: &Branch) -> Result<Option<CloudPull>, Error> {
         #[derive(Deserialize)]
         struct Page {
             values: Vec<CloudPull>,
@@ -240,6 +250,17 @@ impl BitbucketCloud {
             }
             next = page.next;
         }
+        Ok(existing)
+    }
+
+    fn managed_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<Applied, Error> {
+        let existing = self.find_pull(head, base)?;
         let pr: CloudPull = match existing {
             Some(pr)
                 if pr.title == title && pr.description.as_deref().unwrap_or_default() == body =>
@@ -251,14 +272,7 @@ impl BitbucketCloud {
                 &format!("/pullrequests/{}", pr.id),
                 Some(&json!({"title":title,"description":body})),
             )?,
-            None => self.api.request(
-                "POST",
-                "/pullrequests",
-                Some(&json!({
-                    "title":title, "description":body, "source":{"branch":{"name":head.as_str()}},
-                    "destination":{"branch":{"name":base.as_str()}}
-                })),
-            )?,
+            None => self.create_managed_pull(head, base, title, body)?,
         };
         if !pr.matches(&self.repository, head, base) {
             return Err(Error::InvalidResponse);
@@ -306,5 +320,39 @@ impl Forge for BitbucketCloud {
             .lookup::<CloudPull>(&format!("/pullrequests/{number}"))?
             .map(|pr| pr.metadata(&self.api))
             .transpose()
+    }
+}
+
+impl crate::ReleasePulls for BitbucketCloud {
+    fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
+        crate::GitRemote::new(
+            &self.repository,
+            &self.api.token,
+            None,
+            "x-token-auth".into(),
+        )
+    }
+    fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error> {
+        self.find_pull(head, base)?
+            .map(|pr| pr.metadata(&self.api))
+            .transpose()
+    }
+    fn create_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequest, Error> {
+        self.create_managed_pull(head, base, title, body)?
+            .metadata(&self.api)
+    }
+    fn close_pull(&self, number: u64) -> Result<(), Error> {
+        self.api.request::<serde_json::Value>(
+            "POST",
+            &format!("/pullrequests/{number}/decline"),
+            None,
+        )?;
+        Ok(())
     }
 }

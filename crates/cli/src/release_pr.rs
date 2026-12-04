@@ -1,0 +1,243 @@
+mod plan;
+
+use bumpthis_core::Diagnostic;
+use bumpthis_forge::{
+    BitbucketCloud, BitbucketToken, Branch, Capability, Error, GitHub, GitLab, GitLabToken, Gitea,
+    GiteaToken, ReleasePulls, Repository, Token,
+};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Provider {
+    Github,
+    Gitlab,
+    #[value(alias = "forgejo")]
+    Gitea,
+    Bitbucket,
+}
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Allow changes to the managed branch and its pull request.
+    #[arg(long)]
+    write: bool,
+    /// Repository in namespace/project form (otherwise discover the remote).
+    #[arg(long, conflicts_with = "remote")]
+    project: Option<String>,
+    /// Local repository for remote discovery.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// Name of the Git remote to discover.
+    #[arg(long)]
+    remote: Option<String>,
+    /// Target branch of the release pull request.
+    #[arg(long)]
+    target: String,
+    /// Forge provider (Forgejo uses gitea).
+    #[arg(long, value_enum, default_value = "github")]
+    forge: Provider,
+    /// Trusted token host, chosen independently of repository discovery.
+    #[arg(long)]
+    host: Option<String>,
+    /// Complete HTTPS API base for a self-hosted instance.
+    #[arg(long)]
+    api_base: Option<String>,
+    /// UTC release date (YYYY-MM-DD, defaults to today).
+    #[arg(long)]
+    date: Option<String>,
+    /// Cargo.toml owning a shared workspace.package.version.
+    #[arg(long)]
+    workspace_owner: Vec<String>,
+}
+
+fn forge_error(error: Error) -> Diagnostic {
+    Diagnostic::new(
+        "release.forge",
+        error.to_string(),
+        "Check the selected repository, token and forge permissions.",
+    )
+}
+
+impl Args {
+    fn client(&self) -> Result<Box<dyn ReleasePulls>, Error> {
+        let host = self.host.as_deref().unwrap_or(match self.forge {
+            Provider::Github => "github.com",
+            Provider::Gitlab => "gitlab.com",
+            Provider::Gitea => "codeberg.org",
+            Provider::Bitbucket => "bitbucket.org",
+        });
+        let repo = match &self.project {
+            Some(project) => Repository::new(host, project)?,
+            None => Repository::from_git(&self.path, self.remote.as_deref())?,
+        };
+        let base = self.api_base.as_deref();
+        Ok(match self.forge {
+            Provider::Github => Box::new(GitHub::new(repo, base, Token::from_env(host)?)?),
+            Provider::Gitlab => Box::new(GitLab::new(repo, base, GitLabToken::from_env(host)?)?),
+            Provider::Gitea => Box::new(Gitea::new(repo, base, GiteaToken::from_env(host)?)?),
+            Provider::Bitbucket if base.is_none() && host == "bitbucket.org" => {
+                Box::new(BitbucketCloud::new(repo, BitbucketToken::from_env()?)?)
+            }
+            Provider::Bitbucket => {
+                return Err(Error::Invalid(
+                    "Bitbucket Cloud requires its default host and API base",
+                ));
+            }
+        })
+    }
+}
+
+// Convert days since the Unix epoch to a proleptic Gregorian date in UTC.
+fn today() -> Result<String, Diagnostic> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| {
+        Diagnostic::new(
+            "release.invalid_date",
+            "System clock predates the Unix epoch.",
+            "Supply an explicit --date.",
+        )
+    })?;
+    let days = elapsed.as_secs() / 86400 + 719468;
+    let era = days / 146097;
+    let day = days % 146097;
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let doy = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * doy + 2) / 153;
+    let d = doy - (153 * month + 2) / 5 + 1;
+    let m = if month < 10 { month + 3 } else { month - 9 };
+    let y = year + era * 400 + u64::from(m <= 2);
+    Ok(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+    if !args.write {
+        return Err(Diagnostic::new(
+            "release.opt_in",
+            "Release PR writes require explicit opt-in.",
+            "Pass --write to manage the release pull request.",
+        ));
+    }
+    let base = Branch::new(&args.target).map_err(forge_error)?;
+    if base.as_str().starts_with("bumpthis/release/") {
+        return Err(forge_error(Error::Invalid(
+            "Choose a target outside the managed branch namespace",
+        )));
+    }
+    let head = Branch::new(&format!("bumpthis/release/{}", base.as_str())).map_err(forge_error)?;
+    let client = args.client().map_err(forge_error)?;
+    client
+        .require(&[
+            Capability::ManagedBranch,
+            Capability::ManagedPullRequest,
+            Capability::PullRequestMetadata,
+        ])
+        .map_err(forge_error)?;
+    let remote = client.git_remote().map_err(forge_error)?;
+    let date = match args.date {
+        Some(date) => date,
+        None => today()?,
+    };
+    let title = format!("chore: release {}", base.as_str());
+    let body = format!("Managed by bumpthis for {}.", base.as_str());
+    for _ in 0..4 {
+        let Some(snapshot) = remote.capture(&base, &head).map_err(forge_error)? else {
+            continue;
+        };
+        let pull = client.open_pull(&head, &base).map_err(forge_error)?;
+        if let Some(pr) = &pull {
+            if Some(&pr.head_oid) != snapshot.previous.as_ref() {
+                continue;
+            }
+            if pr.title != title || pr.body != body {
+                return Err(forge_error(Error::Invalid(
+                    "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
+                )));
+            }
+        }
+        let edits = plan::edits(&snapshot, base.as_str(), &date, &args.workspace_owner)?;
+        let (state, number, expected) = if edits.is_empty() {
+            if !snapshot
+                .current(&remote, snapshot.previous.as_ref())
+                .map_err(forge_error)?
+            {
+                continue;
+            }
+            if let Some(pr) = pull {
+                if let Err(error) = client.close_pull(pr.number) {
+                    // A competing closer may have already finished, or a new
+                    // release may have replaced this PR while the request ran.
+                    let open = client.open_pull(&head, &base).map_err(forge_error)?;
+                    if open.as_ref().map(|p| p.number) != Some(pr.number)
+                        || !snapshot
+                            .current(&remote, snapshot.previous.as_ref())
+                            .map_err(forge_error)?
+                    {
+                        continue;
+                    }
+                    return Err(forge_error(error));
+                }
+                ("closed", Some(pr.number), snapshot.previous.clone())
+            } else {
+                ("idle", None, snapshot.previous.clone())
+            }
+        } else {
+            let commit = snapshot.prepare(&edits).map_err(forge_error)?;
+            if !snapshot.publish(&remote, &commit).map_err(forge_error)? {
+                continue;
+            }
+            let number = match pull {
+                Some(pr) => pr.number,
+                None => match client.create_pull(&head, &base, &title, &body) {
+                    Ok(pr) => pr.number,
+                    Err(err) => {
+                        if client
+                            .open_pull(&head, &base)
+                            .map_err(forge_error)?
+                            .is_some()
+                            || !snapshot
+                                .current(&remote, Some(&commit))
+                                .map_err(forge_error)?
+                        {
+                            continue;
+                        }
+                        return Err(forge_error(err));
+                    }
+                },
+            };
+            ("open", Some(number), Some(commit))
+        };
+        if !snapshot
+            .current(&remote, expected.as_ref())
+            .map_err(forge_error)?
+        {
+            continue;
+        }
+        // A simultaneous close/create may have won between the Git and API writes.
+        let visible = client.open_pull(&head, &base).map_err(forge_error)?;
+        if state == "open" {
+            if !visible.is_some_and(|pr| {
+                Some(pr.number) == number && Some(&pr.head_oid) == expected.as_ref()
+            }) {
+                continue;
+            }
+        } else if visible.is_some() {
+            continue;
+        }
+        if json {
+            crate::output::success(
+                "release-pr",
+                serde_json::json!({"state":state,"number":number,"target":snapshot.target.as_str(),"branch":head.as_str()}),
+            );
+        } else if let Some(n) = number {
+            println!("Release pull request #{n} is {state}.");
+        } else {
+            println!("No release pending.");
+        }
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        "release.concurrent_update",
+        "Release state changed during reconciliation.",
+        "Retry against the current target and managed head.",
+    ))
+}

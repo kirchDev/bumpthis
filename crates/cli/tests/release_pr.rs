@@ -1,0 +1,249 @@
+mod support;
+
+use std::process::Command;
+use support::Repo;
+
+#[test]
+fn release_pr_requires_opt_in_and_a_token_before_contacting_the_forge() {
+    let repo = Repo::new();
+    repo.commit("feat: first release");
+    for (flags, code) in [
+        (vec![], "release.opt_in"),
+        (vec!["--write"], "release.forge"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args([
+                "release-pr",
+                "--json",
+                "--target",
+                "main",
+                "--project",
+                "org/repo",
+            ])
+            .args(flags)
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let json = String::from_utf8(out.stdout).unwrap();
+        assert!(json.contains(code), "{json}");
+    }
+}
+
+#[cfg(unix)]
+mod lifecycle {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    fn executable(repo: &Repo, name: &str, body: &str) {
+        let path = repo.0.join("bin").join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn mock_forge(repo: &Repo) -> std::ffi::OsString {
+        fs::create_dir(repo.0.join("bin")).unwrap();
+        executable(
+            repo,
+            "git",
+            r#"#!/bin/sh
+root=${0%/bin/git}
+export GIT_ALLOW_PROTOCOL=file
+export PATH=${PATH#*:}
+case " $* " in
+  *" push "*)
+    if [ -f "$root/racing-head" ]; then
+      git -C "$root" update-ref refs/heads/bumpthis/release/main "$(cat "$root/racing-head")"
+      mv "$root/racing-head" "$root/raced"
+      git -C "$root" -c user.name=Tester -c user.email=test@example.invalid commit --allow-empty -qm "feat: racing change"
+    fi ;;
+esac
+exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
+"#,
+        );
+        executable(repo, "curl", include_str!("fixtures/release-pr-curl.sh"));
+        std::env::join_paths(
+            std::iter::once(repo.0.join("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap()
+    }
+
+    fn release(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args([
+                "release-pr",
+                "--project",
+                "org/repo",
+                "--target",
+                "main",
+                "--write",
+                "--date",
+                "2026-02-03",
+            ])
+            .env("PATH", path)
+            .env("GITHUB_TOKEN", "fixture")
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn refreshes_one_pull_from_committed_target_then_closes_it() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        fs::write(repo.0.join("CHANGELOG.md"), "Earlier notes\n").unwrap();
+        fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"1.0.0"}}}"#).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: initial package");
+        repo.git(&["tag", "v1.0.0"]);
+        fs::write(repo.0.join("widget.txt"), "fix").unwrap();
+        repo.git(&["add", "widget.txt"]);
+        repo.commit("fix: first change");
+        assert!(repo.run("release-pr", &["--help"]).status.success());
+
+        let path = mock_forge(&repo);
+        let run = || release(&repo, &path);
+        let head = "bumpthis/release/main";
+        fs::write(repo.0.join("fail-create"), "").unwrap();
+        let interrupted = run();
+        assert!(!interrupted.status.success());
+        let first = repo.git(&["rev-parse", head]);
+        for (requested, version) in [("", "1.0.1"), ("feat: second change", "1.1.0")] {
+            if !requested.is_empty() {
+                fs::write(repo.0.join("widget.txt"), requested).unwrap();
+                repo.git(&["add", "widget.txt"]);
+                repo.commit(requested);
+            }
+            for _ in 0..2 {
+                let out = run();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let notes = repo.git(&["show", &format!("{head}:CHANGELOG.md")]);
+                assert!(
+                    notes.contains(&format!("{version} (2026-02-03)")),
+                    "{notes}"
+                );
+                assert!(notes.ends_with("Earlier notes"));
+                assert_eq!(notes.matches("first change").count(), 1);
+                for file in ["package.json", "package-lock.json"] {
+                    assert!(
+                        repo.git(&["show", &format!("{head}:{file}")])
+                            .contains(version)
+                    );
+                }
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{head}^")]),
+                    repo.git(&["rev-parse", "main"])
+                );
+            }
+        }
+        repo.commit("fix: concurrent refresh");
+        fs::write(repo.0.join("racing-head"), &first).unwrap();
+        let out = run();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(repo.0.join("raced").exists());
+        assert_eq!(
+            repo.git(&["rev-parse", &format!("{head}^")]),
+            repo.git(&["rev-parse", "main"])
+        );
+        assert!(
+            repo.git(&["show", &format!("{head}:CHANGELOG.md")])
+                .contains("racing change")
+        );
+
+        let previous = repo.git(&["rev-parse", head]);
+        repo.git(&["update-ref", &format!("refs/heads/{head}"), "main"]);
+        let manual = run();
+        assert!(!manual.status.success());
+        assert!(String::from_utf8_lossy(&manual.stderr).contains("manual edit"));
+        assert_eq!(
+            repo.git(&["rev-parse", head]),
+            repo.git(&["rev-parse", "main"])
+        );
+        repo.git(&["update-ref", &format!("refs/heads/{head}"), &previous]);
+
+        assert_eq!(
+            fs::read_to_string(repo.0.join("creates")).unwrap(),
+            "create\n"
+        );
+        repo.git(&["tag", "v1.1.0"]);
+        let out = run();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(repo.0.join("closed").exists());
+    }
+
+    #[test]
+    fn component_changelogs_require_explicit_shared_aggregation() {
+        for mode in ["defaults", "shared", "missing-rule"] {
+            let repo = Repo::init(&["-b", "main"]);
+            let mut config = String::new();
+            if mode == "shared" {
+                config.push_str("changelog-aggregation = 'by-component'\n");
+            }
+            if mode != "defaults" {
+                config.push_str("[changelog-files]\napi = 'docs/NEWS.md'\nweb = 'docs/NEWS.md'\n");
+            }
+            for name in ["web", "api"] {
+                config.push_str(&format!("[components.{name}]\npath = '{name}'\n"));
+                fs::create_dir(repo.0.join(name)).unwrap();
+                fs::write(
+                    repo.0.join(name).join("package.json"),
+                    format!(r#"{{"name":"{name}","version":"0.0.0"}}"#),
+                )
+                .unwrap();
+            }
+            fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+            repo.git(&["add", "."]);
+            repo.commit("feat: introduce packages");
+            let path = mock_forge(&repo);
+            let out = release(&repo, &path);
+            if mode == "missing-rule" {
+                assert!(!out.status.success());
+                assert!(String::from_utf8_lossy(&out.stderr).contains("explicit aggregation"));
+                assert!(repo.git(&["branch", "--list", "bumpthis/*"]).is_empty());
+                continue;
+            }
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let head = "bumpthis/release/main";
+            for name in ["api", "web"] {
+                assert!(
+                    repo.git(&["show", &format!("{head}:{name}/package.json")])
+                        .contains("0.1.0")
+                );
+                if mode == "defaults" {
+                    assert!(
+                        repo.git(&["show", &format!("{head}:{name}/CHANGELOG.md")])
+                            .contains("introduce packages")
+                    );
+                }
+            }
+            if mode == "shared" {
+                let news = repo.git(&["show", &format!("{head}:docs/NEWS.md")]);
+                assert!(news.find("# api 0.1.0").unwrap() < news.find("# web 0.1.0").unwrap());
+            }
+        }
+    }
+}

@@ -60,7 +60,9 @@ mod gitea;
 mod github;
 mod gitlab;
 mod http;
+mod managed;
 mod push;
+pub use managed::{GitRemote, ReleaseSnapshot};
 mod refs;
 mod repo_api;
 mod repository;
@@ -230,4 +232,18 @@ pub trait Forge {
     fn release_by_tag(&self, tag: &Tag) -> Result<Option<Release>, Error>;
 
     fn pull_request(&self, number: u64) -> Result<Option<PullRequest>, Error>;
+}
+
+/// Operations needed to reconcile a release PR identified by same-project head and base.
+pub trait ReleasePulls: Forge {
+    fn git_remote(&self) -> Result<GitRemote<'_>, Error>;
+    fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error>;
+    fn create_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequest, Error>;
+    fn close_pull(&self, number: u64) -> Result<(), Error>;
 }

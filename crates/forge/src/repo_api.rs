@@ -33,7 +33,7 @@ struct BranchRef {
 }
 
 impl PullResponse {
-    fn metadata(self) -> Result<PullRequest, Error> {
+    pub(super) fn metadata(self) -> Result<PullRequest, Error> {
         Ok(PullRequest {
             number: self.number,
             title: self.title,
@@ -76,6 +76,19 @@ impl Rest {
             .transpose()
     }
 
+    pub(super) fn create_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<PullResponse, Error> {
+        self.request(
+            "POST",
+            "/pulls",
+            Some(&json!({"head":head.as_str(),"base":base.as_str(),"title":title,"body":body})),
+        )
+    }
     pub(super) fn reconcile_pull(
         &self,
         existing: Option<PullResponse>,
@@ -91,11 +104,7 @@ impl Rest {
                 &format!("/pulls/{}", pr.number),
                 Some(&json!({"title":title,"body":body})),
             )?,
-            None => self.request(
-                "POST",
-                "/pulls",
-                Some(&json!({"head":head.as_str(),"base":base.as_str(),"title":title,"body":body})),
-            )?,
+            None => self.create_pull(head, base, title, body)?,
         };
         Ok(Applied::PullRequest(pull.metadata()?))
     }

@@ -120,14 +120,23 @@ impl GitLab {
         Ok(Applied::Branch)
     }
 
-    fn managed_mr(
+    fn create_managed_pull(
         &self,
-        project: u64,
         head: &Branch,
         base: &Branch,
         title: &str,
         body: &str,
-    ) -> Result<Applied, Error> {
+    ) -> Result<MergeRequest, Error> {
+        self.api.request("POST", "/merge_requests", Some(&json!({
+                "source_branch":head.as_str(), "target_branch":base.as_str(), "title":title,"description":body
+            })))
+    }
+    fn find_pull(
+        &self,
+        project: u64,
+        head: &Branch,
+        base: &Branch,
+    ) -> Result<Option<MergeRequest>, Error> {
         let filter = format!(
             "/merge_requests?scope=all&state=opened&source_branch={}&target_branch={}&per_page=100",
             encode(head.as_str()),
@@ -154,13 +163,30 @@ impl GitLab {
                 break;
             }
         }
+        Ok(existing)
+    }
+
+    fn managed_mr(
+        &self,
+        project: u64,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<Applied, Error> {
+        let existing = self.find_pull(project, head, base)?;
         let mr = match existing {
-            Some(mr) if mr.title == title && mr.description.as_deref().unwrap_or_default() == body => mr,
-            Some(mr) => self.api.request("PUT", &format!("/merge_requests/{}", mr.iid),
-                Some(&json!({"title":title,"description":body})))?,
-            None => self.api.request("POST", "/merge_requests", Some(&json!({
-                "source_branch":head.as_str(), "target_branch":base.as_str(), "title":title,"description":body
-            })))?,
+            Some(mr)
+                if mr.title == title && mr.description.as_deref().unwrap_or_default() == body =>
+            {
+                mr
+            }
+            Some(mr) => self.api.request(
+                "PUT",
+                &format!("/merge_requests/{}", mr.iid),
+                Some(&json!({"title":title,"description":body})),
+            )?,
+            None => self.create_managed_pull(head, base, title, body)?,
         };
         Ok(Applied::PullRequest(mr.metadata()?))
     }
@@ -390,4 +416,42 @@ struct RepositoryBranch {
     name: String,
     commit: GitLabCommit,
     can_push: bool,
+}
+
+impl crate::ReleasePulls for GitLab {
+    fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
+        let project = self.project()?;
+        let url = self
+            .repository
+            .checked_clone_url(project.http_url_to_repo.as_deref())?;
+        crate::GitRemote::new(
+            &self.repository,
+            &self.api.token,
+            Some(url),
+            "oauth2".into(),
+        )
+    }
+    fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error> {
+        self.find_pull(self.project()?.id, head, base)?
+            .map(MergeRequest::metadata)
+            .transpose()
+    }
+    fn create_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequest, Error> {
+        self.create_managed_pull(head, base, title, body)?
+            .metadata()
+    }
+    fn close_pull(&self, number: u64) -> Result<(), Error> {
+        self.api.request::<serde_json::Value>(
+            "PUT",
+            &format!("/merge_requests/{number}"),
+            Some(&json!({"state_event":"close"})),
+        )?;
+        Ok(())
+    }
 }

@@ -10,6 +10,7 @@ mod next;
 mod notes;
 mod output;
 mod prediction;
+mod release_pr;
 mod repository;
 mod update_versions;
 
@@ -33,6 +34,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open, refresh or close the managed release pull request.
+    ReleasePr(release_pr::Args),
     /// Update and stage release manifests and their internal dependencies.
     UpdateVersions(update_versions::Args),
     /// Serve read-only tools over MCP on stdin and stdout.
@@ -106,6 +109,10 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
+        Some(Command::ReleasePr(args)) => match release_pr::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("release-pr", error, cli.json),
+        },
         Some(Command::UpdateVersions(args)) => match update_versions::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("update-versions", error, cli.json),

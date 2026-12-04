@@ -101,13 +101,7 @@ impl GitHub {
         }
     }
 
-    fn managed_pull(
-        &self,
-        head: &Branch,
-        base: &Branch,
-        title: &str,
-        body: &str,
-    ) -> Result<Applied, Error> {
+    fn find_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullResponse>, Error> {
         let owner = self.repository.project.split_once('/').unwrap().0;
         let filter = encode(&format!("{owner}:{}", head.as_str()));
         let path = format!(
@@ -119,6 +113,17 @@ impl GitHub {
         for pr in pulls {
             pr.select(&mut existing, &self.repository.project, head, base)?;
         }
+        Ok(existing)
+    }
+
+    fn managed_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<Applied, Error> {
+        let existing = self.find_pull(head, base)?;
         self.api.reconcile_pull(existing, head, base, title, body)
     }
 
@@ -271,5 +276,38 @@ impl GitHub {
             (Some(pr), None) => Some((pr.number, pr.title)),
             _ => None,
         })
+    }
+}
+
+impl crate::ReleasePulls for GitHub {
+    fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
+        crate::GitRemote::new(
+            &self.repository,
+            &self.api.token,
+            None,
+            "x-access-token".into(),
+        )
+    }
+    fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error> {
+        self.find_pull(head, base)?
+            .map(PullResponse::metadata)
+            .transpose()
+    }
+    fn create_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequest, Error> {
+        self.api.create_pull(head, base, title, body)?.metadata()
+    }
+    fn close_pull(&self, number: u64) -> Result<(), Error> {
+        self.api.request::<serde_json::Value>(
+            "PATCH",
+            &format!("/pulls/{number}"),
+            Some(&json!({"state":"closed"})),
+        )?;
+        Ok(())
     }
 }

@@ -11,6 +11,8 @@ use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub changelog_files: BTreeMap<String, String>,
+    pub changelog_aggregation: Option<ChangelogAggregation>,
     pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
     /// Manifest and tag evidence for automatically discovered components.
     pub detection: Vec<String>,
@@ -34,6 +36,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            changelog_files: BTreeMap::new(),
+            changelog_aggregation: None,
             unmapped: Vec::new(),
             detection: Vec::new(),
             bump_dependents: false,
@@ -67,9 +71,17 @@ pub enum LintTypePolicy {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChangelogAggregation {
+    ByComponent,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    changelog_files: BTreeMap<String, String>,
+    changelog_aggregation: Option<ChangelogAggregation>,
     linked_groups: BTreeMap<String, Vec<String>>,
     bump_dependents: bool,
     include_dev_dependencies: bool,
@@ -119,6 +131,8 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
 impl Settings {
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
         let mut config = Config {
+            changelog_files: self.changelog_files,
+            changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,
             version_scheme: self.version_scheme,
             bump_dependents: self.bump_dependents,

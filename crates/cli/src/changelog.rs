@@ -10,15 +10,16 @@ use crate::{
     repository::RepositoryArgs,
 };
 
-fn preview(prediction: &Prediction) -> Changelog<'_, String> {
+pub(super) fn notes<'a>(
+    prediction: &'a Prediction,
+    heading: Option<&str>,
+) -> Changelog<'a, String> {
     let pulls = &prediction.state.pull_requests;
-    render_grouped_changelog(prediction.version_text(), &prediction.report, |id| {
-        pulls.entry(id)
-    })
+    render_grouped_changelog(heading, &prediction.report, |id| pulls.entry(id))
 }
 
 fn json_data(prediction: &Prediction) -> Value {
-    let preview = preview(prediction);
+    let preview = notes(prediction, prediction.version_text());
     let mut data = prediction.json_summary();
     data["markdown"] = preview.markdown.into();
     data["entries"] = json!(preview.entries);
@@ -36,7 +37,7 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
     if json {
         output::success("changelog", json_data(&prediction));
     } else {
-        let preview = preview(&prediction);
+        let preview = notes(&prediction, prediction.version_text());
         print!("{}", preview.markdown);
     }
     Ok(())

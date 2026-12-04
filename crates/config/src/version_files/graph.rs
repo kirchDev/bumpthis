@@ -42,7 +42,15 @@ pub fn component_manifests(
     revision: &str,
     component: &crate::Component,
 ) -> std::result::Result<Vec<String>, Diagnostic> {
-    let paths = MANIFESTS.map(|filename| directory(&component.path.join(filename)));
+    package_manifests(root, revision, &component.path)
+}
+
+pub fn package_manifests(
+    root: &Path,
+    revision: &str,
+    directory_path: &Path,
+) -> Result<Vec<String>, Diagnostic> {
+    let paths = MANIFESTS.map(|filename| directory(&directory_path.join(filename)));
     let files =
         bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?;
     let mut manifests = Vec::new();
@@ -57,10 +65,10 @@ pub fn component_manifests(
     }
     if manifests.is_empty() {
         return Err(invalid(
-            &component.path.to_string_lossy(),
+            &directory_path.to_string_lossy(),
             format!(
                 "No tracked package manifest at component root '{}'.",
-                component.path.display()
+                directory_path.display()
             ),
         ));
     }

@@ -39,6 +39,21 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "release-pr" },
+          "data": {
+            "type": "object",
+            "required": ["state", "number", "target", "branch"],
+            "properties": {
+              "state": { "enum": ["open", "closed", "idle"] },
+              "number": { "type": ["integer", "null"] },
+              "target": { "type": "string" },
+              "branch": { "type": "string" }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "impact" },
           "data": {
             "type": "object",
