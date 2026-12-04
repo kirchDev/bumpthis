@@ -72,6 +72,7 @@ test('CLI output validates against schema version 1', (t) => {
     [['--json', '--version'], 0, 'bumpthis', true],
     [['help', 'next', '--json'], 0, 'bumpthis', true],
     [['next', '--path', repo, '--json'], 0, 'next', true],
+    [['changelog', '--path', repo, '--json'], 0, 'changelog', true],
     [['components', '--path', repo, '--json'], 0, 'components', true],
     [['explain', '--path', repo, '--json'], 0, 'explain', true],
     [['doctor', '--path', repo, '--json'], 0, 'doctor', true],
@@ -108,7 +109,7 @@ test('CLI output validates against schema version 1', (t) => {
   writeFileSync(join(repo, 'api', 'file'), 'feature');
   git('add', 'api');
   git('commit', '-qm', 'feat: add endpoint');
-  for (const command of ['next', 'explain']) {
+  for (const command of ['next', 'explain', 'changelog']) {
     const data = run([command, '--path', repo, '--json'], 0, command, true);
     assert.equal(data.nextVersion, '2.2.0');
     if (command === 'explain') {

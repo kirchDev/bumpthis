@@ -144,6 +144,12 @@
       },
       {
         "properties": {
+          "command": { "const": "changelog" },
+          "data": { "$ref": "#/definitions/changelog" }
+        }
+      },
+      {
+        "properties": {
           "command": {
             "const": "explain"
           },
@@ -244,6 +250,39 @@
             }
           }
         }
+      }
+    },
+    "changelog": {
+      "allOf": [{ "$ref": "#/definitions/prediction" }],
+      "type": "object",
+      "required": ["markdown", "entries"],
+      "properties": {
+        "markdown": { "type": "string" },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "section", "scope", "subject"],
+            "properties": {
+              "id": { "type": "string" },
+              "section": {
+                "enum": [
+                  "Breaking changes",
+                  "Features",
+                  "Bug fixes",
+                  "Performance",
+                  "Other changes"
+                ]
+              },
+              "scope": { "type": ["string", "null"] },
+              "subject": { "type": "string" }
+            }
+          }
+        }
+      },
+      "if": { "properties": { "pending": { "const": false } } },
+      "then": {
+        "properties": { "entries": { "type": "array", "maxItems": 0 } }
       }
     },
     "explanation": {

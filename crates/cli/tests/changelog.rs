@@ -1,0 +1,145 @@
+mod support;
+
+use support::Repo;
+
+#[test]
+fn no_release_pending_for_quiet_or_cancelled_history() {
+    for messages in [
+        vec![],
+        vec!["chore: tidy"],
+        vec!["feat: try search", "revert"],
+    ] {
+        let repo = Repo::new();
+        for message in messages {
+            if message == "revert" {
+                let target = repo.git(&["rev-parse", "HEAD"]);
+                repo.commit(&format!("revert: {target}"));
+            } else {
+                repo.commit(message);
+            }
+        }
+        let output = repo.run("changelog", &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"No release pending.\n");
+    }
+}
+
+fn released_repo(tag: &str) -> Repo {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[type-bumps]\ndocs = 'patch'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure releases");
+    std::fs::write(repo.0.join("cache"), "enabled").unwrap();
+    repo.git(&["add", "cache"]);
+    repo.commit("feat: cache results");
+    repo.git(&["tag", tag]);
+    repo
+}
+
+#[test]
+fn renders_surviving_changes_in_section_order_without_modifying_the_checkout() {
+    for (tag, next) in [("v0.4.0", "0.5.0"), ("v1.4.0", "2.0.0")] {
+        let repo = released_repo(tag);
+        repo.git(&["revert", "--no-edit", "HEAD"]);
+        for message in [
+            "docs: update the guide",
+            "PERF: cache lookups",
+            "fix(api): handle errors",
+            "feat(ui): add filters",
+            "chore: tidy",
+            "fix: handle timeouts",
+            "feat(api): replace route\n\nBREAKING CHANGE: remove old route",
+        ] {
+            repo.commit(message);
+        }
+        let output = repo.run("changelog", &[]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "# {next}
+
+## Breaking changes
+
+- **api:** replace route
+
+## Features
+
+- **ui:** add filters
+
+## Bug fixes
+
+- **api:** handle errors
+- handle timeouts
+
+## Performance
+
+- cache lookups
+
+## Other changes
+
+- Revert \"feat: cache results\"
+- update the guide
+"
+            )
+        );
+        assert_eq!(
+            repo.git(&["status", "--porcelain", "--untracked-files=all"]),
+            ""
+        );
+    }
+}
+
+#[test]
+fn json_returns_the_rendered_markdown_and_entries_in_the_same_order() {
+    use serde_json::json;
+
+    for messages in [
+        vec!["chore: tidy"],
+        vec!["docs: update the guide"],
+        vec!["git revert"],
+        vec![
+            "docs: update the guide",
+            "fix(cli): handle errors",
+            "chore: tidy",
+        ],
+    ] {
+        let repo = released_repo("v1.4.0");
+        let mut expected = Vec::new();
+        for message in messages {
+            if message == "git revert" {
+                repo.git(&["revert", "--no-edit", "HEAD"]);
+            } else {
+                repo.commit(message);
+            }
+            let id = repo.git(&["rev-parse", "HEAD"]);
+            match message {
+                "docs: update the guide" => expected.push(json!({"section":"Other changes", "id":id, "scope":null, "subject":"update the guide"})),
+                "git revert" => expected.push(json!({"section":"Other changes", "id":id, "scope":null, "subject":"Revert \"feat: cache results\""})),
+                "fix(cli): handle errors" => expected.insert(0, json!({"section":"Bug fixes", "id":id, "scope":"cli", "subject":"handle errors"})),
+                _ => {}
+            }
+        }
+        let plain = repo.run("changelog", &[]);
+        let output = repo.run("changelog", &["--json"]);
+        assert!(
+            plain.status.success() && output.status.success(),
+            "{plain:?} {output:?}"
+        );
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["command"], "changelog");
+        assert_eq!(
+            doc["data"]["markdown"],
+            String::from_utf8(plain.stdout).unwrap()
+        );
+        assert_eq!(doc["data"]["entries"], json!(expected));
+        assert_eq!(
+            repo.git(&["status", "--porcelain", "--untracked-files=all"]),
+            ""
+        );
+    }
+}
