@@ -242,6 +242,58 @@ fn invalid_tool_arguments_return_actionable_diagnostics() {
 }
 
 #[test]
+fn selected_components_match_next_json_for_pending_and_unchanged_releases() {
+    let launch = Repo::new();
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.api]\npath='packages/api'\ntag-template='api/{version}'\n[components.web]",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure components");
+    repo.git(&["tag", "api/1.2.3"]);
+    repo.git(&["tag", "web-v4.0.0"]);
+    std::fs::create_dir_all(repo.0.join("packages/api")).unwrap();
+    std::fs::write(repo.0.join("packages/api/endpoint"), "search").unwrap();
+    repo.git(&["add", "packages/api"]);
+    repo.commit("feat: add search endpoint");
+
+    let mut client = Client::launch(&launch);
+    client.initialize("2025-11-25");
+    for (component, current, next, bump) in [
+        ("api", "1.2.3", Some("1.3.0"), "minor"),
+        ("web", "4.0.0", None, "none"),
+    ] {
+        let reply = client.next(json!({"path":repo.0, "component":component}));
+        let result = &reply["result"];
+        assert_eq!(result["isError"], false, "{reply}");
+        let document = &result["structuredContent"];
+        let cli = launch.run(
+            "next",
+            &[
+                "--path",
+                repo.0.to_str().unwrap(),
+                "--component",
+                component,
+                "--json",
+            ],
+        );
+        assert!(cli.status.success(), "{cli:?}");
+        assert_eq!(
+            *document,
+            serde_json::from_slice::<Value>(&cli.stdout).unwrap()
+        );
+        let data = &document["data"];
+        assert_eq!(data["currentVersion"], current);
+        assert_eq!(data.get("nextVersion"), Some(&json!(next)));
+        assert_eq!(data["pending"], next.is_some());
+        assert_eq!(data["bump"], bump);
+    }
+    client.disconnect();
+}
+
+#[test]
 fn component_selection_and_tool_errors_preserve_cli_diagnostics() {
     let repo = Repo::new();
     std::fs::write(
