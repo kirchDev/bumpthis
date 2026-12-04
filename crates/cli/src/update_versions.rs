@@ -21,8 +21,8 @@ pub struct Args {
     /// UTC date for a linked calendar release (YYYY-MM-DD).
     #[arg(long, requires = "group")]
     date: Option<bumpthis_core::UtcDate>,
-    /// Repository-relative manifest and its new stable version (repeat for each package).
-    #[arg(required_unless_present = "group", value_name = "MANIFEST=VERSION")]
+    /// Repository-relative manifest or configured marker file and its new stable version.
+    #[arg(required_unless_present = "group", value_name = "FILE=VERSION")]
     targets: Vec<String>,
 }
 
@@ -35,10 +35,19 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Commit the manifests before updating their versions.",
         )
     })?;
-    let versions = match args.group {
-        Some(group) => group_targets(&root, &head, &group, &args.maintenance, args.date)?,
-        None => explicit_targets(args.targets)?,
+    let (mut versions, markers) = match args.group {
+        Some(group) => (
+            group_targets(&root, &head, &group, &args.maintenance, args.date)?,
+            BTreeMap::new(),
+        ),
+        None => (
+            explicit_targets(args.targets)?,
+            bumpthis_config::version_files::version_markers_at_revision(&root, &head)?,
+        ),
     };
+    let marked = versions
+        .extract_if(.., |path, _| markers.contains_key(path))
+        .collect();
     let formats = versions
         .keys()
         .filter_map(|path| path.rsplit('/').next())
@@ -50,6 +59,14 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         &root,
         &head,
         &versions,
+        &mut sources,
+        &mut edits,
+    )?;
+    bumpthis_config::version_files::plan_markers(
+        &root,
+        &head,
+        &marked,
+        &markers,
         &mut sources,
         &mut edits,
     )?;
@@ -111,7 +128,7 @@ fn explicit_targets(targets: Vec<String>) -> Result<BTreeMap<String, StableVersi
             Diagnostic::new(
                 "manifest.invalid_target",
                 format!("Invalid release target {input}."),
-                "Specify a repository-relative manifest path and a stable version as MANIFEST=VERSION.",
+                "Specify a repository-relative file path and a stable version as FILE=VERSION.",
             )
         };
         let (path, requested) = input.rsplit_once('=').ok_or_else(invalid)?;

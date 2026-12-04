@@ -128,6 +128,13 @@ fn stages_the_whole_group_using_committed_configuration_or_leaves_it_intact() {
         for tag in ["v1.0.0", "lib-v1.0.0"] {
             repo.git(&["tag", tag]);
         }
+        let config_path = repo.0.join("bumpthis.toml");
+        let config = fs::read_to_string(&config_path).unwrap();
+        fs::write(
+            config_path,
+            format!("{config}\n[version-markers]\n'cli/package.json' = ['# explicit only']\n"),
+        )
+        .unwrap();
         if missing {
             repo.git(&["rm", "lib/package.json"]);
         }

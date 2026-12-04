@@ -27,6 +27,7 @@ pub struct Config {
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub version_scheme: VersionScheme,
+    pub version_markers: BTreeMap<String, Vec<String>>,
     pub initial_version: StableVersion,
     /// Template for a release of the repository as a whole.
     pub tag_template: String,
@@ -52,6 +53,7 @@ impl Default for Config {
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
             version_scheme: VersionScheme::default(),
+            version_markers: BTreeMap::new(),
             initial_version: StableVersion::parse("0.1.0").unwrap(),
             tag_template: "v{version}".into(),
             rules: BumpRules::default(),
@@ -132,6 +134,8 @@ pub(crate) struct Settings {
     maintenance_branches: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "is_default")]
     version_scheme: VersionScheme,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    version_markers: BTreeMap<String, Vec<String>>,
     initial_version: Option<String>,
     tag_template: Option<String>,
     breaking_as_minor_before_one: Option<bool>,
@@ -236,6 +240,7 @@ impl Settings {
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,
             version_scheme: self.version_scheme,
+            version_markers: self.version_markers,
             bump_dependents: self.bump_dependents,
             include_dev_dependencies: self.include_dev_dependencies,
             lint_type_policy: self.lint_type_policy,

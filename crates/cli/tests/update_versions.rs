@@ -737,3 +737,111 @@ fn rejects_shared_pnpm_scalars_that_would_change_external_data() {
         assert_eq!(repo.git(&["status", "--porcelain"]), "");
     }
 }
+
+#[test]
+fn stages_only_the_version_before_each_configured_marker() {
+    for (path, marker, before, after) in [
+        (
+            "src/version.rs",
+            "// release",
+            "const OLD: &str = \"1.0.0\";\r\nconst V: &str = \"1.0.0\"; // release\r\n",
+            "const OLD: &str = \"1.0.0\";\r\nconst V: &str = \"2.3.4\"; // release\r\n",
+        ),
+        (
+            "Dockerfile",
+            "# release",
+            "ARG IMAGE=tool:1.0.0-rc.2+build # release",
+            "ARG IMAGE=tool:2.3.4 # release",
+        ),
+    ] {
+        let config = format!("[version-markers]\n'{path}' = ['{marker}']\n");
+        let repo = repository(&[("bumpthis.toml", &config), (path, before)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.3.4")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read(repo.0.join(path)).unwrap(), after.as_bytes());
+        assert_eq!(repo.git(&["show", &format!(":{path}")]), after.trim_end());
+    }
+}
+
+#[test]
+fn invalid_marker_aborts_every_release_target() {
+    for (markers, before, why) in [
+        ("['# api']", "API=1.0.0 # other", "Missing marker"),
+        (
+            "['# api']",
+            "API=1.0.0 # api\nOLD=1.0.0 # api",
+            "Duplicate marker",
+        ),
+        ("['# api']", "API=1.0.0 # api # api", "Duplicate marker"),
+        ("['# api']", "API=current # api 1.0.0", "No version"),
+        ("['# api']", "API=01.0.0 # api", "No version"),
+        ("['# api']", "API=1.2.3.4 # api", "No version"),
+        (
+            "['# api']",
+            "API=1.2.3 OTHER=2.3.4 # api",
+            "Multiple versions",
+        ),
+        ("['# api', 'api']", "API=1.0.0 # api", "same version"),
+        ("['']", "API=1.0.0", "nonempty"),
+        ("[]", "API=1.0.0", "at least one marker"),
+    ] {
+        let config = format!("[version-markers]\n'Dockerfile' = {markers}\n");
+        let repo = repository(&[
+            ("bumpthis.toml", &config),
+            ("package.json", r#"{"version":"1.0.0"}"#),
+            ("Dockerfile", before),
+        ]);
+        let original_index = repo.git(&["write-tree"]);
+        let result = repo.run(
+            "update-versions",
+            &["package.json=2.0.0", "Dockerfile=2.0.0"],
+        );
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{markers}, {before}: {message}"
+        );
+        assert!(
+            message.contains("Dockerfile") && message.contains(why),
+            "{message}"
+        );
+        assert_eq!(repo.git(&["write-tree"]), original_index);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn uses_committed_markers_for_explicit_release_targets() {
+    for path in ["build/versions.txt", "tools/Cargo.toml"] {
+        let config = format!("[version-markers]\n'{path}' = ['# sdk', '# image']\n");
+        let repo = repository(&[
+            ("bumpthis.toml", &config),
+            (path, "sdk='v1.0.0' # sdk\nimage='1.0.0' # image"),
+            ("package.json", r#"{"version":"1.0.0"}"#),
+        ]);
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        let result = repo.run(
+            "update-versions",
+            &["package.json=2.3.4", &format!("{path}=2.3.4")],
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            repo.git(&["show", &format!(":{path}")]),
+            "sdk='v2.3.4' # sdk\nimage='2.3.4' # image"
+        );
+        assert_eq!(
+            repo.git(&["show", ":package.json"]),
+            r#"{"version":"2.3.4"}"#
+        );
+        assert_eq!(fs::read(repo.0.join("bumpthis.toml")).unwrap(), b"");
+    }
+}
