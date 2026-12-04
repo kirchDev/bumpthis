@@ -1,0 +1,10 @@
+[package]
+name = "bumpthis-core"
+version = "0.0.0"
+description = "Commit parsing, bump rules and changelog rendering for bumpthis, free of I/O."
+license = "MIT"
+edition.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

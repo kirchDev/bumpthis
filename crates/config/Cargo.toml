@@ -1,0 +1,10 @@
+[package]
+name = "bumpthis-config"
+version = "0.0.0"
+description = "Loads the bumpthis configuration."
+license = "MIT"
+edition.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true

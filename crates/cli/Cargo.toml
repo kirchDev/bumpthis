@@ -1,0 +1,17 @@
+[package]
+name = "bumpthis"
+version = "0.0.0"
+description = "Predicts and explains the next release version from Conventional Commits."
+license = "MIT"
+edition.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "bumpthis"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+
+[lints]
+workspace = true

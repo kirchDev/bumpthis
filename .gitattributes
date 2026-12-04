@@ -3,4 +3,5 @@
 
 # Keep generated/managed files out of diffs and language stats.
 pnpm-lock.yaml linguist-generated=true
+Cargo.lock linguist-generated=true
 CHANGELOG.md linguist-generated=true
