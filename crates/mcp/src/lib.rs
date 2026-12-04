@@ -1,5 +1,6 @@
 //! Read-only MCP tools over newline-delimited JSON-RPC on stdio.
 
+use bumpthis_core::{Diagnostic, Location, output::failure_document};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -159,29 +160,60 @@ fn call(
         let args = arguments
             .as_object()
             .ok_or("Expected an object for arguments")?;
-        if args.iter().any(|(key, value)| {
-            tool["inputSchema"]["properties"].get(key).is_none() || !value.is_string()
-        }) {
-            return Err("Expected string values for the listed next_version arguments");
+        let properties = tool["inputSchema"]["properties"]
+            .as_object()
+            .expect("next_version declares its argument properties");
+        for (key, value) in args {
+            let message = match properties.get(key) {
+                Some(_) if value.is_string() => continue,
+                Some(_) => format!("Argument {key:?} must be a string."),
+                None => format!("Unknown argument {key:?}."),
+            };
+            return Ok(invalid_arguments(properties, message));
         }
-    }
-    if arguments.get("branch").is_some() && arguments.get("line").is_some() {
-        return Err("Supply either branch or line.");
+        if args.contains_key("branch") && args.contains_key("line") {
+            return Ok(invalid_arguments(
+                properties,
+                "Supply either branch or line.",
+            ));
+        }
     }
     let path = arguments["path"].as_str().unwrap_or(".");
     let component = arguments["component"].as_str().map(str::to_owned);
-    let (document, failed) = match next_version(NextRequest {
+    Ok(tool_result(next_version(NextRequest {
         path: path.into(),
         component,
         branch: arguments["branch"].as_str().map(str::to_owned),
         line: arguments["line"].as_str().map(str::to_owned),
-    }) {
+    })))
+}
+
+fn invalid_arguments(
+    properties: &serde_json::Map<String, Value>,
+    message: impl Into<String>,
+) -> Value {
+    let keys = properties
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let diagnostic = Diagnostic::new(
+        "mcp.invalid_arguments",
+        message,
+        format!("The accepted string arguments are {keys}."),
+    )
+    .at(Location::Command("next_version".into()));
+    tool_result(Err(failure_document("next", &diagnostic)))
+}
+
+fn tool_result(outcome: Result<Value, Value>) -> Value {
+    let (document, failed) = match outcome {
         Ok(document) => (document, false),
         Err(document) => (document, true),
     };
-    Ok(json!({
+    json!({
         "content":[{"type":"text","text":document.to_string()}],
         "structuredContent":document,
         "isError":failed
-    }))
+    })
 }

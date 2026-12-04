@@ -82,6 +82,7 @@ name = "bumpthis-core"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "strsim",
 ]
 
@@ -96,6 +97,7 @@ dependencies = [
 name = "bumpthis-mcp"
 version = "0.0.0"
 dependencies = [
+ "bumpthis-core",
  "serde_json",
 ]
 

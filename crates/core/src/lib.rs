@@ -8,6 +8,8 @@
 mod diagnostic;
 pub use diagnostic::{Diagnostic, Location};
 
+pub mod output;
+
 mod bump;
 pub use bump::{Bump, BumpReport, BumpRules, CommitDecision, Rule, VersionStage, bump};
 

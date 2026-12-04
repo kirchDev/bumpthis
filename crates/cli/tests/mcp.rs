@@ -181,25 +181,12 @@ fn malformed_messages_are_protocol_errors_and_leave_the_session_usable() {
     for (method, params, code) in [
         ("unknown", json!({}), -32601),
         ("tools/list", json!([]), -32602),
+        ("tools/call", json!([]), -32602),
+        ("tools/call", json!({}), -32602),
         ("tools/call", json!({"name":"missing"}), -32602),
         (
             "tools/call",
             json!({"name":"next_version","arguments":[]}),
-            -32602,
-        ),
-        (
-            "tools/call",
-            json!({"name":"next_version","arguments":{"path":null}}),
-            -32602,
-        ),
-        (
-            "tools/call",
-            json!({"name":"next_version","arguments":{"component":3}}),
-            -32602,
-        ),
-        (
-            "tools/call",
-            json!({"name":"next_version","arguments":{"typo":1}}),
             -32602,
         ),
     ] {
@@ -208,6 +195,49 @@ fn malformed_messages_are_protocol_errors_and_leave_the_session_usable() {
         assert!(reply.get("result").is_none());
     }
     assert!(client.request("ping", json!({}))["result"].is_object());
+    client.disconnect();
+}
+
+#[test]
+fn invalid_tool_arguments_return_actionable_diagnostics() {
+    let repo = Repo::new();
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for (arguments, key) in [
+        (json!({"typo":1}), "typo"),
+        (json!({"component":3}), "component"),
+        (json!({"path":null}), "path"),
+        (json!({"branch":false}), "branch"),
+        (json!({"line":3}), "line"),
+        (
+            json!({"branch":"release/1.x","line":"[1.0.0,2.0.0)"}),
+            "branch",
+        ),
+    ] {
+        let reply = client.next(arguments);
+        assert!(reply.get("error").is_none(), "{reply}");
+        let result = &reply["result"];
+        assert_eq!(result["isError"], true);
+        let document = &result["structuredContent"];
+        assert_eq!(
+            result["content"],
+            json!([{"type":"text","text":document.to_string()}])
+        );
+        assert_eq!(document["schemaVersion"], 1);
+        assert_eq!(document["command"], "next");
+        assert_eq!(document["ok"], false);
+        let diagnostic = &document["error"];
+        assert_eq!(diagnostic["code"], "mcp.invalid_arguments");
+        assert!(diagnostic["message"].as_str().unwrap().contains(key));
+        let suggestion = diagnostic["suggestion"].as_str().unwrap();
+        for accepted in ["path", "component", "branch", "line"] {
+            assert!(suggestion.contains(accepted), "{suggestion}");
+        }
+        assert_eq!(
+            diagnostic["location"],
+            json!({"kind":"command","value":"next_version"})
+        );
+    }
     client.disconnect();
 }
 
