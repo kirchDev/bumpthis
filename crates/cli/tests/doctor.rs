@@ -57,6 +57,48 @@ fn git_generated_merges_and_reverts_are_healthy() {
 }
 
 #[test]
+fn unresolved_reverts_explain_why_the_original_change_still_counts() {
+    for message in ["Revert \"feat: add search\"", "revert: undo search"] {
+        let repo = Repo::new();
+        repo.commit("chore: initialize");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("feat: add search");
+        let target = repo.git(&["rev-parse", "HEAD"]);
+        repo.commit(message);
+
+        let out = repo.run("doctor", &["--json"]);
+        assert_eq!(out.status.code(), Some(1), "{message}: {out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let findings = doc["data"]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1);
+        let finding = &findings[0];
+        assert_eq!(finding["code"], "doctor.unresolved_revert");
+        assert_eq!(
+            finding["location"]["value"],
+            repo.git(&["rev-parse", "HEAD"])
+        );
+        assert!(
+            finding["message"]
+                .as_str()
+                .unwrap()
+                .contains("release impact")
+        );
+        assert!(
+            finding["suggestion"]
+                .as_str()
+                .unwrap()
+                .contains("This reverts commit <full id>.")
+        );
+
+        let corrected = format!("{message}\n\nThis reverts commit {target}.");
+        repo.git(&["commit", "--amend", "--allow-empty", "-qm", &corrected]);
+        let out = repo.run("doctor", &[]);
+        assert_eq!(out.status.code(), Some(0), "{message}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("All clear."));
+    }
+}
+
+#[test]
 fn reports_each_pending_message_problem_with_its_fix() {
     let repo = Repo::new();
     repo.commit("already shipped");

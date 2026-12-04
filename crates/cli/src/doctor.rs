@@ -105,6 +105,17 @@ impl Report {
                 .push("The unreleased range produces no bump under the configured rules.");
         }
         for (commit, decision) in state.commits.into_iter().zip(report.commits) {
+            if decision.rule == Rule::UnresolvedRevert {
+                self.findings.push(
+                    Diagnostic::new(
+                        "doctor.unresolved_revert",
+                        "Cannot resolve the revert target. This revert leaves the original change's release impact unchanged.",
+                        "Use the target commit's full ID in the body: `This reverts commit <full id>.` For a merge target, keep the parent recorded by `git revert -m`.",
+                    )
+                    .at(Location::Commit(commit.id)),
+                );
+                continue;
+            }
             let mut diagnostic = match lint_message(&commit.message) {
                 Ok((_, None)) => continue,
                 Ok((_, Some(warning))) => warning,
