@@ -7,14 +7,23 @@ const TYPES: [&str; 11] = [
     "build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test",
 ];
 
+fn split_breaking_marker(prefix: &str) -> (&str, bool) {
+    let prefix = prefix.trim();
+    match prefix.strip_suffix('!') {
+        Some(rest) => (rest.trim_end(), true),
+        None => (prefix, false),
+    }
+}
+
 fn corrected_header(header: &str) -> String {
     // A scope can itself contain a colon, as in "feat(ui:menu)!:open".
     let separator = header
         .split_once('(')
-        .filter(|(kind, _)| valid_type(kind))
+        .filter(|(kind, _)| valid_type(split_breaking_marker(kind).0))
         .and_then(|(_, rest)| rest.split_once(')'))
         .filter(|(scope, _)| !scope.contains(": "))
-        .map(|(_, rest)| rest.strip_prefix('!').unwrap_or(rest))
+        .map(|(_, rest)| rest.trim_start())
+        .map(|rest| rest.strip_prefix('!').unwrap_or(rest).trim_start())
         .filter(|rest| rest.starts_with(':'))
         .map(|rest| header.len() - rest.len())
         .or_else(|| header.find(':'));
@@ -37,9 +46,9 @@ fn corrected_header(header: &str) -> String {
             }
         }
     };
-    let breaking = prefix.ends_with('!');
-    let prefix = prefix.strip_suffix('!').unwrap_or(prefix);
+    let (prefix, breaking) = split_breaking_marker(prefix);
     let (kind, scope) = prefix.split_once('(').unwrap_or((prefix, ""));
+    let (kind, breaking_before_scope) = split_breaking_marker(kind);
     let mut result = String::from(if valid_type(kind) { kind } else { "fix" });
     let scope = scope.replace(['(', ')'], "");
     if !scope.trim().is_empty() {
@@ -47,7 +56,7 @@ fn corrected_header(header: &str) -> String {
         result.push_str(&scope);
         result.push(')');
     }
-    if breaking {
+    if breaking || breaking_before_scope {
         result.push('!');
     }
     result.push_str(": ");

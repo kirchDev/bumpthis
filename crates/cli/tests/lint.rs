@@ -94,6 +94,25 @@ fn rejects_invalid_messages_with_a_reason_and_parseable_example() {
     let dir = Directory::new();
     for (message, reason, corrected, bump) in [
         ("feat(api)!:search", ": ", "feat(api)!: search", Bump::Major),
+        ("Feat : search", "type", "Feat: search", Bump::Minor),
+        (
+            "feat (api): search",
+            "type",
+            "feat(api): search",
+            Bump::Minor,
+        ),
+        (
+            "feat!(api): search",
+            "type",
+            "feat(api)!: search",
+            Bump::Major,
+        ),
+        (
+            "feat!(ui:menu) : search",
+            "scope",
+            "feat(ui:menu)!: search",
+            Bump::Major,
+        ),
         ("feat:search", ": ", "feat: search", Bump::Minor),
         (
             "feat(api: search",
