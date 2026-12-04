@@ -5,6 +5,9 @@
 //! filesystem, process, network or clock. The CLI, the MCP server and a WASM
 //! build call the same functions and get the same results.
 
+mod diagnostic;
+pub use diagnostic::{Diagnostic, Location};
+
 mod bump;
 pub use bump::{Bump, BumpReport, BumpRules, CommitDecision, Rule, VersionStage, bump};
 

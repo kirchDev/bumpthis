@@ -11,3 +11,6 @@ bumpthis-core = { path = "../core", version = "0.0.0" }
 
 [lints]
 workspace = true
+
+[dependencies]
+bumpthis-core = { path = "../core", version = "0.0.0" }

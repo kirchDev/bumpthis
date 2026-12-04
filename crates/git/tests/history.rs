@@ -197,7 +197,20 @@ fn shallow_history_must_be_covered_by_the_release() {
         let state = read_release_state(&parent.0.join("shallow"), &TagFormat::default());
         match expected_count {
             None => {
-                let error = state.unwrap_err().to_string();
+                let diagnostic = state.unwrap_err();
+                assert_eq!(diagnostic.code, "git.incomplete_history");
+                assert!(
+                    diagnostic
+                        .suggestion
+                        .contains("git fetch --unshallow --tags")
+                );
+                assert_eq!(
+                    diagnostic.location,
+                    Some(bumpthis_core::Location::Repository(
+                        parent.0.join("shallow").display().to_string()
+                    ))
+                );
+                let error = diagnostic.to_string();
                 assert!(
                     error.contains("incomplete") && error.contains("full history and tags"),
                     "{error}"
@@ -352,7 +365,14 @@ fn equal_precedence_tags_on_distinct_commits_are_ambiguous() {
         if same_commit {
             assert_eq!(result.unwrap().current_version(), "1.0.0+build.1");
         } else {
-            assert!(result.unwrap_err().to_string().contains("ambiguous"));
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "git.ambiguous_release");
+            assert_eq!(
+                error.location,
+                Some(bumpthis_core::Location::Tag("v1.0.0+build.1".into()))
+            );
+            assert!(error.message.contains("v1.0.0+build.2"));
+            assert!(error.suggestion.contains("distinct versions"));
         }
     }
 }
@@ -381,4 +401,29 @@ fn a_visible_release_must_cover_every_reached_shallow_boundary() {
     assert_eq!(git(&clone, &["tag", "--list"]), "v2.0.0");
     let error = read_release_state(&clone, &TagFormat::default()).unwrap_err();
     assert!(error.to_string().contains("fetch full history and tags"));
+}
+
+#[test]
+fn repository_access_errors_identify_the_directory_and_next_command() {
+    let repo = Repository::new();
+    // Turn the fixture root into an ordinary directory outside any repository.
+    fs::rename(repo.0.join(".git"), repo.0.join("saved-git")).unwrap();
+    for (path, code, suggestion) in [
+        (
+            repo.0.clone(),
+            "git.command_failed",
+            "git rev-parse --git-dir",
+        ),
+        (repo.0.join("missing"), "git.cannot_run", "git --version"),
+    ] {
+        let error = read_release_state(&path, &TagFormat::default()).unwrap_err();
+        assert_eq!(error.code, code);
+        assert!(error.suggestion.contains(suggestion), "{error}");
+        assert_eq!(
+            error.location,
+            Some(bumpthis_core::Location::Repository(
+                path.display().to_string()
+            ))
+        );
+    }
 }

@@ -159,39 +159,65 @@ fn previews_compare_the_working_copy_with_head_and_writes_read_the_target_commit
             expected
         );
     }
-    assert!(load_at_revision(&repo.0, "missing-revision").is_err());
+    let error = load_at_revision(&repo.0, "missing-revision").unwrap_err();
+    assert_eq!(error.code, "git.unknown_revision");
+    assert_eq!(
+        error.location,
+        Some(bumpthis_core::Location::Commit("missing-revision".into()))
+    );
+    assert!(error.suggestion.contains("git rev-parse --verify"));
 }
 
 #[test]
 fn errors_identify_the_file_and_the_invalid_setting() {
-    for (name, contents, diagnostic) in [
-        ("bumpthis.toml", "tag-templte = 'v{version}'", "tag-templte"),
-        ("bumpthis.yaml", "components: {api: {pth: pkg}}", "pth"),
+    for (name, contents, diagnostic, suggestion) in [
+        (
+            "bumpthis.toml",
+            "tag-templte = 'v{version}'",
+            "tag-templte",
+            "field",
+        ),
+        (
+            "bumpthis.yaml",
+            "components: {api: {pth: pkg}}",
+            "pth",
+            "field",
+        ),
         (
             "bumpthis.json",
             r#"{"components":{"api":{"tag-tmpl":"bad"}}}"#,
             "tag-tmpl",
+            "field",
         ),
-        ("bumpthis.toml", "initial-version = 'v1'", "initial-version"),
+        (
+            "bumpthis.toml",
+            "initial-version = 'v1'",
+            "initial-version",
+            "0.1.0",
+        ),
         (
             "bumpthis.yaml",
             "type-bumps: {docs: small}",
             "type-bumps.docs",
+            "patch",
         ),
         (
             "bumpthis.json",
             r#"{"tag-template":"latest"}"#,
             "tag-template",
+            "{version}",
         ),
         (
             "bumpthis.toml",
             "[components.api]\npath='../api'",
             "components.api.path",
+            "relative",
         ),
         (
             "bumpthis.toml",
             "[components.api]\ntag-template='v{version}'\n[components.ui]\ntag-template='v{version}'",
             "colliding tag namespaces",
+            "distinct tag prefixes",
         ),
     ] {
         let repo = Repository::new();
@@ -202,6 +228,11 @@ fn errors_identify_the_file_and_the_invalid_setting() {
             bumpthis_config::load_preview(&repo.0).unwrap_err(),
             bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap_err(),
         ] {
+            assert_eq!(
+                error.location,
+                Some(bumpthis_core::Location::File(name.into()))
+            );
+            assert!(error.suggestion.contains(suggestion), "{error}");
             let message = error.to_string();
             assert!(
                 message.contains(name) && message.contains(diagnostic),
@@ -225,6 +256,8 @@ fn multiple_files_are_named_even_when_their_contents_are_invalid() {
             bumpthis_config::load_preview(&repo.0).unwrap_err(),
             bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap_err(),
         ] {
+            assert_eq!(error.code, "config.multiple_files");
+            assert!(error.suggestion.contains("one configuration file"));
             let message = error.to_string();
             assert!(files.iter().all(|name| message.contains(name)), "{message}");
         }

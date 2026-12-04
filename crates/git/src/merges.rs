@@ -1,7 +1,7 @@
 //! Reconstruct automatic merge trees in a disposable object database. The
 //! original repository supplies objects read-only, even for an octopus merge.
 
-use super::{Commit, CommitKind, Error, git, output_text};
+use super::{Commit, CommitKind, Error, GitOutput, capture, file_error, git, output_text};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,12 +24,18 @@ impl Scratch {
             match dir.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    return Err(file_error(
+                        &path,
+                        e,
+                        "Choose a writable temporary directory with enough free space.",
+                    ));
+                }
             }
         }
     }
 
-    fn git(&self, args: &[&str]) -> Result<std::process::Output, Error> {
+    fn git(&self, args: &[&str]) -> Result<GitOutput<'_>, Error> {
         let mut command = Command::new("git");
         // Repository selection and merge behavior must not come from the
         // caller's checkout, custom merge drivers, global config or hooks.
@@ -38,26 +44,27 @@ impl Scratch {
                 command.env_remove(key);
             }
         }
-        Ok(command
-            .current_dir(&self.0)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .env("GIT_ATTR_NOSYSTEM", "1")
-            .args([
-                "--no-replace-objects",
-                "--no-lazy-fetch",
-                "-c",
-                "user.name=bumpthis",
-                "-c",
-                "user.email=bumpthis@localhost",
-                "-c",
-                "core.attributesFile=",
-            ])
-            .args(args)
-            .output()?)
+        capture(
+            &self.0,
+            command
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
+                .env("GIT_ATTR_NOSYSTEM", "1")
+                .args([
+                    "--no-replace-objects",
+                    "--no-lazy-fetch",
+                    "-c",
+                    "user.name=bumpthis",
+                    "-c",
+                    "user.email=bumpthis@localhost",
+                    "-c",
+                    "core.attributesFile=",
+                ])
+                .args(args),
+        )
     }
 
     fn for_repository(path: &Path) -> Result<Self, Error> {
@@ -86,7 +93,14 @@ impl Scratch {
             write!(alternate, "\\{byte:03o}").unwrap();
         }
         alternate.push_str("\"\n");
-        fs::write(scratch.0.join("objects/info/alternates"), alternate)?;
+        let alternates = scratch.0.join("objects/info/alternates");
+        fs::write(&alternates, alternate).map_err(|e| {
+            file_error(
+                &alternates,
+                e,
+                "Check free space and write access in the temporary directory.",
+            )
+        })?;
         let shallow = output_text(git(
             path,
             &[
@@ -99,7 +113,13 @@ impl Scratch {
         match fs::copy(shallow.trim_end(), scratch.0.join("shallow")) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                return Err(file_error(
+                    Path::new(shallow.trim_end()),
+                    e,
+                    "Check that the shallow file is readable and the temporary directory is writable.",
+                ));
+            }
         }
         Ok(scratch)
     }
@@ -118,7 +138,7 @@ impl Scratch {
             ])?;
             // A conflict has no automatic clean result. The recorded merge
             // necessarily resolved it, including a choice of one parent's side.
-            if merge.status.code() == Some(1) {
+            if merge.output.status.code() == Some(1) {
                 return Ok(true);
             }
             let tree = output_text(merge)?;
@@ -158,7 +178,11 @@ pub(super) fn classify(path: &Path, commits: &mut [Commit]) -> Result<(), Error>
             None => scratch.insert(Scratch::for_repository(path)?),
         };
         commit.kind = CommitKind::Merge {
-            resolution_change: repository.resolution_change(commit)?,
+            resolution_change: repository.resolution_change(commit).map_err(|e| {
+                Error::new("git.merge_inspection_failed", format!("Cannot inspect the merge: {}", e.message),
+                    "Run `git fsck --full` in the source repository and check free space in the temporary directory.")
+                    .at(bumpthis_core::Location::Commit(commit.id.clone()))
+            })?,
         };
     }
     Ok(())

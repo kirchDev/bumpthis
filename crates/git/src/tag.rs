@@ -83,21 +83,38 @@ impl TagFormat {
         } else {
             "v{version}"
         });
-        let (prefix, suffix) = template
-            .split_once("{version}")
-            .ok_or_else(|| crate::Error("tag template needs exactly one {version}".into()))?;
+        let invalid = |message: &str, suggestion: &str| {
+            crate::Error::new(
+                "git.invalid_tag_template",
+                format!("{message}: {template}"),
+                suggestion,
+            )
+        };
+        let (prefix, suffix) = template.split_once("{version}").ok_or_else(|| {
+            invalid(
+                "tag template needs exactly one {version}",
+                "Include {version} exactly once in the tag template.",
+            )
+        })?;
         if template.matches("{component}").count() > 1 {
-            return Err(crate::Error(
-                "tag template accepts at most one {component}".into(),
+            return Err(invalid(
+                "tag template accepts at most one {component}",
+                "Remove the repeated {component} placeholder.",
             ));
         }
         let expand = |part: &str| {
             let literal = part.replace("{component}", "");
             if literal.contains(['{', '}']) {
-                return Err(crate::Error(format!("invalid tag template: {template}")));
+                return Err(invalid(
+                    "invalid tag template",
+                    "Use one {version} and at most one {component} as placeholders.",
+                ));
             }
             if part.contains("{component}") && component.is_none_or(str::is_empty) {
-                return Err(crate::Error("tag template needs a component name".into()));
+                return Err(invalid(
+                    "tag template needs a component name",
+                    "Supply the component name or remove {component} from the template.",
+                ));
             }
             Ok(part.replace("{component}", component.unwrap_or("")))
         };
@@ -118,10 +135,14 @@ impl TagFormat {
                         || other.suffix.ends_with(&format.suffix))
                     && patterns[i].overlaps(&patterns[j])
                 {
-                    return Err(crate::Error(format!(
-                        "colliding tag namespaces: {}{{version}}{} and {}{{version}}{}",
-                        format.prefix, format.suffix, other.prefix, other.suffix
-                    )));
+                    return Err(crate::Error::new(
+                        "git.colliding_tag_namespaces",
+                        format!(
+                            "colliding tag namespaces: {}{{version}}{} and {}{{version}}{}",
+                            format.prefix, format.suffix, other.prefix, other.suffix
+                        ),
+                        "Give the components distinct tag prefixes or suffixes.",
+                    ));
                 }
             }
         }

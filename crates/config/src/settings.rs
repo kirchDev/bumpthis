@@ -5,7 +5,7 @@ use std::{
     path::{Component as PathComponent, PathBuf},
 };
 
-use bumpthis_core::{Bump, BumpRules};
+use bumpthis_core::{Bump, BumpRules, Diagnostic};
 use bumpthis_git::{StableVersion, TagFormat};
 use serde::Deserialize;
 
@@ -65,32 +65,46 @@ struct ComponentSettings {
     tag_template: Option<String>,
 }
 
-fn bump(value: &str, key: &str) -> Result<Bump, String> {
+fn bump(value: &str, key: &str) -> Result<Bump, Diagnostic> {
     match value {
         "none" => Ok(Bump::None),
         "patch" => Ok(Bump::Patch),
         "minor" => Ok(Bump::Minor),
         "major" => Ok(Bump::Major),
-        _ => Err(format!(
-            "{key}: unknown bump '{value}', expected none, patch, minor or major"
+        _ => Err(Diagnostic::new(
+            "config.invalid_setting",
+            format!("{key}: unknown bump '{value}'"),
+            "Choose none, patch, minor or major for this type.",
         )),
     }
 }
 
+fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
+    Diagnostic::new(
+        error.code,
+        format!("{key}: {}", error.message),
+        error.suggestion,
+    )
+}
+
 impl Settings {
-    pub(crate) fn resolve(self) -> Result<Config, String> {
+    pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
         let mut config = Config {
             lint_type_policy: self.lint_type_policy,
             ..Config::default()
         };
         if let Some(version) = self.initial_version {
             config.initial_version = StableVersion::parse(&version).ok_or_else(|| {
-                format!("initial-version: expected a stable version, got '{version}'")
+                Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("initial-version: expected a stable version, got '{version}'"),
+                    "Set initial-version to a stable version such as 0.1.0.",
+                )
             })?;
         }
         if let Some(template) = self.tag_template {
             TagFormat::for_component(None, Some(&template))
-                .map_err(|e| format!("tag-template: {e}"))?;
+                .map_err(|e| invalid_template("tag-template", e))?;
             config.tag_template = template;
         }
         if let Some(value) = self.breaking_as_minor_before_one {
@@ -108,7 +122,11 @@ impl Settings {
         let mut formats = Vec::new();
         for (name, component) in self.components {
             if name.trim().is_empty() {
-                return Err("components: expected a nonempty component name".into());
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    "components: expected a nonempty component name",
+                    "Give each component a nonempty name.",
+                ));
             }
             let path = component.path.unwrap_or_else(|| PathBuf::from(&name));
             if path.as_os_str().is_empty()
@@ -116,8 +134,10 @@ impl Settings {
                     .components()
                     .any(|part| !matches!(part, PathComponent::Normal(_) | PathComponent::CurDir))
             {
-                return Err(format!(
-                    "components.{name}.path: expected a repository-relative path without '..'"
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("components.{name}.path: invalid path {}", path.display()),
+                    "Set the component path relative to the repository root without any parent (..) segments.",
                 ));
             }
             let normalized: PathBuf = path
@@ -125,9 +145,10 @@ impl Settings {
                 .filter(|part| *part != PathComponent::CurDir)
                 .collect();
             if !paths.insert(normalized) {
-                return Err(format!(
-                    "components.{name}.path: duplicate root {}",
-                    path.display()
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("components.{name}.path: duplicate root {}", path.display()),
+                    "Give each component a distinct repository-relative path.",
                 ));
             }
             let tag_template = component
@@ -135,13 +156,13 @@ impl Settings {
                 .unwrap_or_else(|| "{component}-v{version}".into());
             formats.push(
                 TagFormat::for_component(Some(&name), Some(&tag_template))
-                    .map_err(|e| format!("components.{name}.tag-template: {e}"))?,
+                    .map_err(|e| invalid_template(&format!("components.{name}.tag-template"), e))?,
             );
             config
                 .components
                 .insert(name, Component { path, tag_template });
         }
-        TagFormat::validate_namespaces(&formats).map_err(|e| e.to_string())?;
+        TagFormat::validate_namespaces(&formats)?;
         Ok(config)
     }
 }

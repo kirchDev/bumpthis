@@ -1,7 +1,9 @@
 //! Read a small selection of repository-root files from a single Git tree.
 use std::{collections::BTreeMap, path::Path};
 
-use crate::{Error, git, output_bytes, output_text};
+use bumpthis_core::Location;
+
+use crate::{Error, git, invalid_object, output_bytes, output_text};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RootFile {
@@ -17,15 +19,25 @@ pub fn read_root_files(
     revision: &str,
     names: &[&str],
 ) -> Result<BTreeMap<String, RootFile>, Error> {
-    let commit = output_text(git(
+    let target = git(
         root,
         &[
             "rev-parse",
             "--verify",
+            "--quiet",
             "--end-of-options",
             &format!("{revision}^{{commit}}"),
         ],
-    )?)?;
+    )?;
+    if target.output.status.code() == Some(1) {
+        return Err(Error::new(
+            "git.unknown_revision",
+            format!("Cannot resolve revision {revision} to a commit."),
+            "Check the revision with `git rev-parse --verify` and fetch any missing history or tags.",
+        )
+        .at(Location::Commit(revision.into())));
+    }
+    let commit = output_text(target)?;
     let mut files = BTreeMap::new();
     if names.is_empty() {
         return Ok(files);
@@ -39,19 +51,21 @@ pub fn read_root_files(
         "--",
     ];
     args.extend_from_slice(names);
-    let list = output_bytes(git(root, &args)?)?;
+    let list =
+        output_bytes(git(root, &args)?).map_err(|e| e.at(Location::Commit(revision.into())))?;
     for entry in list.split(|&b| b == 0).filter(|e| !e.is_empty()) {
-        let entry = str::from_utf8(entry).map_err(|e| Error(e.to_string()))?;
+        let entry = str::from_utf8(entry).map_err(|e| invalid_object(e.to_string(), revision))?;
         let (header, name) = entry
             .split_once('\t')
-            .ok_or_else(|| Error("missing Git tree entry name".into()))?;
+            .ok_or_else(|| invalid_object("missing Git tree entry name", revision))?;
         let fields: Vec<_> = header.split_whitespace().collect();
         let file = match fields.as_slice() {
-            ["100644" | "100755", "blob", id] => {
-                RootFile::Regular(output_bytes(git(root, &["cat-file", "blob", id])?)?)
-            }
+            ["100644" | "100755", "blob", id] => RootFile::Regular(
+                output_bytes(git(root, &["cat-file", "blob", id])?)
+                    .map_err(|e| e.at(Location::File(name.into())))?,
+            ),
             [_, _, _] => RootFile::NonRegular,
-            _ => return Err(Error("invalid Git tree entry".into())),
+            _ => return Err(invalid_object("invalid Git tree entry", revision)),
         };
         files.insert(name.to_owned(), file);
     }

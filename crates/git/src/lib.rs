@@ -4,57 +4,93 @@ mod files;
 mod merges;
 mod tag;
 
+pub use bumpthis_core::Diagnostic as Error;
+use bumpthis_core::Location;
 pub use files::{RootFile, read_root_files};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::{fmt, io};
 pub use tag::{StableVersion, TagFormat};
 
-#[derive(Debug)]
-pub struct Error(String);
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for Error {}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Self(error.to_string())
-    }
+fn file_error(path: &Path, cause: std::io::Error, suggestion: &str) -> Error {
+    Error::new("git.file_access", cause.to_string(), suggestion)
+        .at(Location::File(path.display().to_string()))
 }
 
-fn git(path: &Path, args: &[&str]) -> Result<Output, Error> {
-    Ok(Command::new("git")
-        .current_dir(path)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .args([
-            "--no-replace-objects",
-            "--no-optional-locks",
-            "--no-lazy-fetch",
-        ])
-        .args(args)
-        .output()?)
+struct GitOutput<'a> {
+    output: Output,
+    repository: &'a Path,
 }
 
-fn output_bytes(output: Output) -> Result<Vec<u8>, Error> {
-    if !output.status.success() {
-        return Err(Error(format!(
-            "Git failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim_end()
+fn capture<'a>(path: &'a Path, command: &mut Command) -> Result<GitOutput<'a>, Error> {
+    let output = command.current_dir(path).output().map_err(|cause| {
+        Error::new(
+            "git.cannot_run",
+            format!("Could not run Git: {cause}"),
+            "Check directory access and run `git --version` to verify the installation.",
+        )
+        .at(Location::Repository(path.display().to_string()))
+    })?;
+    Ok(GitOutput {
+        output,
+        repository: path,
+    })
+}
+
+fn git<'a>(path: &'a Path, args: &[&str]) -> Result<GitOutput<'a>, Error> {
+    capture(
+        path,
+        Command::new("git")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .args([
+                "--no-replace-objects",
+                "--no-optional-locks",
+                "--no-lazy-fetch",
+            ])
+            .args(args),
+    )
+}
+
+fn output_bytes(result: GitOutput<'_>) -> Result<Vec<u8>, Error> {
+    if !result.output.status.success() {
+        return Err(Error::new(
+            "git.command_failed",
+            format!(
+                "Git failed ({}): {}",
+                result.output.status,
+                String::from_utf8_lossy(&result.output.stderr).trim_end()
+            ),
+            "Open the intended Git repository and run `git rev-parse --git-dir` to check access.",
+        )
+        .at(Location::Repository(
+            result.repository.display().to_string(),
         )));
     }
-    Ok(output.stdout)
+    Ok(result.output.stdout)
 }
 
-fn output_text(output: Output) -> Result<String, Error> {
-    String::from_utf8(output_bytes(output)?).map_err(|e| Error(e.to_string()))
+fn output_text(result: GitOutput<'_>) -> Result<String, Error> {
+    let repo = result.repository;
+    String::from_utf8(output_bytes(result)?).map_err(|e| {
+        Error::new(
+            "git.invalid_output",
+            format!("Git returned invalid UTF-8: {e}"),
+            "Check the repository paths and refs for invalid UTF-8.",
+        )
+        .at(Location::Repository(repo.display().to_string()))
+    })
+}
+
+fn invalid_object(message: impl Into<String>, commit: &str) -> Error {
+    Error::new(
+        "git.invalid_object",
+        message,
+        "Run `git fsck --full` and restore the object from a complete clone.",
+    )
+    .at(Location::Commit(commit.into()))
 }
 
 #[derive(Debug)]
@@ -114,13 +150,16 @@ impl ReleaseState {
 /// Resolve HEAD once. An unborn branch has no commit to compare against.
 pub fn head_commit(path: &Path) -> Result<Option<String>, Error> {
     let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
-    if head.status.code() == Some(1) {
+    if head.output.status.code() == Some(1) {
         let reference = output_text(git(path, &["symbolic-ref", "--quiet", "HEAD"])?)?;
         let exists = git(path, &["show-ref", "--exists", reference.trim_end()])?;
-        if exists.status.code() == Some(2) {
+        if exists.output.status.code() == Some(2) {
             return Ok(None);
         }
-        return Err(Error("HEAD does not point to a readable commit".into()));
+        return Err(invalid_object(
+            "HEAD does not point to a readable commit",
+            "HEAD",
+        ));
     }
     Ok(Some(output_text(head)?.trim_end().to_owned()))
 }
@@ -145,17 +184,17 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
             "--",
         ],
     )?;
-    let bytes = output_bytes(output)?;
+    let bytes = output_bytes(output).map_err(|e| e.at(Location::Commit(head)))?;
     let text = String::from_utf8_lossy(&bytes);
     let mut fields = text.split_terminator('\0');
     let mut graph = HashMap::new();
     while let Some(id) = fields.next() {
         let parents = fields
             .next()
-            .ok_or_else(|| Error("missing Git parents".into()))?;
+            .ok_or_else(|| invalid_object("missing Git parents", id))?;
         let message = fields
             .next()
-            .ok_or_else(|| Error("missing Git commit message".into()))?;
+            .ok_or_else(|| invalid_object("missing Git commit message", id))?;
         graph.insert(
             id.to_owned(),
             Commit {
@@ -197,10 +236,13 @@ fn last_release(
         };
         let target = format!("{oid}^{{commit}}");
         let peeled = git(path, &["rev-parse", "--verify", "--quiet", &target])?;
-        if peeled.status.code() == Some(1) {
+        if peeled.output.status.code() == Some(1) {
             continue;
         }
-        let id = output_text(peeled)?.trim_end().to_owned();
+        let id = output_text(peeled)
+            .map_err(|e| e.at(Location::Tag(tag.into())))?
+            .trim_end()
+            .to_owned();
         if !graph.contains_key(&id) {
             continue;
         }
@@ -220,10 +262,15 @@ fn last_release(
     if let Some(first) = top.first()
         && let Some(other) = top.iter().find(|r| r.commit != first.commit)
     {
-        return Err(Error(format!(
-            "ambiguous last release: {} at {} and {} at {}",
-            first.tag, first.commit, other.tag, other.commit
-        )));
+        return Err(Error::new(
+            "git.ambiguous_release",
+            format!(
+                "ambiguous last release: {} at {} and {} at {}",
+                first.tag, first.commit, other.tag, other.commit
+            ),
+            "Use distinct versions for releases on different commits.",
+        )
+        .at(Location::Tag(first.tag.clone())));
     }
     Ok(top.into_iter().next())
 }
@@ -259,8 +306,22 @@ fn check_shallow(
             "shallow",
         ],
     )?)?;
-    let boundaries = fs::read_to_string(file.trim_end())?;
-    let incomplete = || Error("incomplete Git history: fetch full history and tags".into());
+    let file = Path::new(file.trim_end());
+    let boundaries = fs::read_to_string(file).map_err(|e| {
+        file_error(
+            file,
+            e,
+            "Check that the shallow boundary file exists and is readable.",
+        )
+    })?;
+    let incomplete = || {
+        Error::new(
+            "git.incomplete_history",
+            "incomplete Git history",
+            "Run `git fetch --unshallow --tags` to fetch full history and tags.",
+        )
+        .at(Location::Repository(path.display().to_string()))
+    };
     let mut children = HashMap::<&str, Vec<&str>>::new();
     for (id, commit) in graph {
         for parent in &commit.parents {
