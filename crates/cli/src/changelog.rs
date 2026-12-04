@@ -10,6 +10,15 @@ use crate::{
     repository::RepositoryArgs,
 };
 
+#[derive(clap::Args)]
+pub struct ChangelogArgs {
+    #[command(flatten)]
+    notes: crate::notes::Args,
+    /// Send only the entries from this reviewed Markdown preview to the configured LLM.
+    #[arg(long, value_name = "PREVIEW.md")]
+    summarize: Option<std::path::PathBuf>,
+}
+
 pub(super) fn notes<'a>(
     prediction: &'a Prediction,
     heading: Option<&str>,
@@ -18,8 +27,7 @@ pub(super) fn notes<'a>(
     render_grouped_changelog(heading, &prediction.report, |id| pulls.entry(id))
 }
 
-fn json_data(prediction: &Prediction) -> Value {
-    let preview = notes(prediction, prediction.version_text());
+fn json_data(prediction: &Prediction, preview: Changelog<'_, String>) -> Value {
     let mut data = prediction.json_summary();
     data["markdown"] = preview.markdown.into();
     data["entries"] = json!(preview.entries);
@@ -28,16 +36,27 @@ fn json_data(prediction: &Prediction) -> Value {
 
 pub fn document(args: RepositoryArgs) -> Result<Value, Value> {
     predict(args.into(), "changelog")
-        .map(|prediction| output::success_document("changelog", json_data(&prediction)))
+        .map(|prediction| {
+            let preview = notes(&prediction, prediction.version_text());
+            output::success_document("changelog", json_data(&prediction, preview))
+        })
         .map_err(|error| output::failure_document("changelog", &error))
 }
 
-pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
-    let prediction = args.predict("changelog")?;
+pub fn run(args: ChangelogArgs, json: bool) -> Result<(), Diagnostic> {
+    let prediction = args.notes.predict("changelog")?;
+    let mut preview = notes(&prediction, prediction.version_text());
+    if let Some(path) = args.summarize
+        && !preview.entries.is_empty()
+    {
+        match crate::summary::generate(&path, &preview.markdown) {
+            Ok(summary) => crate::summary::insert(&mut preview.markdown, &summary),
+            Err(reason) => eprintln!("Warning: {reason}. Returning canonical release notes."),
+        }
+    }
     if json {
-        output::success("changelog", json_data(&prediction));
+        output::success("changelog", json_data(&prediction, preview));
     } else {
-        let preview = notes(&prediction, prediction.version_text());
         print!("{}", preview.markdown);
     }
     Ok(())

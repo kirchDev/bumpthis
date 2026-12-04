@@ -1,4 +1,5 @@
 mod plan;
+mod summaries;
 
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{
@@ -42,6 +43,12 @@ pub struct Args {
     /// Complete HTTPS API base for a self-hosted instance.
     #[arg(long)]
     api_base: Option<String>,
+    /// Freeze a reviewed changelog --summarize output in this PR. Repeat for named components.
+    #[arg(long, value_name = "[COMPONENT=]FILE")]
+    accept_summary: Vec<String>,
+    /// Remove accepted summaries when refreshing the managed pull request.
+    #[arg(long, conflicts_with = "accept_summary")]
+    clear_summaries: bool,
     /// UTC release date (YYYY-MM-DD, defaults to today).
     #[arg(long)]
     date: Option<String>,
@@ -117,6 +124,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Pass --write to manage the release pull request.",
         ));
     }
+    let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
     let base = Branch::new(&args.target).map_err(forge_error)?;
     if base.as_str().starts_with("bumpthis/release/") {
         return Err(forge_error(Error::Invalid(
@@ -154,7 +162,13 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
                 )));
             }
         }
-        let edits = plan::edits(&snapshot, base.as_str(), &date, &args.workspace_owner)?;
+        let edits = plan::edits(
+            &snapshot,
+            base.as_str(),
+            &date,
+            &args.workspace_owner,
+            &summaries,
+        )?;
         let (state, number, expected) = if edits.is_empty() {
             if !snapshot
                 .current(&remote, snapshot.previous.as_ref())

@@ -12,6 +12,7 @@ mod output;
 mod prediction;
 mod release_pr;
 mod repository;
+mod summary;
 mod update_versions;
 
 use bumpthis_core::{Diagnostic, Location};
@@ -43,7 +44,7 @@ enum Command {
     /// Predict the next release version and bump kind.
     Next(prediction::ForecastArgs),
     /// Preview the pending release notes as Markdown.
-    Changelog(notes::Args),
+    Changelog(changelog::ChangelogArgs),
     /// List current and predicted versions for all components.
     Components(components::Args),
     /// Show how each unreleased commit contributes to the next version.

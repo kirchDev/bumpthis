@@ -72,6 +72,10 @@ exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
     }
 
     fn release(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
+        release_with(repo, path, &[])
+    }
+
+    fn release_with(repo: &Repo, path: &std::ffi::OsStr, extra: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_bumpthis"))
             .current_dir(&repo.0)
             .args([
@@ -84,6 +88,7 @@ exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
                 "--date",
                 "2026-02-03",
             ])
+            .args(extra)
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
             .output()
@@ -189,6 +194,56 @@ exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(repo.0.join("closed").exists());
+    }
+
+    #[test]
+    fn accepted_summary_is_frozen_in_the_release_commit_until_entries_change() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: introduce filters");
+        let preview = repo.run("changelog", &[]);
+        let canonical = String::from_utf8(preview.stdout).unwrap();
+        let marker = "\n> **Generated summary:** Filter the result list.\n";
+        let accepted = canonical.replacen('\n', &format!("\n{marker}"), 1);
+        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+
+        let path = mock_forge(&repo);
+        let location = "bumpthis/release/main:CHANGELOG.md";
+        let options: &[&str] = &["--accept-summary", "accepted.md"];
+        for args in [options, &[], &["--clear-summaries"], options] {
+            let out = release_with(&repo, &path, args);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let notes = repo.git(&["show", location]);
+            assert_eq!(notes.contains(marker), args != ["--clear-summaries"]);
+            assert!(notes.ends_with("## Features\n\n- introduce filters"));
+        }
+        let frozen = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        fs::write(repo.0.join("widget.txt"), "handle empty results").unwrap();
+        repo.git(&["add", "widget.txt"]);
+        repo.commit("fix: handle empty results");
+        let stale = release_with(&repo, &path, options);
+        assert!(!stale.status.success());
+        assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), frozen);
+        let refreshed = release(&repo, &path);
+        assert!(
+            refreshed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&refreshed.stderr)
+        );
+        assert!(!repo.git(&["show", location]).contains(marker));
+        assert!(
+            repo.git(&["show", &format!("{frozen}:CHANGELOG.md")])
+                .contains(marker)
+        );
     }
 
     #[test]

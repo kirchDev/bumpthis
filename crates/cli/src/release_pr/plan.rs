@@ -78,6 +78,7 @@ pub(super) fn edits(
     branch: &str,
     date: &str,
     owners: &[String],
+    summaries: &super::summaries::Summaries,
 ) -> Result<BTreeMap<String, String>, Diagnostic> {
     let root = snapshot.path();
     let target = snapshot.target.as_str();
@@ -91,6 +92,13 @@ pub(super) fn edits(
         prerelease: None,
     };
     let (predictions, _) = component_predictions(root, &config, line, None, &build)?;
+    let accepted = summaries.for_pending(
+        &predictions
+            .iter()
+            .filter(|(_, prediction)| prediction.version.is_some())
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+    )?;
     let mut versions = BTreeMap::new();
     let mut notes = BTreeMap::<&str, Vec<String>>::new();
     for (name, prediction) in predictions {
@@ -111,10 +119,15 @@ pub(super) fn edits(
         } else {
             format!("{version} ({date})")
         };
-        notes
-            .entry(path)
-            .or_default()
-            .push(crate::changelog::notes(&prediction, Some(&heading)).markdown);
+        let mut section = crate::changelog::notes(&prediction, Some(&heading)).markdown;
+        summaries.apply(
+            snapshot,
+            path,
+            accepted.get(&name).copied(),
+            &version.to_string(),
+            &mut section,
+        )?;
+        notes.entry(path).or_default().push(section);
     }
     if versions.is_empty() {
         return Ok(BTreeMap::new());
