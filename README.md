@@ -86,7 +86,7 @@ The Node package at the root is only the meta layer — lint, format, commit hoo
 
 ## 🗺️ Roadmap
 
-What comes first and what comes later is tracked as [issues](https://github.com/kirchDev/bumpthis/issues), the first version under the [`v0.1.0` milestone](https://github.com/kirchDev/bumpthis/milestones).
+What comes first and what comes later is tracked as [issues](https://github.com/kirchDev/bumpthis/issues): `priority: high` and `priority: medium` make up the first version, `priority: low` comes later.
 
 ## 🤝 Contributing
 
