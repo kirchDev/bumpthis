@@ -13,6 +13,12 @@ pub mod output;
 mod bump;
 pub use bump::{Bump, BumpReport, BumpRules, CommitDecision, Rule, VersionStage, bump};
 
+mod impact;
+pub use impact::{ChangeImpact, impact_of_change};
+
+mod version;
+pub use version::{StableVersion, VersionLine};
+
 mod revert;
 pub use revert::{HistoryEffect, RevertTarget, bump_history};
 

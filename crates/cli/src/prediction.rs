@@ -28,9 +28,10 @@ impl Prediction {
         let current =
             StableVersion::parse(state.current_version()).expect("validated release version");
         let report = state.bump(current.stage(), config.rules_for(component));
-        let version = state.next_version(
-            current.bumped(report.bump),
-            Some(config.initial_version.clone()),
+        let version = StableVersion::next_release(
+            state.last_release.as_ref().map(|r| &r.version),
+            &config.initial_version,
+            report.bump,
         );
         Self {
             state,

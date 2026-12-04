@@ -8,10 +8,64 @@ use bumpthis_core::{
 
 use super::{Commit, CommitKind, Error, ReleaseState, git, output_text};
 
+type HistoryEntry = (
+    String,
+    Result<bumpthis_core::Commit, bumpthis_core::NonConventional>,
+    HistoryEffect<String>,
+);
+
 impl ReleaseState {
     /// Score this release range and retain the evidence for notes and explanation.
     pub fn bump(&self, stage: VersionStage, rules: &BumpRules) -> BumpReport<String> {
-        let history = self.commits.iter().map(|c| {
+        bump_history(self.scoring_history(), stage, rules)
+    }
+
+    /// Resolve a proposed revert just as if it were the next child of HEAD.
+    /// No Git object or ref is written for the proposal.
+    pub fn impact_of_change(
+        &self,
+        path: &Path,
+        message: &str,
+        commit: &bumpthis_core::Commit,
+        initial: &crate::StableVersion,
+        rules: &BumpRules,
+    ) -> Result<bumpthis_core::ChangeImpact, Error> {
+        let effect = match markers(message) {
+            None => HistoryEffect::Ordinary,
+            Some(_) if self.last_release.is_none() && self.commits.is_empty() => {
+                HistoryEffect::Revert(RevertTarget::Unresolved)
+            }
+            Some(markers) => {
+                let mut released = HashSet::new();
+                if let Some(release) = &self.last_release {
+                    released.extend(
+                        output_text(git(path, &["rev-list", &release.commit, "--"])?)?
+                            .lines()
+                            .map(str::to_owned),
+                    );
+                }
+                HistoryEffect::Revert(resolve_target(
+                    path,
+                    None,
+                    &markers,
+                    &merge_parents(&self.commits),
+                    &released,
+                )?)
+            }
+        };
+        // The empty string is distinct from every real Git object ID.
+        Ok(bumpthis_core::impact_of_change(
+            self.scoring_history(),
+            (String::new(), commit.clone(), effect),
+            self.last_release.as_ref().map(|r| &r.version),
+            initial,
+            rules,
+        ))
+    }
+
+    /// Parsed history with the merge and revert evidence used by release predictions.
+    fn scoring_history(&self) -> impl Iterator<Item = HistoryEntry> + Clone {
+        self.commits.iter().map(|c| {
             let parsed = parse(&c.message);
             let effect = match c.kind {
                 CommitKind::Merge { resolution_change }
@@ -25,8 +79,7 @@ impl ReleaseState {
                 },
             };
             (c.id.clone(), parsed, effect)
-        });
-        bump_history(history, stage, rules)
+        })
     }
 }
 
@@ -92,7 +145,7 @@ fn markers(message: &str) -> Option<Markers> {
 
 fn resolve_target(
     path: &Path,
-    revert: &str,
+    revert: Option<&str>,
     markers: &Markers,
     merges: &HashMap<String, Vec<String>>,
     released: &HashSet<String>,
@@ -117,13 +170,19 @@ fn resolve_target(
     let Some(id) = ids.next() else {
         return Ok(RevertTarget::Unresolved);
     };
-    if ids.next().is_some() || id == revert || !markers.targets.iter().all(|s| id.starts_with(s)) {
+    if ids.next().is_some()
+        || Some(id) == revert
+        || !markers.targets.iter().all(|s| id.starts_with(s))
+    {
         return Ok(RevertTarget::Unresolved);
     }
     if output_text(git(path, &["cat-file", "-t", id])?)?.trim_end() != "commit" {
         return Ok(RevertTarget::Unresolved);
     }
-    let ancestry = git(path, &["merge-base", "--is-ancestor", id, revert])?;
+    let ancestry = git(
+        path,
+        &["merge-base", "--is-ancestor", id, revert.unwrap_or("HEAD")],
+    )?;
     if ancestry.output.status.code() == Some(1) {
         return Ok(RevertTarget::Unresolved);
     }
@@ -153,19 +212,29 @@ fn resolve_target(
     })
 }
 
+fn merge_parents(commits: &[Commit]) -> HashMap<String, Vec<String>> {
+    commits
+        .iter()
+        .filter(|c| c.parents.len() >= 2)
+        .map(|c| (c.id.clone(), c.parents.clone()))
+        .collect()
+}
+
 pub(super) fn resolve(
     path: &Path,
     commits: &mut [Commit],
     released: &HashSet<String>,
 ) -> Result<(), Error> {
-    let merges = commits
-        .iter()
-        .filter(|c| c.parents.len() >= 2)
-        .map(|c| (c.id.clone(), c.parents.clone()))
-        .collect();
+    let merges = merge_parents(commits);
     for c in commits {
         if let Some(markers) = markers(&c.message) {
-            c.revert = Some(resolve_target(path, &c.id, &markers, &merges, released)?);
+            c.revert = Some(resolve_target(
+                path,
+                Some(&c.id),
+                &markers,
+                &merges,
+                released,
+            )?);
         }
     }
     Ok(())

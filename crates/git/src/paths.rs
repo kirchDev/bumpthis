@@ -1,7 +1,7 @@
 //! Attribute changed Git paths against the complete set of component roots.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Component, Path, PathBuf},
 };
 
@@ -78,6 +78,14 @@ impl<'a> ComponentHistory<'a> {
         })
     }
 
+    /// Configured roots owning at least one proposed repository-relative path.
+    pub fn affected_roots(&self, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+        paths
+            .iter()
+            .filter_map(|path| Ownership::owner(&self.ownership.roots, &normalized(path)).cloned())
+            .collect()
+    }
+
     /// Paths outside all configured roots in the release ranges read so far.
     pub fn unassigned(&self) -> &BTreeSet<PathBuf> {
         &self.ownership.unassigned
@@ -101,7 +109,7 @@ impl<'a> ComponentHistory<'a> {
 
 /// Cache ownership across the overlapping release ranges in a single prediction.
 pub(super) struct Ownership {
-    roots: BTreeSet<PathBuf>,
+    roots: BTreeMap<PathBuf, PathBuf>,
     merges: MergeReader,
     owners: HashMap<String, BTreeSet<PathBuf>>,
     unassigned: BTreeSet<PathBuf>,
@@ -111,10 +119,17 @@ impl Ownership {
     pub(super) fn new<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Self {
         Self {
             merges: MergeReader::default(),
-            roots: roots.into_iter().map(normalized).collect(),
+            roots: roots
+                .into_iter()
+                .map(|root| (normalized(root), root.to_owned()))
+                .collect(),
             owners: HashMap::new(),
             unassigned: BTreeSet::new(),
         }
+    }
+
+    fn owner<'r>(roots: &'r BTreeMap<PathBuf, PathBuf>, path: &Path) -> Option<&'r PathBuf> {
+        path.ancestors().find_map(|ancestor| roots.get(ancestor))
     }
 
     pub(super) fn retain(
@@ -135,11 +150,8 @@ impl Ownership {
                     changed_paths(directory, commit)?
                 };
                 for path in paths {
-                    if let Some(owner) = path
-                        .ancestors()
-                        .find(|ancestor| self.roots.contains(*ancestor))
-                    {
-                        owners.insert(owner.to_owned());
+                    if let Some(owner) = Self::owner(&self.roots, &path) {
+                        owners.insert(normalized(owner));
                     } else {
                         self.unassigned.insert(path);
                     }

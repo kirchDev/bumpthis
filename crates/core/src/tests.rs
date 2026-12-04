@@ -204,3 +204,49 @@ fn configures_the_type_map_and_both_pre_one_switches() {
         assert_eq!((report.bump, report.commits[0].rule), (expected, rule));
     }
 }
+
+#[test]
+fn impact_predicts_both_next_versions_and_the_changes_own_bump() {
+    let rules = BumpRules::default();
+    let initial = StableVersion::parse("0.3.0").unwrap();
+    for (tag, pending, message, before, after, bump) in [
+        (
+            Some("2.3.4"),
+            "feat: search",
+            "fix: sort",
+            Some("2.4.0"),
+            Some("2.4.0"),
+            Bump::Patch,
+        ),
+        (
+            Some("2.3.4"),
+            "fix: sort",
+            "feat!: replace API",
+            Some("2.3.5"),
+            Some("3.0.0"),
+            Bump::Major,
+        ),
+        (
+            None,
+            "docs: guide",
+            "feat!: change",
+            None,
+            Some("0.3.0"),
+            Bump::Minor,
+        ),
+        (None, "docs: guide", "ci: check", None, None, Bump::None),
+    ] {
+        let baseline = tag.and_then(StableVersion::parse);
+        let history = std::iter::once((1, parse(pending), HistoryEffect::Ordinary));
+        let impact = impact_of_change(
+            history,
+            (2, parse(message).unwrap(), HistoryEffect::Ordinary),
+            baseline.as_ref(),
+            &initial,
+            &rules,
+        );
+        assert_eq!(impact.before.as_ref().map(StableVersion::as_str), before);
+        assert_eq!(impact.after.as_ref().map(StableVersion::as_str), after);
+        assert_eq!(impact.bump, bump);
+    }
+}

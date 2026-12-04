@@ -11,6 +11,7 @@ mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;
 use bumpthis_core::Location;
+pub use bumpthis_core::{StableVersion, VersionLine};
 pub use files::{RootFile, discover_worktree, read_root_files, worktree_root};
 pub use paths::ComponentHistory;
 use std::cmp::Ordering;
@@ -18,7 +19,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
-pub use tag::{StableVersion, TagFormat, VersionLine};
+pub use tag::TagFormat;
 
 fn file_error(path: &Path, cause: std::io::Error, suggestion: &str) -> Error {
     Error::new("git.file_access", cause.to_string(), suggestion)

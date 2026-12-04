@@ -537,3 +537,212 @@ fn lint_title_distinguishes_findings_from_tool_errors() {
     }
     client.disconnect();
 }
+
+#[test]
+fn impact_of_change_previews_messages_without_changing_the_repository() {
+    let launch = Repo::new();
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v2.1.0"]);
+    repo.commit("feat: extend API");
+    let refs = repo.git(&["show-ref"]);
+    let mut client = Client::launch(&launch);
+    client.initialize("2025-11-25");
+    let listed = client.request("tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "impact_of_change")
+        .expect("impact_of_change is listed");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["inputSchema"]["required"], json!(["message"]));
+
+    for (message, bump, after) in [
+        ("fix: sort", "patch", "2.2.0"),
+        (
+            "feat: replace\n\nBREAKING CHANGE: remove API",
+            "major",
+            "3.0.0",
+        ),
+    ] {
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"impact_of_change","arguments":{"message":message,"path":repo.0}}),
+        );
+        let result = &reply["result"];
+        assert_eq!(result["isError"], false, "{reply}");
+        let doc = &result["structuredContent"];
+        assert_eq!(doc["schemaVersion"], 1);
+        assert_eq!(
+            doc["data"]["components"],
+            json!([{"name":".","beforeNextVersion":"2.2.0","afterNextVersion":after,"bump":bump}])
+        );
+    }
+    assert_eq!(repo.git(&["show-ref"]), refs);
+    assert!(repo.git(&["status", "--porcelain"]).is_empty());
+    client.disconnect();
+}
+
+#[test]
+fn impact_selects_components_from_proposed_paths_or_an_explicit_name() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.parent]\npath='./pkg'\n[components.nested]\npath='pkg/api'\n[components.web]",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in ["nested-v0.2.0", "parent-v2.0.0", "web-v3.0.0"] {
+        repo.git(&["tag", tag]);
+    }
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for (mut args, expected) in [
+        (
+            json!({"paths":["./pkg/api/new","pkg/api/other","web/site","pkg-extra/file"],"component":"parent"}),
+            vec![("nested", "minor", "0.3.0"), ("web", "major", "4.0.0")],
+        ),
+        (
+            json!({"paths":["pkg/parent"]}),
+            vec![("parent", "major", "3.0.0")],
+        ),
+        (json!({"paths":["unclaimed/doc"]}), vec![]),
+        (json!({"component":"web"}), vec![("web", "major", "4.0.0")]),
+    ] {
+        args["message"] = json!("feat!: revise");
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"impact_of_change","arguments":args}),
+        );
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let rows = &reply["result"]["structuredContent"]["data"]["components"];
+        assert_eq!(rows.as_array().unwrap().len(), expected.len());
+        for (row, (name, bump, after)) in rows.as_array().unwrap().iter().zip(expected) {
+            assert_eq!(
+                row,
+                &json!({"name":name,"bump":bump,"beforeNextVersion":null,"afterNextVersion":after})
+            );
+        }
+    }
+    let reply = client.request(
+        "tools/call",
+        json!({"name":"impact_of_change","arguments":{"message":"fix: repair"}}),
+    );
+    let err = &reply["result"]["structuredContent"]["error"];
+    assert_eq!(err["code"], "cli.component_required");
+    for key in ["paths", "component"] {
+        assert!(err["suggestion"].as_str().unwrap().contains(key), "{err}");
+    }
+    client.disconnect();
+}
+
+#[test]
+fn impact_rejects_invalid_proposals_with_the_cli_lint_diagnostic() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "lint-type-policy='error'\n[components.api]",
+    )
+    .unwrap();
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for message in ["feat:bad header", "fet: typo"] {
+        let lint = repo.run("lint", &["--json", message]);
+        let lint: Value = serde_json::from_slice(&lint.stdout).unwrap();
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"impact_of_change","arguments":{"message":message}}),
+        );
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"],
+            lint["data"]["findings"][0]
+        );
+    }
+    for args in [
+        json!({"paths":[]}),
+        json!({"message":"fix: x","paths":"api/file"}),
+        json!({"message":"fix: x","paths":[3]}),
+        json!({"message":"fix: x","paths":["../file"]}),
+    ] {
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"impact_of_change","arguments":args}),
+        );
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["code"],
+            "mcp.invalid_arguments"
+        );
+    }
+    let reply = client.request(
+        "tools/call",
+        json!({"name":"impact_of_change","arguments":{"message":"fix: valid"}}),
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["data"]["components"][0],
+        json!({"name":"api","beforeNextVersion":null,"afterNextVersion":"0.1.0","bump":"patch"})
+    );
+    client.disconnect();
+}
+
+#[test]
+fn impact_replays_a_proposed_revert_against_the_current_release_range() {
+    let repo = Repo::new();
+    repo.commit("feat: released");
+    repo.git(&["tag", "v1.0.0"]);
+    let released = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit("feat: pending");
+    let pending = repo.git(&["rev-parse", "HEAD"]);
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for (target, bump, after) in [(pending, "none", None), (released, "patch", Some("1.1.0"))] {
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"impact_of_change","arguments":{"message":format!("revert: {target}")}}),
+        );
+        let row = &reply["result"]["structuredContent"]["data"]["components"][0];
+        assert_eq!(row["beforeNextVersion"], "1.1.0");
+        assert_eq!(row["afterNextVersion"], json!(after));
+        assert_eq!(row["bump"], bump);
+    }
+    client.disconnect();
+}
+
+#[test]
+fn impact_respects_the_rules_of_each_selected_component() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("release-please-config.json"),
+        r#"{
+        "release-type":"simple", "packages":{
+            "api":{"component":"api","bump-patch-for-minor-pre-major":true},
+            "ui":{"component":"ui"}
+        }
+    }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo.0.join(".release-please-manifest.json"),
+        r#"{"api":"0.2.0","ui":"0.2.0"}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in ["api-v0.2.0", "ui-v0.2.0"] {
+        repo.git(&["tag", tag]);
+    }
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    let reply = client.request("tools/call",json!({"name":"impact_of_change","arguments":{"message":"feat: extend","paths":["api/file","ui/file"]}}));
+    let rows = &reply["result"]["structuredContent"]["data"]["components"];
+    for (i, name, bump, after) in [(0, "api", "patch", "0.2.1"), (1, "ui", "minor", "0.3.0")] {
+        assert_eq!(
+            rows[i],
+            json!({"name":name,"bump":bump,"beforeNextVersion":null,"afterNextVersion":after}),
+            "{reply}"
+        );
+    }
+    client.disconnect();
+}

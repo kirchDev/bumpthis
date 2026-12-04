@@ -68,10 +68,6 @@ enum LintReport {
 }
 
 impl LintReport {
-    fn rejected(error: Diagnostic) -> Self {
-        Self::Invalid(error.at(Location::Command("bumpthis lint".into())))
-    }
-
     fn document(&self) -> Value {
         let data = match self {
             Self::Invalid(finding) => json!({"valid": false, "findings": [finding]}),
@@ -94,10 +90,30 @@ impl LintReport {
     }
 }
 
+pub fn checked_message(
+    message: &str,
+) -> Result<(bumpthis_core::Commit, Option<Diagnostic>), Diagnostic> {
+    lint_message(message).map_err(lint_finding)
+}
+
+fn lint_finding(error: Diagnostic) -> Diagnostic {
+    error.at(Location::Command("bumpthis lint".into()))
+}
+
+pub fn apply_type_policy(
+    warning: Option<Diagnostic>,
+    policy: LintTypePolicy,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    match (policy, warning) {
+        (LintTypePolicy::Error, Some(finding)) => Err(lint_finding(finding)),
+        (_, warning) => Ok(warning),
+    }
+}
+
 fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic> {
-    let (commit, warning) = match lint_message(message) {
+    let (commit, warning) = match checked_message(message) {
         Ok(result) => result,
-        Err(error) => return Ok(LintReport::rejected(error)),
+        Err(error) => return Ok(LintReport::Invalid(error)),
     };
     let preview =
         bumpthis_config::discover_preview_from(&repo.path, repo.config_source.as_deref())?;
@@ -105,11 +121,10 @@ fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic>
     let in_repository = preview.is_some();
     let config = preview.map(|preview| preview.config).unwrap_or_default();
     let (format, component) = repo.select(&config, "lint")?;
-    if config.lint_type_policy == LintTypePolicy::Error
-        && let Some(warning) = warning
-    {
-        return Ok(LintReport::rejected(warning));
-    }
+    let warning = match apply_type_policy(warning, config.lint_type_policy) {
+        Ok(warning) => warning,
+        Err(finding) => return Ok(LintReport::Invalid(finding)),
+    };
     let stage = if in_repository {
         let line = repo.maintenance.resolve(&repo.path, &config)?;
         let baseline =

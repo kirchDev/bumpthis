@@ -15,6 +15,7 @@ pub enum RevertTarget<Id> {
     Released(Id),
 }
 
+#[derive(Clone)]
 pub enum HistoryEffect<Id> {
     Ordinary,
     IgnoredMerge,

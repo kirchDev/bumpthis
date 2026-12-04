@@ -60,6 +60,60 @@ pub fn serve_with_lint(
     explain_bump: impl Fn(PathBuf) -> Result<Value, Value>,
     lint_title: impl Fn(RepositoryRequest, &str) -> Result<Value, Value>,
 ) -> io::Result<()> {
+    serve_tools(
+        input,
+        output,
+        &[
+            next_tool(&next_version, true),
+            explain_tool(&explain_bump),
+            lint_tool(&lint_title),
+        ],
+    )
+}
+
+/// A hypothetical commit and the repository in which to preview it.
+pub struct ImpactRequest {
+    pub repository: RepositoryRequest,
+    pub message: String,
+    pub paths: Option<Vec<PathBuf>>,
+}
+
+/// Serve the CLI tools including a read-only preview of a proposed change.
+pub fn serve_with_impact(
+    input: impl BufRead,
+    output: impl Write,
+    next_version: impl Fn(NextRequest) -> Result<Value, Value>,
+    explain_bump: impl Fn(PathBuf) -> Result<Value, Value>,
+    lint_title: impl Fn(RepositoryRequest, &str) -> Result<Value, Value>,
+    impact_of_change: impl Fn(ImpactRequest) -> Result<Value, Value>,
+) -> io::Result<()> {
+    let mut definition = repository_tool_definition(
+        "impact_of_change",
+        "Predict each affected component's next version before and after a proposed commit.",
+        true,
+    );
+    let schema = &mut definition["inputSchema"];
+    schema["properties"]["message"] =
+        json!({"type":"string","description":"Proposed PR title or complete commit message."});
+    schema["properties"]["paths"] = json!({"type":"array","items":{"type":"string"},"description":"Changed paths relative to the repository root. Returns every affected component."});
+    schema["required"] = json!(["message"]);
+    serve_tools(
+        input,
+        output,
+        &[
+            next_tool(&next_version, true),
+            explain_tool(&explain_bump),
+            lint_tool(&lint_title),
+            Tool {
+                definition,
+                command: "impact",
+                run: Handler::Impact(&impact_of_change),
+            },
+        ],
+    )
+}
+
+fn lint_tool(run: &dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>) -> Tool<'_> {
     let mut definition = repository_tool_definition(
         "lint_title",
         "Check a PR title or full commit message and report its prospective bump.",
@@ -68,19 +122,15 @@ pub fn serve_with_lint(
     let schema = &mut definition["inputSchema"];
     schema["properties"]["title"] = json!({"type":"string","description":"PR title or complete commit message, including any body and footers."});
     schema["required"] = json!(["title"]);
-    let tools = [
-        next_tool(&next_version, true),
-        explain_tool(&explain_bump),
-        Tool {
-            definition,
-            command: "lint",
-            run: Handler::Lint(&lint_title),
-        },
-    ];
-    serve_tools(input, output, &tools)
+    Tool {
+        definition,
+        command: "lint",
+        run: Handler::Lint(run),
+    }
 }
 
 enum Handler<'a> {
+    Impact(&'a dyn Fn(ImpactRequest) -> Result<Value, Value>),
     Next(&'a dyn Fn(NextRequest) -> Result<Value, Value>),
     Explain(&'a dyn Fn(PathBuf) -> Result<Value, Value>),
     Lint(&'a dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>),
@@ -244,6 +294,15 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
             .ok_or("Expected an object for arguments")?;
         for (key, value) in args {
             let message = match properties.get(key) {
+                Some(schema) if schema["type"] == "array" => {
+                    if value
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(Value::is_string))
+                    {
+                        continue;
+                    }
+                    format!("Argument {key:?} must be an array of strings.")
+                }
                 Some(_) if value.is_string() => continue,
                 Some(_) => format!("Argument {key:?} must be a string."),
                 None => format!("Unknown argument {key:?}."),
@@ -259,6 +318,18 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
             ));
         }
     }
+    if let Some(required) = tool.definition["inputSchema"]["required"].as_array() {
+        for key in required.iter().filter_map(Value::as_str) {
+            if arguments.get(key).is_none() {
+                return Ok(invalid_arguments(
+                    tool.command,
+                    name,
+                    properties,
+                    format!("Supply the required {key} argument."),
+                ));
+            }
+        }
+    }
     let path = arguments["path"].as_str().unwrap_or(".");
     let component = arguments["component"].as_str().map(str::to_owned);
     let request = RepositoryRequest {
@@ -270,17 +341,23 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
     let outcome = match tool.run {
         Handler::Next(next) => next(request),
         Handler::Explain(explain) => explain(request.path),
-        Handler::Lint(lint) => {
-            let Some(title) = arguments["title"].as_str() else {
-                return Ok(invalid_arguments(
-                    tool.command,
-                    name,
-                    properties,
-                    "Supply the required title argument.",
-                ));
-            };
-            lint(request, title)
-        }
+        Handler::Lint(lint) => lint(
+            request,
+            arguments["title"].as_str().expect("validated title"),
+        ),
+        Handler::Impact(run) => run(ImpactRequest {
+            repository: request,
+            message: arguments["message"]
+                .as_str()
+                .expect("validated message")
+                .to_owned(),
+            paths: arguments["paths"].as_array().map(|items| {
+                items
+                    .iter()
+                    .map(|item| PathBuf::from(item.as_str().expect("validated path")))
+                    .collect()
+            }),
+        }),
     };
     Ok(tool_result(outcome))
 }
@@ -299,7 +376,7 @@ fn invalid_arguments(
     let diagnostic = Diagnostic::new(
         "mcp.invalid_arguments",
         message,
-        format!("The accepted string arguments are {keys}."),
+        format!("The accepted arguments are {keys}."),
     )
     .at(Location::Command(name.into()));
     tool_result(Err(failure_document(command, &diagnostic)))

@@ -39,6 +39,35 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "impact" },
+          "data": {
+            "type": "object",
+            "required": ["components"],
+            "properties": {
+              "components": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "bump",
+                    "beforeNextVersion",
+                    "afterNextVersion"
+                  ],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "bump": { "$ref": "#/definitions/bump" },
+                    "beforeNextVersion": { "type": ["string", "null"] },
+                    "afterNextVersion": { "type": ["string", "null"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "update-versions" },
           "data": {
             "type": "object",
