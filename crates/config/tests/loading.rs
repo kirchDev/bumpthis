@@ -169,8 +169,71 @@ fn previews_compare_the_working_copy_with_head_and_writes_read_the_target_commit
 }
 
 #[test]
+fn subdirectory_loads_use_the_repository_root() {
+    use bumpthis_config::{load_at_revision, load_preview};
+
+    let repo = Repository::new();
+    let nested = repo.0.join("packages/api");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("bumpthis.json"), "invalid").unwrap();
+    let config_file = repo.0.join("bumpthis.json");
+    fs::write(&config_file, r#"{"initial-version":"3.0.0"}"#).unwrap();
+    repo.git(&["add", "bumpthis.json"]);
+    repo.git(&["commit", "-qm", "root config"]);
+
+    for (working_version, differs) in [("3.0.0", false), ("4.0.0", true)] {
+        fs::write(
+            &config_file,
+            format!(r#"{{"initial-version":"{working_version}"}}"#),
+        )
+        .unwrap();
+        let preview = load_preview(&nested).unwrap();
+        assert_eq!(preview.config.initial_version.as_str(), working_version);
+        assert_eq!(preview.differs_from_head, differs);
+        assert_eq!(
+            load_at_revision(&nested, "HEAD")
+                .unwrap()
+                .initial_version
+                .as_str(),
+            "3.0.0"
+        );
+    }
+}
+
+#[test]
 fn errors_identify_the_file_and_the_invalid_setting() {
     for (name, contents, diagnostic, suggestion) in [
+        (
+            "bumpthis.toml",
+            "breaking-as-minor-before-one = 'yes'",
+            "breaking-as-minor-before-one",
+            "value",
+        ),
+        (
+            "bumpthis.yaml",
+            "breaking-as-minor-before-one: []",
+            "breaking-as-minor-before-one",
+            "value",
+        ),
+        (
+            "bumpthis.json",
+            r#"{"breaking-as-minor-before-one":"yes"}"#,
+            "breaking-as-minor-before-one",
+            "value",
+        ),
+        (
+            "bumpthis.json",
+            r#"{"lint-type-policy":"fatal"}"#,
+            "lint-type-policy",
+            "value",
+        ),
+        (
+            "bumpthis.json",
+            r#"{"components":{"api":{"path":7}}}"#,
+            "components.api.path",
+            "value",
+        ),
+        ("bumpthis.json", "{} {}", "trailing characters", "syntax"),
         (
             "bumpthis.toml",
             "tag-templte = 'v{version}'",

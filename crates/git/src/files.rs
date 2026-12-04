@@ -1,5 +1,8 @@
 //! Read a small selection of repository-root files from a single Git tree.
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use bumpthis_core::Location;
 
@@ -10,6 +13,16 @@ pub enum RootFile {
     Regular(Vec<u8>),
     /// A directory, symlink or submodule occupies this name.
     NonRegular,
+}
+
+/// Locate the work-tree root from a directory inside it.
+pub fn worktree_root(directory: &Path) -> Result<PathBuf, Error> {
+    // The relative path contains only '.' and '..', even for non-UTF-8 directory names.
+    let relative = output_text(git(
+        directory,
+        &["rev-parse", "--path-format=relative", "--show-toplevel"],
+    )?)?;
+    Ok(directory.join(relative.trim_end()))
 }
 
 /// Resolve the target commit once, then read the named entries by object ID.

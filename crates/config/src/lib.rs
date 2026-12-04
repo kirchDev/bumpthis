@@ -5,7 +5,7 @@ mod settings;
 use std::{collections::BTreeMap, fs, io, path::Path};
 
 use bumpthis_core::{Diagnostic, Location};
-use bumpthis_git::{RootFile, head_commit, read_root_files};
+use bumpthis_git::{RootFile, head_commit, read_root_files, worktree_root};
 use settings::Settings;
 pub use settings::{Component, Config, LintTypePolicy};
 
@@ -97,18 +97,25 @@ fn parse(files: &BTreeMap<String, RootFile>) -> Result<Config, Diagnostic> {
     let settings: Settings = match name.as_str() {
         "bumpthis.toml" => toml::from_str(text).map_err(|e| syntax(e.to_string()))?,
         "bumpthis.yaml" => serde_yaml_ng::from_str(text).map_err(|e| syntax(e.to_string()))?,
-        "bumpthis.json" => serde_json::from_str(text).map_err(|e| syntax(e.to_string()))?,
+        "bumpthis.json" => {
+            let mut json = serde_json::Deserializer::from_str(text);
+            let settings =
+                serde_path_to_error::deserialize(&mut json).map_err(|e| syntax(e.to_string()))?;
+            json.end().map_err(|e| syntax(e.to_string()))?;
+            settings
+        }
         _ => unreachable!("only native config names are requested"),
     };
     settings.resolve().map_err(|e| e.at(file()))
 }
 
-/// Load the working copy, comparing its native file names and bytes with HEAD.
-pub fn load_preview(root: &Path) -> Result<Preview, Diagnostic> {
-    let files = working_files(root)?;
+/// Load the repository-root working copy from any directory in the work tree.
+pub fn load_preview(directory: &Path) -> Result<Preview, Diagnostic> {
+    let root = worktree_root(directory)?;
+    let files = working_files(&root)?;
     let config = parse(&files)?;
-    let committed = match head_commit(root)? {
-        Some(id) => read_root_files(root, &id, &NAMES)?,
+    let committed = match head_commit(&root)? {
+        Some(id) => read_root_files(&root, &id, &NAMES)?,
         None => BTreeMap::new(),
     };
     Ok(Preview {
