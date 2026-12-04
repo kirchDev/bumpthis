@@ -167,12 +167,16 @@ impl Rest {
             .transpose()
     }
 
-    pub(super) fn published_record(&self, tag: &Tag) -> Result<Option<Release>, Error> {
+    pub(super) fn published_record(
+        &self,
+        tag: &Tag,
+        prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
         self.lookup::<ReleaseResponse>(&format!("/releases/tags/{}", encode(tag.as_str())))?
             .map(|r| {
-                if r.draft || r.prerelease {
+                if r.draft || r.prerelease != prerelease {
                     return Err(Error::Invalid(
-                        "Existing forge release is a draft or prerelease",
+                        "Existing forge release has incompatible draft or prerelease status",
                     ));
                 }
                 r.metadata(tag)
@@ -186,13 +190,17 @@ impl Rest {
         target: &ObjectId,
         name: &str,
         body: &str,
+        prerelease: bool,
     ) -> Result<Release, Error> {
-        let payload = json!({
+        let mut payload = json!({
             "tag_name": tag.as_str(),
             "target_commitish": target.as_str(),
             "name": name,
             "body": body
         });
+        if prerelease {
+            payload["prerelease"] = true.into();
+        }
         let release: ReleaseResponse = self.request("POST", "/releases", Some(&payload))?;
         release.metadata(tag)
     }
@@ -210,7 +218,7 @@ impl Rest {
         if let Some(existing) = existing {
             return Ok(Applied::Release(existing));
         }
-        let release = self.create_release(tag, target, name, body)?;
+        let release = self.create_release(tag, target, name, body, false)?;
         // A tag created between the lookup and POST takes precedence over target_commitish.
         verify_target(false)?;
         Ok(Applied::Release(release))

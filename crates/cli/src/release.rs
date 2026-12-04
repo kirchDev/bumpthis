@@ -1,3 +1,4 @@
+pub(crate) mod promotion;
 mod registry;
 
 use crate::{
@@ -5,9 +6,9 @@ use crate::{
     release_pr::{Connection, forge_error, plan::destinations},
 };
 use bumpthis_config::{Config, version_files};
-use bumpthis_core::{Diagnostic, UtcDate};
+use bumpthis_core::{Diagnostic, ReleaseVersion, UtcDate};
 use bumpthis_forge::{Branch, Capability, IntegratedRelease, ObjectId, ReleasePulls, Tag};
-use bumpthis_git::{RootFile, StableVersion, TagFormat, manifest_sources, read_root_files};
+use bumpthis_git::{RootFile, TagFormat, manifest_sources, read_root_files};
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(clap::Args)]
@@ -17,6 +18,9 @@ pub struct Args {
     /// Number of the merged managed release pull request.
     #[arg(long)]
     pr: u64,
+    /// Confirm publication of a promotion from this merged candidate PR.
+    #[arg(long, value_name = "CANDIDATE_PR")]
+    promote: Option<u64>,
     /// Allow annotated tag and forge release creation.
     #[arg(long)]
     write: bool,
@@ -41,8 +45,10 @@ fn changelog(root: &Path, rev: &str, path: &str) -> Result<String, Diagnostic> {
     }
 }
 
+#[derive(Eq, PartialEq)]
 struct Section {
-    version: StableVersion,
+    date: String,
+    version: ReleaseVersion,
     markdown: String,
 }
 
@@ -93,12 +99,22 @@ fn sections(
             } else {
                 (names[0].as_str(), label)
             };
-            let version = StableVersion::parse(version).ok_or_else(malformed)?;
+            let version = ReleaseVersion::parse(version).ok_or_else(malformed)?;
+            if snapshot.promotion.is_none()
+                && crate::release_pr::plan::latest_section_version(&old, config, name)
+                    .and_then(|v| v.candidate_base())
+                    .is_some_and(|base| base.as_str() == version.as_str())
+            {
+                return Err(invalid(
+                    "The stable release must identify its verified candidate PR.",
+                ));
+            }
             if !names.iter().any(|n| n == name)
                 || sections
                     .insert(
                         name.to_owned(),
                         Section {
+                            date: date.into(),
                             version,
                             markdown: section.to_owned(),
                         },
@@ -118,8 +134,15 @@ fn sections(
     Ok(sections)
 }
 
+#[derive(Eq, PartialEq)]
+struct Publication {
+    name: String,
+    tag: Tag,
+    section: Section,
+}
+
 struct Publications {
-    releases: Vec<(Tag, String)>,
+    releases: Vec<Publication>,
     packages: Vec<registry::Package>,
 }
 
@@ -164,12 +187,19 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
                         "Published component '{name}' requires a {filename} package."
                     ))
                 })?;
-            packages.insert(name, (manifest.clone(), section.version.clone(), registry));
+            packages.insert(
+                name.clone(),
+                (manifest.clone(), section.version.clone(), registry),
+            );
         }
         for manifest in manifests {
             targets.insert(manifest, section.version.clone());
         }
-        releases.push((Tag::new(&tag).map_err(forge_error)?, section.markdown));
+        releases.push(Publication {
+            name,
+            tag: Tag::new(&tag).map_err(forge_error)?,
+            section,
+        });
     }
     let formats = targets
         .keys()
@@ -191,7 +221,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     }
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
-    let release = VerifiedRelease::load(client.as_ref(), &base, args.pr)?;
+    let release = VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote)?;
     let tags = release.publish_forge(client.as_ref())?;
     registry::publish(&release.repo, &release.packages)?;
     let commit = release.repo.commit.as_str();
@@ -209,12 +239,17 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
 pub(crate) struct VerifiedRelease {
     pub repo: IntegratedRelease,
     head: ObjectId,
-    pub releases: Vec<(Tag, String)>,
+    releases: Vec<Publication>,
     packages: Vec<registry::Package>,
 }
 
 impl VerifiedRelease {
-    pub fn load(client: &dyn ReleasePulls, base: &Branch, number: u64) -> Result<Self, Diagnostic> {
+    pub fn load(
+        client: &dyn ReleasePulls,
+        base: &Branch,
+        number: u64,
+        promote: Option<u64>,
+    ) -> Result<Self, Diagnostic> {
         client
             .require(&[
                 Capability::PullRequestMetadata,
@@ -229,12 +264,17 @@ impl VerifiedRelease {
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
         let Publications { releases, packages } = publications(&repo)?;
+        promotion::verify(client, base, &repo, promote, &releases[0].section.date)?;
         Ok(Self {
             repo,
             head: pull.head,
             releases,
             packages,
         })
+    }
+
+    pub fn tags(&self) -> impl Iterator<Item = &Tag> {
+        self.releases.iter().map(|p| &p.tag)
     }
 
     pub fn same_forge_release(&self, other: &Self) -> bool {
@@ -245,9 +285,14 @@ impl VerifiedRelease {
 
     pub fn publish_forge(&self, client: &dyn ReleasePulls) -> Result<Vec<&str>, Diagnostic> {
         let mut tags = Vec::new();
-        for (tag, body) in &self.releases {
+        for Publication { tag, section, .. } in &self.releases {
             client
-                .publish_release(tag, &self.repo.commit, body)
+                .publish_version(
+                    tag,
+                    &self.repo.commit,
+                    &section.markdown,
+                    section.version.candidate_base().is_some(),
+                )
                 .map_err(forge_error)?;
             tags.push(tag.as_str());
         }

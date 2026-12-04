@@ -204,7 +204,7 @@ pub struct BuildRequest {
 pub fn next_build_tool(run: &dyn Fn(BuildRequest) -> Result<Value, Value>) -> Tool<'_> {
     let mut definition = next_definition(true);
     let properties = &mut definition["inputSchema"]["properties"];
-    properties["prerelease"] = json!({"type":"string","enum":["nightly","snapshot"]});
+    properties["prerelease"] = json!({"type":"string","description":"Candidate channel such as rc or beta, or nightly or snapshot."});
     properties["date"] =
         json!({"type":"string","description":"Explicit UTC date in YYYY-MM-DD format."});
     Tool {

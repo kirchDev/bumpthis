@@ -4,7 +4,7 @@ mod node;
 mod npm;
 mod pnpm;
 
-use super::{Editor, StableVersion};
+use super::Editor;
 use bumpthis_core::{Diagnostic, Location};
 use bumpthis_git::{RootFile, read_root_files};
 use std::{
@@ -13,7 +13,7 @@ use std::{
 };
 
 type Sources = BTreeMap<String, String>;
-type Targets = BTreeMap<String, StableVersion>;
+type Targets<V> = BTreeMap<String, V>;
 
 fn candidates(manifest: &Path) -> &'static [&'static str] {
     match manifest.file_name().and_then(|n| n.to_str()) {
@@ -128,7 +128,7 @@ fn workspace_members(
 pub fn plan_lockfiles(
     root: &Path,
     head: &str,
-    targets: &Targets,
+    targets: &Targets<impl AsRef<str>>,
     sources: &mut Sources,
     edits: &mut Sources,
 ) -> Result<(), Diagnostic> {

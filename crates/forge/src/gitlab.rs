@@ -442,8 +442,17 @@ impl crate::ReleasePulls for GitLab {
             .unwrap_or_else(|| mr.sha.clone());
         crate::MergedPull::verified(mr.metadata()?, number, base, Some(integrated))
     }
-    fn publish_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
-        crate::publication::publish(self, tag, target, body)
+    fn publish_version(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        body: &str,
+        prerelease: bool,
+    ) -> Result<(), Error> {
+        crate::publication::publish(self, tag, target, body, prerelease)
+    }
+    fn verify_candidate(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+        crate::publication::verify_candidate(self, tag, target, body)
     }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
         let project = self.project()?;
@@ -483,7 +492,13 @@ impl crate::ReleasePulls for GitLab {
 }
 
 impl crate::publication::Publisher for GitLab {
-    fn create_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+    fn create_release(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        body: &str,
+        _prerelease: bool,
+    ) -> Result<(), Error> {
         // Omitting ref requires the previously verified tag to exist.
         let record: GitLabRelease = self.api.request(
             "POST",
@@ -494,7 +509,12 @@ impl crate::publication::Publisher for GitLab {
         )?;
         record.commit.check_target(tag, target)
     }
-    fn published_record(&self, tag: &Tag, target: &ObjectId) -> Result<Option<Release>, Error> {
+    fn published_record(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        _prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
         self.lookup_release(tag)?
             .map(|record| {
                 record.commit.check_target(tag, target)?;

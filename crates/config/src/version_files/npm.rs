@@ -1,4 +1,4 @@
-use super::{Editor, Result, StableVersion, Versions, requirement};
+use super::{Editor, ReleaseVersion, Result, Versions, requirement};
 use serde::{
     Deserialize, Deserializer,
     de::{Error as _, MapAccess, Visitor},
@@ -111,7 +111,7 @@ impl Package<'_> {
     pub(super) fn edit(
         &self,
         edit: &mut Editor,
-        new: Option<&StableVersion>,
+        new: Option<&ReleaseVersion>,
         versions: &Versions,
     ) -> Result<()> {
         if let Some(new) = new {

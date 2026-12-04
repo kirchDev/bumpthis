@@ -243,7 +243,20 @@ pub trait ReleasePulls: Forge {
         Err(Error::Unsupported(Capability::ReleaseCreate))
     }
     /// Publish at the verified commit, retaining successfully created tags on failure.
-    fn publish_release(&self, _tag: &Tag, _target: &ObjectId, _body: &str) -> Result<(), Error> {
+    fn publish_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+        self.publish_version(tag, target, body, false)
+    }
+    fn publish_version(
+        &self,
+        _tag: &Tag,
+        _target: &ObjectId,
+        _body: &str,
+        _prerelease: bool,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported(Capability::ReleaseCreate))
+    }
+    /// Confirm publication without creating a missing tag or release.
+    fn verify_candidate(&self, _tag: &Tag, _target: &ObjectId, _body: &str) -> Result<(), Error> {
         Err(Error::Unsupported(Capability::ReleaseCreate))
     }
     fn git_remote(&self) -> Result<GitRemote<'_>, Error>;

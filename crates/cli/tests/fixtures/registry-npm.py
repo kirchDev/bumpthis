@@ -12,9 +12,14 @@ args = sys.argv[1:]
 def integrity(blob):
     return "sha512-" + base64.b64encode(hashlib.sha512(blob).digest()).decode()
 
+def record_path(name, version):
+    suffix = "" if version == "0.1.0" else "-" + version
+    return root / ("npm-" + name + suffix)
+
 if args[0] == "pack":
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    assert revision == json.loads((root / "pull.json").read_text())["merge_commit_sha"]
+    verified = [json.loads(p.read_text())["merge_commit_sha"] for p in (root / "pull.json", root / "promotion.json") if p.exists()]
+    assert revision in verified
     data = Path("package.json").read_bytes()
     package = json.loads(data)
     filename = package["name"] + "-" + package["version"] + ".tgz"
@@ -23,8 +28,7 @@ if args[0] == "pack":
 elif args[0] == "view":
     assert "--registry=https://registry.invalid/" in args
     name, version = args[1].rsplit("@", 1)
-    assert version == "0.1.0"
-    record = root / ("npm-" + name)
+    record = record_path(name, version)
     if not record.exists():
         print('{"error":{"code":"E404"}}')
         sys.exit(1)
@@ -34,10 +38,13 @@ elif args[0] == "publish":
     blob = next(Path(arg) for arg in args if arg.endswith(".tgz")).read_bytes()
     pkg = json.loads(blob)
     name = pkg["name"]
-    assert pkg["version"] == "0.1.0"
+    if pkg["version"] == "0.1.0-rc.1":
+        assert "--tag=rc" in args
+    else:
+        assert pkg["version"] == "0.1.0" and "--tag=rc" not in args
     if (root / ("fail-" + name)).exists():
         sys.exit(1)
-    with (root / ("npm-" + name)).open("x") as record:
+    with record_path(name, pkg["version"]).open("x") as record:
         json.dump({**pkg, "dist": {"integrity": integrity(blob)}}, record)
     with (root / "uploads").open("a") as log:
         print(name, file=log)

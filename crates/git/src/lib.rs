@@ -389,7 +389,10 @@ fn release_tags(
             continue;
         };
         let version = StableVersion::parse(text);
-        if version.is_none() && !text.contains("-nightly.") {
+        if version.is_none()
+            && !text.contains("-nightly.")
+            && bumpthis_core::ReleaseVersion::parse(text).is_none()
+        {
             continue;
         }
         let target = format!("{oid}^{{commit}}");
@@ -586,6 +589,20 @@ pub fn read_release_baseline_in_line(
     let (release, _) =
         checked_baseline(path, format, line, &history(path)?.graph, &tag_refs(path)?)?;
     Ok(release.last)
+}
+
+/// Does the selected component have any changes outside this candidate's history?
+pub fn changed_since_candidate(
+    path: &Path,
+    target: &str,
+    previous: &str,
+    changes: &std::collections::BTreeSet<&str>,
+) -> Result<bool, Error> {
+    if previous == target {
+        return Ok(false);
+    }
+    let ids = output_text(git(path, &["rev-list", target, "--not", previous, "--"])?)?;
+    Ok(ids.lines().any(|id| changes.contains(id)))
 }
 
 /// Read the highest stable release reachable from HEAD and its unreleased range.

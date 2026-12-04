@@ -198,18 +198,28 @@ tag-template = "v{{version}}"
     }
 
     fn publish(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
+        publish_with(repo, path, "17", &[])
+    }
+
+    fn publish_with(
+        repo: &Repo,
+        path: &std::ffi::OsStr,
+        number: &str,
+        extra: &[&str],
+    ) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_bumpthis"))
             .current_dir(&repo.0)
             .args([
                 "release",
                 "--write",
                 "--pr",
-                "17",
+                number,
                 "--target",
                 "main",
                 "--project",
                 "org/repo",
             ])
+            .args(extra)
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
             .output()
@@ -311,6 +321,98 @@ tag-template = "v{{version}}"
         repo.git(&["tag", "v0.1.0", pull["head"]["sha"].as_str().unwrap()]);
         assert!(!publish(&repo, &path).status.success());
         assert!(!repo.0.join("writes").exists());
+    }
+
+    fn published_candidate() -> (Repo, std::ffi::OsString, Value) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: introduce widget");
+        let path = mock_forge(&repo);
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        let head = "bumpthis/release/main";
+        let candidate = release_with(&repo, &path, &["--prerelease", "rc"]);
+        assert!(candidate.status.success(), "{candidate:?}");
+        let prepared = repo.git(&["rev-parse", head]);
+        assert!(!release(&repo, &path).status.success());
+        assert_eq!(repo.git(&["rev-parse", head]), prepared);
+        repo.git(&["merge", "--ff-only", head]);
+        let pull = json!({
+            "number":17,"title":"chore: release main","body":"Managed by bumpthis for main.",
+            "state":"closed","merged_at":"2026-02-04","merge_commit_sha":prepared,
+            "head":{"ref":head,"sha":prepared,"repo":{"full_name":"org/repo"}},
+            "base":{"ref":"main","repo":{"full_name":"org/repo"}}
+        });
+        fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        for _ in 0..2 {
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            let record: Value =
+                serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0-rc.1")).unwrap())
+                    .unwrap();
+            assert_eq!(record["prerelease"], true);
+            assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0-rc.1");
+            assert_eq!(repo.git(&["rev-parse", "v0.1.0-rc.1^{}"]), prepared);
+        }
+        (repo, path, pull)
+    }
+
+    #[test]
+    fn promotes_only_a_published_candidate_and_tags_the_promotion_revision() {
+        for advance_before_merge in [false, true] {
+            let (repo, path, candidate) = published_candidate();
+            let head = "bumpthis/release/main";
+            let options = ["--promote", "17"];
+            let record = repo.0.join("release-v0.1.0-rc.1");
+            let saved = fs::read(&record).unwrap();
+            fs::remove_file(&record).unwrap();
+            assert!(!release_with(&repo, &path, &options).status.success());
+            fs::write(&record, saved).unwrap();
+            assert!(!release(&repo, &path).status.success());
+            let promotion = release_with(&repo, &path, &options);
+            assert!(promotion.status.success(), "{promotion:?}");
+            let prepared = repo.git(&["rev-parse", head]);
+            assert_eq!(
+                repo.git(&["diff", "--name-only", "HEAD", head]),
+                "CHANGELOG.md\npackage-lock.json\npackage.json"
+            );
+            if advance_before_merge {
+                fs::write(repo.0.join("code"), "untested code").unwrap();
+                repo.git(&["add", "code"]);
+                repo.commit("feat: unrelated change");
+            }
+            repo.git(&["merge", "--no-ff", "-m", "Merge promotion", head]);
+            let integrated = repo.git(&["rev-parse", "HEAD"]);
+            let mut pull = candidate.clone();
+            pull["head"]["sha"] = json!(prepared);
+            pull["number"] = json!(18);
+            pull["merge_commit_sha"] = json!(integrated);
+            fs::write(repo.0.join("promotion.json"), pull.to_string()).unwrap();
+            for flags in [&[][..], &["--promote", "18"]] {
+                assert!(!publish_with(&repo, &path, "18", flags).status.success());
+                assert_eq!(repo.git(&["tag", "-l", "v0.1.0"]), "");
+            }
+            let published = publish_with(&repo, &path, "18", &options);
+            assert_eq!(
+                published.status.success(),
+                !advance_before_merge,
+                "{published:?}"
+            );
+            if !advance_before_merge {
+                assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), integrated);
+                assert_ne!(integrated, candidate["merge_commit_sha"].as_str().unwrap());
+                assert!(publish_with(&repo, &path, "18", &options).status.success());
+            } else {
+                assert_eq!(repo.git(&["tag", "-l", "v0.1.0"]), "");
+            }
+        }
     }
 
     #[test]

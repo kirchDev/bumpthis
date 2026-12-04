@@ -15,7 +15,7 @@ use crate::repository::{RepositoryArgs, component_history, report_import};
 #[derive(clap::Args, Default)]
 pub struct BuildArgs {
     /// Generate a pre-release build for the predicted base version.
-    #[arg(long, value_name = "nightly|snapshot")]
+    #[arg(long, value_name = "CHANNEL")]
     pub prerelease: Option<BuildChannel>,
     /// UTC date for calendar releases and nightly builds (YYYY-MM-DD).
     #[arg(long)]
@@ -95,7 +95,7 @@ pub fn selected_prediction(
     }
     let state = args.selected_history(config, format, component, line)?;
     let mut prediction = Prediction::from_state(state, config, component, build)?;
-    prediction.select_build(build)?;
+    prediction.select_build(&args.path, build, None)?;
     Ok(prediction)
 }
 
@@ -113,7 +113,7 @@ pub fn component_predictions(
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
         let state = read_release_state_in_line(path, &format, line)?;
         let mut prediction = Prediction::from_state(state, config, None, build)?;
-        prediction.select_build(build)?;
+        prediction.select_build(path, build, None)?;
         predictions.insert(".".into(), prediction);
         return Ok((predictions, BTreeSet::new()));
     }
@@ -164,12 +164,34 @@ pub fn component_predictions(
             )?;
         }
     }
-    linked::apply(config, &mut predictions, build)?;
-    for prediction in predictions
-        .values_mut()
-        .filter(|p| p.deciding_member.is_none())
+    // Changes to a released dependency also change the consuming candidate's inputs.
+    let mut upstream = BTreeMap::<String, BTreeSet<String>>::new();
+    if matches!(build.prerelease, Some(BuildChannel::Candidate(_)))
+        && !config.dependencies.is_empty()
     {
-        prediction.select_build(build)?;
+        for (input, prediction) in &predictions {
+            if prediction.report.bump == Bump::None {
+                continue;
+            }
+            let pending = bumpthis_core::pending_releases(
+                &config.dependencies,
+                &config.linked_groups,
+                &BTreeSet::from([input.clone()]),
+            );
+            for consumer in pending.components.iter().filter(|name| *name != input) {
+                upstream
+                    .entry(consumer.clone())
+                    .or_default()
+                    .extend(prediction.candidate_changes(None).map(str::to_owned));
+            }
+        }
+    }
+    linked::apply(path, config, &mut predictions, build, &upstream)?;
+    for (name, prediction) in predictions
+        .iter_mut()
+        .filter(|(_, p)| p.deciding_member.is_none())
+    {
+        prediction.select_build(path, build, upstream.get(name))?;
     }
     Ok((predictions, history.unassigned().clone()))
 }
@@ -182,7 +204,7 @@ pub struct Prediction {
     pub bump: Bump,
     pub report: BumpReport<String>,
     pub version: Option<StableVersion>,
-    candidate: Option<String>,
+    candidate: Option<SelectedBuild>,
 }
 
 pub fn version_for_scheme(
@@ -211,20 +233,58 @@ fn target_date(state: &ReleaseState, date: Option<UtcDate>) -> Result<UtcDate, D
         })
 }
 
-fn build_candidate(
+#[derive(Clone)]
+struct SelectedBuild {
+    version: String,
+    reason: Option<String>,
+}
+
+fn build_candidate<'a>(
+    path: &Path,
+    changes: impl Iterator<Item = &'a str>,
     build: &BuildArgs,
     base: Option<&StableVersion>,
     state: &ReleaseState,
     tags: &[(String, String)],
-) -> Result<Option<String>, Diagnostic> {
-    let (Some(channel), Some(base), Some(target)) = (build.prerelease, base, state.target.as_ref())
+) -> Result<Option<SelectedBuild>, Diagnostic> {
+    let (Some(channel), Some(base), Some(target)) =
+        (build.prerelease.as_ref(), base, state.target.as_ref())
     else {
         return Ok(None);
     };
-    Ok(Some(match channel {
+    let mut reason = None;
+    let version = match channel {
+        BuildChannel::Candidate(channel) => {
+            let previous = bumpthis_core::highest_candidate(base, channel, tags);
+            let previous = if let Some((counter, commit)) = previous {
+                let changed = bumpthis_git::changed_since_candidate(
+                    path,
+                    &target.id,
+                    commit,
+                    &changes.collect(),
+                )?;
+                reason = Some(if changed {
+                    format!(
+                        "Advance the {} counter from {counter} for changes since {commit}.",
+                        channel.as_str()
+                    )
+                } else {
+                    format!(
+                        "Reuse the {} counter {counter} from {commit} because its inputs are unchanged.",
+                        channel.as_str()
+                    )
+                });
+                Some((counter, changed))
+            } else {
+                reason = Some(format!("First {} candidate for {base}.", channel.as_str()));
+                None
+            };
+            bumpthis_core::candidate_version(base, channel, previous)
+        }
         BuildChannel::Snapshot => bumpthis_core::snapshot(base, &target.id),
         BuildChannel::Nightly => target_date(state, build.date)?.nightly(base, &target.id, tags),
-    }))
+    };
+    Ok(Some(SelectedBuild { version, reason }))
 }
 
 impl Prediction {
@@ -256,8 +316,34 @@ impl Prediction {
         })
     }
 
-    fn select_build(&mut self, build: &BuildArgs) -> Result<(), Diagnostic> {
+    fn candidate_changes<'a>(
+        &'a self,
+        upstream: Option<&'a BTreeSet<String>>,
+    ) -> impl Iterator<Item = &'a str> {
+        self.state
+            .commits
+            .iter()
+            .filter(|c| {
+                !matches!(
+                    c.kind,
+                    bumpthis_git::CommitKind::Merge {
+                        resolution_change: false
+                    }
+                )
+            })
+            .map(|c| c.id.as_str())
+            .chain(upstream.into_iter().flatten().map(String::as_str))
+    }
+
+    fn select_build(
+        &mut self,
+        path: &Path,
+        build: &BuildArgs,
+        upstream: Option<&BTreeSet<String>>,
+    ) -> Result<(), Diagnostic> {
         self.candidate = build_candidate(
+            path,
+            self.candidate_changes(upstream),
             build,
             self.version.as_ref(),
             &self.state,
@@ -266,9 +352,14 @@ impl Prediction {
         Ok(())
     }
 
+    pub fn candidate_reason(&self) -> Option<&str> {
+        self.candidate.as_ref()?.reason.as_deref()
+    }
+
     pub fn version_text(&self) -> Option<&str> {
         self.candidate
-            .as_deref()
+            .as_ref()
+            .map(|b| b.version.as_str())
             .or_else(|| self.version.as_ref().map(StableVersion::as_str))
     }
 

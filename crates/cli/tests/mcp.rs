@@ -962,7 +962,7 @@ fn build_predictions_accept_the_same_date_and_channel_as_the_cli() {
     repo.commit("feat: first release");
     let mut client = Client::launch(&repo);
     client.initialize("2025-11-25");
-    for channel in ["nightly", "snapshot"] {
+    for channel in ["nightly", "snapshot", "rc"] {
         let reply = client.next(json!({"prerelease":channel, "date":"2024-02-29"}));
         let cli = repo.run(
             "next",

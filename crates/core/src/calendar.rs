@@ -12,10 +12,11 @@ pub enum VersionScheme {
     CalVer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildChannel {
     Nightly,
     Snapshot,
+    Candidate(crate::CandidateChannel),
 }
 
 impl FromStr for BuildChannel {
@@ -25,7 +26,7 @@ impl FromStr for BuildChannel {
         match text {
             "nightly" => Ok(Self::Nightly),
             "snapshot" => Ok(Self::Snapshot),
-            _ => Err("expected nightly or snapshot"),
+            _ => text.parse().map(Self::Candidate),
         }
     }
 }

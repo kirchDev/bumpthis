@@ -4,8 +4,8 @@ mod npm;
 use crate::release_pr::forge_error;
 use bumpthis_config::{Config, Registry, dependencies_at_revision, version_files::package_name};
 use bumpthis_core::Diagnostic;
+use bumpthis_core::ReleaseVersion;
 use bumpthis_forge::IntegratedRelease;
-use bumpthis_git::StableVersion;
 use std::{
     collections::BTreeMap,
     fs,
@@ -17,7 +17,7 @@ pub(super) struct Package {
     dir: PathBuf,
     registry: Registry,
     name: String,
-    version: StableVersion,
+    version: ReleaseVersion,
 }
 
 fn invalid(message: impl Into<String>) -> Diagnostic {
@@ -31,7 +31,7 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
 pub(super) fn plan(
     repo: &IntegratedRelease,
     config: &Config,
-    mut pending: BTreeMap<String, (String, StableVersion, Registry)>,
+    mut pending: BTreeMap<String, (String, ReleaseVersion, Registry)>,
     sources: &BTreeMap<String, String>,
 ) -> Result<Vec<Package>, Diagnostic> {
     if pending.is_empty() {

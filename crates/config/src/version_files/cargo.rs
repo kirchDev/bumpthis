@@ -119,10 +119,10 @@ pub(super) fn owner(path: &str, root: &DeTable, manifests: &Workspaces) -> Resul
 
 pub(super) fn shared_versions<'a>(
     manifests: &Workspaces,
-    targets: &'a std::collections::BTreeMap<String, super::StableVersion>,
+    targets: &'a std::collections::BTreeMap<String, super::ReleaseVersion>,
     owners: Option<&[String]>,
 ) -> std::result::Result<
-    std::collections::BTreeMap<String, &'a super::StableVersion>,
+    std::collections::BTreeMap<String, &'a super::ReleaseVersion>,
     super::Diagnostic,
 > {
     let mut shared = std::collections::BTreeMap::new();

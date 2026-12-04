@@ -1,6 +1,6 @@
 use crate::prediction::{BuildArgs, Prediction, component_predictions};
 use bumpthis_config::{Config, version_files};
-use bumpthis_core::{Diagnostic, UtcDate};
+use bumpthis_core::{BuildChannel, CandidateChannel, Diagnostic, ReleaseVersion, UtcDate};
 use bumpthis_forge::ReleaseSnapshot;
 use bumpthis_git::{RootFile, manifest_sources, read_root_files};
 use std::{
@@ -83,6 +83,7 @@ impl Plan {
         snapshot: &ReleaseSnapshot,
         branch: &str,
         date: &str,
+        channel: Option<&CandidateChannel>,
     ) -> Result<Self, Diagnostic> {
         let root = snapshot.path();
         let target = snapshot.target.as_str();
@@ -92,11 +93,53 @@ impl Plan {
             date: Some(date.parse::<UtcDate>().map_err(|why| {
                 Diagnostic::new("release.invalid_date", why, "Supply --date YYYY-MM-DD.")
             })?),
-            prerelease: None,
+            prerelease: channel.cloned().map(BuildChannel::Candidate),
         };
-        let (predictions, _) = component_predictions(root, &config, line, None, &build)?;
-        for prediction in predictions.values() {
+        let (mut predictions, _) = component_predictions(root, &config, line, None, &build)?;
+        let files = destinations(&config)?;
+        let mut published = Vec::new();
+        for (name, prediction) in &predictions {
             prediction.check_line(line)?;
+            let Some(text) = prediction.version_text() else {
+                continue;
+            };
+            let path = &files[name];
+            if channel.is_none() {
+                require_stable_request(snapshot.path(), target, path, &config, name, prediction)?;
+                if let Some(head) = &snapshot.previous {
+                    require_stable_request(
+                        snapshot.path(),
+                        head.as_str(),
+                        path,
+                        &config,
+                        name,
+                        prediction,
+                    )?;
+                }
+            } else {
+                if prediction
+                    .state
+                    .version_tags
+                    .iter()
+                    .any(|(tag, _)| tag == text)
+                {
+                    published.push(name.clone());
+                    continue;
+                }
+                if latest_version(root, target, path, &config, name)?
+                    .as_ref()
+                    .is_some_and(|latest| latest.as_str() == text)
+                {
+                    return Err(Diagnostic::new(
+                        "release.unpublished_candidate",
+                        format!("Candidate {text} has already merged."),
+                        "Publish the merged candidate PR before preparing another candidate.",
+                    ));
+                }
+            }
+        }
+        for name in published {
+            predictions.remove(&name);
         }
         Ok(Self {
             config,
@@ -129,17 +172,12 @@ pub(super) fn edits(
     let mut versions = BTreeMap::new();
     let mut notes = BTreeMap::<&str, Vec<String>>::new();
     for (name, prediction) in predictions {
-        let Some(ref version) = prediction.version else {
+        let Some(text) = prediction.version_text() else {
             continue;
         };
-        let dir = config
-            .components
-            .get(&name)
-            .map_or(Path::new("."), |c| c.path.as_path());
-        for manifest in version_files::package_manifests(root, target, dir)? {
-            versions.insert(manifest, version.clone());
-        }
+        let version = ReleaseVersion::parse(text).expect("stable or numbered candidate");
         let path = &files[&name];
+        versions.insert(name.clone(), version.clone());
         let heading = if config.changelog_aggregation.is_some() && name != "." {
             format!("{name} {version} ({date})")
         } else {
@@ -150,10 +188,102 @@ pub(super) fn edits(
             snapshot,
             path,
             accepted.get(&name).copied(),
-            &version.to_string(),
+            version.as_str(),
             &mut section,
         )?;
         notes.entry(path).or_default().push(section);
+    }
+    release_edits(root, target, &config, &versions, notes, Some(owners))
+}
+
+fn latest_version(
+    root: &Path,
+    revision: &str,
+    path: &str,
+    config: &Config,
+    name: &str,
+) -> Result<Option<ReleaseVersion>, Diagnostic> {
+    let Some(RootFile::Regular(bytes)) = read_root_files(root, revision, &[path])?.remove(path)
+    else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| invalid(format!("Invalid UTF-8 changelog at '{path}'.")))?;
+    Ok(latest_section_version(text, config, name))
+}
+
+pub(crate) fn latest_section_version(
+    text: &str,
+    config: &Config,
+    name: &str,
+) -> Option<ReleaseVersion> {
+    text.lines()
+        .filter_map(|line| {
+            let (label, date) = line
+                .strip_prefix("# ")?
+                .strip_suffix(')')?
+                .rsplit_once(" (")?;
+            date.parse::<UtcDate>().ok()?;
+            let label = if config.changelog_aggregation.is_some() && name != "." {
+                label.strip_prefix(name)?.strip_prefix(' ')?
+            } else {
+                label
+            };
+            ReleaseVersion::parse(label)
+        })
+        .next()
+}
+
+fn require_stable_request(
+    root: &Path,
+    revision: &str,
+    path: &str,
+    config: &Config,
+    name: &str,
+    prediction: &crate::prediction::Prediction,
+) -> Result<(), Diagnostic> {
+    let current = prediction.state.last_release.as_ref();
+    let pending = |base: &bumpthis_core::StableVersion| {
+        current.is_none_or(|r| r.version.precedence(base).is_lt())
+    };
+    let latest = latest_version(root, revision, path, config, name)?;
+    if latest
+        .and_then(|v| v.candidate_base())
+        .as_ref()
+        .is_some_and(pending)
+        || prediction
+            .state
+            .version_tags
+            .iter()
+            .filter_map(|(v, _)| ReleaseVersion::parse(v)?.candidate_base())
+            .any(|base| pending(&base))
+    {
+        return Err(Diagnostic::new(
+            "release.promotion_required",
+            format!("Component '{name}' has an active candidate."),
+            "Choose --prerelease CHANNEL or --promote CANDIDATE_PR.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn release_edits(
+    root: &Path,
+    target: &str,
+    config: &Config,
+    component_versions: &BTreeMap<String, ReleaseVersion>,
+    notes: BTreeMap<&str, Vec<String>>,
+    owners: Option<&[String]>,
+) -> Result<BTreeMap<String, String>, Diagnostic> {
+    let mut versions = BTreeMap::new();
+    for (name, version) in component_versions {
+        let dir = config
+            .components
+            .get(name)
+            .map_or(Path::new("."), |c| c.path.as_path());
+        for manifest in version_files::package_manifests(root, target, dir)? {
+            versions.insert(manifest, version.clone());
+        }
     }
     if versions.is_empty() {
         return Ok(BTreeMap::new());
@@ -163,7 +293,7 @@ pub(super) fn edits(
         .filter_map(|path| path.rsplit('/').next())
         .collect();
     let mut sources = manifest_sources(root, target, &formats)?;
-    let mut edits = version_files::plan(&sources, &versions, owners)?;
+    let mut edits = version_files::plan_versions(&sources, &versions, owners)?;
     version_files::plan_lockfiles(root, target, &versions, &mut sources, &mut edits)?;
     for (path, sections) in notes {
         if sources.contains_key(path) || edits.contains_key(path) {

@@ -12,7 +12,7 @@ pub struct Args {
     #[command(flatten)]
     plan: PlanArgs,
     /// Review tags and releases for this merged release PR instead of preparing a PR.
-    #[arg(long, conflicts_with_all = ["date", "workspace_owner", "accept_summary", "clear_summaries"])]
+    #[arg(long, conflicts_with_all = ["date", "workspace_owner", "accept_summary", "clear_summaries","prerelease"])]
     pr: Option<u64>,
 }
 
@@ -119,20 +119,20 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     if let Some(number) = args.pr {
         return review_merge(&args.connection, number);
     }
-    release_pr::reconcile(args.connection, args.plan, false, Some(review_pull))
+    release_pr::reconcile(args.connection, args.plan, false, None, Some(review_pull))
 }
 
 fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> {
     let base = Branch::new(&connection.target).map_err(forge_error)?;
     let client = connection.client().map_err(forge_error)?;
-    let read = || VerifiedRelease::load(client.as_ref(), &base, number);
+    let read = || VerifiedRelease::load(client.as_ref(), &base, number, None);
     let mut release = read()?;
     loop {
         println!(
             "Merged release pull request #{number} at {}",
             release.repo.commit.as_str()
         );
-        for (tag, _) in &release.releases {
+        for tag in release.tags() {
             println!(
                 "  {} (annotated tag and forge release)",
                 display(tag.as_str())

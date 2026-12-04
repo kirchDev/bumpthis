@@ -119,12 +119,15 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
             .ok_or_else(|| pkg.error("Missing npm registry integrity."))
     };
     pkg.reconcile(&pack.integrity, lookup, || {
-        pkg.checked(
-            npm("publish")
-                .arg(artifacts.join(filename))
-                .args(&registry_args)
-                .args(["--ignore-scripts", "--workspaces=false"]),
-        )?;
+        let mut upload = npm("publish");
+        upload
+            .arg(artifacts.join(filename))
+            .args(&registry_args)
+            .args(["--ignore-scripts", "--workspaces=false"]);
+        if let Some(channel) = pkg.version.candidate_channel() {
+            upload.arg(format!("--tag={}", channel.as_str()));
+        }
+        pkg.checked(&mut upload)?;
         Ok(())
     })
 }

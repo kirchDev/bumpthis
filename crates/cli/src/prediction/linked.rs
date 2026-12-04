@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bumpthis_config::Config;
 use bumpthis_core::Diagnostic;
@@ -31,9 +31,11 @@ pub fn validate_baselines<'a>(
 }
 
 pub(super) fn apply(
+    path: &std::path::Path,
     config: &Config,
     predictions: &mut BTreeMap<String, Prediction>,
     build: &BuildArgs,
+    upstream: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<(), Diagnostic> {
     for (group, members) in &config.linked_groups {
         validate_baselines(group, members, |name| {
@@ -56,7 +58,7 @@ pub(super) fn apply(
         let calendar =
             config.components[deciding].version_scheme == bumpthis_core::VersionScheme::CalVer;
         let mut tags = Vec::new();
-        if calendar || build.prerelease == Some(bumpthis_core::BuildChannel::Nightly) {
+        if calendar || build.prerelease.is_some() {
             for name in members {
                 tags.extend_from_slice(&predictions[name].state.version_tags);
             }
@@ -69,7 +71,16 @@ pub(super) fn apply(
         } else {
             winner.version.clone()
         };
-        let candidate = super::build_candidate(build, version.as_ref(), &winner.state, &tags)?;
+        let candidate = super::build_candidate(
+            path,
+            members
+                .iter()
+                .flat_map(|name| predictions[name].candidate_changes(upstream.get(name))),
+            build,
+            version.as_ref(),
+            &winner.state,
+            &tags,
+        )?;
         for name in members {
             let prediction = predictions.get_mut(name).expect("configured member");
             prediction.bump = bump;

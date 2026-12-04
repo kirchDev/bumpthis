@@ -155,13 +155,22 @@ fn checked(cmd: &mut Command) -> Result<String, Error> {
     stdout(cmd.output().map_err(|_| Error::Transport)?)
 }
 
-fn managed_commit(dir: &Path, base: &Branch, tree: &str, parent: &str) -> Result<ObjectId, Error> {
+fn managed_commit(
+    dir: &Path,
+    base: &Branch,
+    tree: &str,
+    parent: &str,
+    promotion: Option<u64>,
+) -> Result<ObjectId, Error> {
     let timestamp = checked(git(dir).args(["show", "-s", "--format=%ct", parent]))?;
     let date = format!("@{} +0000", timestamp.trim_end());
-    let message = format!(
+    let mut message = format!(
         "chore: prepare release for {}\n\nBumpthis-Tree: {tree}",
         base.as_str()
     );
+    if let Some(number) = promotion {
+        message.push_str(&format!("\nBumpthis-Promote: {number}"));
+    }
     let id = checked(
         git(dir)
             .env("GIT_AUTHOR_DATE", &date)
@@ -171,13 +180,24 @@ fn managed_commit(dir: &Path, base: &Branch, tree: &str, parent: &str) -> Result
     ObjectId::new(id.trim_end())
 }
 
-fn managed_parent(dir: &Path, base: &Branch, head: &ObjectId) -> Result<ObjectId, Error> {
+fn managed_parent(
+    dir: &Path,
+    base: &Branch,
+    head: &ObjectId,
+) -> Result<(ObjectId, Option<u64>), Error> {
+    let body = checked(git(dir).args(["show", "-s", "--format=%B", head.as_str()]))?;
+    let promotion = body
+        .trim_end()
+        .lines()
+        .last()
+        .and_then(|line| line.strip_prefix("Bumpthis-Promote: "))
+        .and_then(|n| n.parse().ok());
     let info = checked(git(dir).args(["show", "-s", "--format=%T %P", head.as_str()]))?;
     let fields: Vec<_> = info.split_whitespace().collect();
     if let [tree, parent] = fields.as_slice()
-        && managed_commit(dir, base, tree, parent)? == *head
+        && managed_commit(dir, base, tree, parent, promotion)? == *head
     {
-        return ObjectId::new(parent);
+        return Ok((ObjectId::new(parent)?, promotion));
     }
     Err(Error::Invalid(
         "Unrecognised manual edit on the managed release branch. Preserve or remove the edit before retrying.",
@@ -188,12 +208,38 @@ pub struct IntegratedRelease {
     dir: ScratchRepository,
     pub parent: ObjectId,
     pub commit: ObjectId,
+    /// Original candidate PR explicitly selected by the managed promotion.
+    pub promotion: Option<u64>,
 }
 
 impl IntegratedRelease {
     /// Materialize only the verified integration in this private repository for packaging.
     pub fn checkout(&self) -> Result<(), Error> {
         checked(git(self.path()).args(["checkout", "--detach", self.commit.as_str()]))?;
+        Ok(())
+    }
+
+    /// Rebuild the permitted promotion from the verified candidate, then compare the entire merged tree.
+    pub fn verify_promotion(
+        &self,
+        candidate: &ObjectId,
+        edits: &BTreeMap<String, String>,
+    ) -> Result<(), Error> {
+        let prior =
+            checked(git(self.path()).args(["rev-parse", &format!("{}^1", self.commit.as_str())]))?;
+        if self.parent != *candidate || prior.trim_end() != candidate.as_str() {
+            return Err(Error::Invalid(
+                "Promotion must integrate directly on the verified candidate",
+            ));
+        }
+        let tree = checked(
+            git(self.path()).args(["rev-parse", &format!("{}^{{tree}}", self.commit.as_str())]),
+        )?;
+        if edited_tree(self.path(), candidate, edits)?.as_str() != tree.trim_end() {
+            return Err(Error::Invalid(
+                "Promotion contains changes outside the stable version, changelog or lockfile edits",
+            ));
+        }
         Ok(())
     }
 
@@ -225,7 +271,7 @@ impl GitRemote<'_> {
             &format!("{}:refs/heads/target", branch_ref(base)),
             pull.head.as_str(),
         ]))?;
-        let parent = managed_parent(root, base, &pull.head)?;
+        let (parent, promotion) = managed_parent(root, base, &pull.head)?;
         let integrated = pull.integrated.as_str();
         let prior = format!("{integrated}^1");
         // The integration must be on the target's first-parent line, even if its tip advanced.
@@ -266,6 +312,7 @@ impl GitRemote<'_> {
             dir,
             parent,
             commit: pull.integrated.clone(),
+            promotion,
         })
     }
 }
@@ -291,70 +338,23 @@ impl ReleaseSnapshot {
         Ok(())
     }
 
-    /// Write exact blobs, preserving existing file modes. Reject tree/file
-    /// conflicts, symlinks and submodules at any level of a changed path.
     pub fn prepare(&self, edits: &BTreeMap<String, String>) -> Result<ObjectId, Error> {
-        let root = self.path();
-        checked(git(root).args(["read-tree", self.target.as_str()]))?;
-        for (path, text) in edits {
-            let mut prefix = String::new();
-            let mut mode = String::from("100644");
-            let mut parts = path.split('/').peekable();
-            while let Some(part) = parts.next() {
-                if matches!(part, "" | "." | "..")
-                    || part.eq_ignore_ascii_case(".git")
-                    || part.contains(['\\', '\0'])
-                {
-                    return Err(Error::Invalid("Invalid release file path"));
-                }
-                if !prefix.is_empty() {
-                    prefix.push('/');
-                }
-                prefix.push_str(part);
-                let entry = checked(git(root).args([
-                    "--literal-pathspecs",
-                    "ls-tree",
-                    self.target.as_str(),
-                    "--",
-                    &prefix,
-                ]))?;
-                if !entry.is_empty() {
-                    let actual = entry
-                        .split_whitespace()
-                        .next()
-                        .ok_or(Error::InvalidResponse)?;
-                    if parts.peek().is_some() && actual == "040000" {
-                        continue;
-                    }
-                    if parts.peek().is_none() && matches!(actual, "100644" | "100755") {
-                        mode = actual.into();
-                    } else {
-                        return Err(Error::Invalid(
-                            "Release file path conflicts with a tracked entry",
-                        ));
-                    }
-                }
-            }
-            let mut child = git(root)
-                .args(["hash-object", "-w", "--stdin"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(|_| Error::Transport)?;
-            let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
-            let blob = stdout(child.wait_with_output().map_err(|_| Error::Transport)?)?;
-            sent.map_err(|_| Error::Transport)?;
-            checked(git(root).args([
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &mode,
-                blob.trim_end(),
-                path,
-            ]))?;
-        }
-        let tree = checked(git(root).arg("write-tree"))?;
-        managed_commit(root, &self.base, tree.trim_end(), self.target.as_str())
+        self.prepare_for(edits, None)
+    }
+
+    pub fn prepare_for(
+        &self,
+        edits: &BTreeMap<String, String>,
+        promotion: Option<u64>,
+    ) -> Result<ObjectId, Error> {
+        let tree = edited_tree(self.path(), &self.target, edits)?;
+        managed_commit(
+            self.path(),
+            &self.base,
+            tree.as_str(),
+            self.target.as_str(),
+            promotion,
+        )
     }
 
     /// Check the target, tags and managed head around the forge operation.
@@ -396,4 +396,77 @@ impl ReleaseSnapshot {
         }
         result.map(|_| true)
     }
+}
+
+/// Write exact blobs in a private index, preserving existing modes and rejecting symlinks.
+fn edited_tree(
+    root: &Path,
+    parent: &ObjectId,
+    edits: &BTreeMap<String, String>,
+) -> Result<ObjectId, Error> {
+    // Publication may subsequently check out the verified commit for packaging.
+    let index = || {
+        let mut cmd = git(root);
+        cmd.env("GIT_INDEX_FILE", root.join(".git/bumpthis-release-index"));
+        cmd
+    };
+    checked(index().args(["read-tree", parent.as_str()]))?;
+    for (path, text) in edits {
+        let mut prefix = String::new();
+        let mut mode = String::from("100644");
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if matches!(part, "" | "." | "..")
+                || part.eq_ignore_ascii_case(".git")
+                || part.contains(['\\', '\0'])
+            {
+                return Err(Error::Invalid("Invalid release file path"));
+            }
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            let entry = checked(git(root).args([
+                "--literal-pathspecs",
+                "ls-tree",
+                parent.as_str(),
+                "--",
+                &prefix,
+            ]))?;
+            if !entry.is_empty() {
+                let actual = entry
+                    .split_whitespace()
+                    .next()
+                    .ok_or(Error::InvalidResponse)?;
+                if parts.peek().is_some() && actual == "040000" {
+                    continue;
+                }
+                if parts.peek().is_none() && matches!(actual, "100644" | "100755") {
+                    mode = actual.into();
+                } else {
+                    return Err(Error::Invalid(
+                        "Release file path conflicts with a tracked entry",
+                    ));
+                }
+            }
+        }
+        let mut child = git(root)
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| Error::Transport)?;
+        let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
+        let blob = stdout(child.wait_with_output().map_err(|_| Error::Transport)?)?;
+        sent.map_err(|_| Error::Transport)?;
+        checked(index().args([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &mode,
+            blob.trim_end(),
+            path,
+        ]))?;
+    }
+    ObjectId::new(checked(index().arg("write-tree"))?.trim_end())
 }

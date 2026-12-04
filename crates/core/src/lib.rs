@@ -22,6 +22,9 @@ pub use dependents::{PendingReleases, dependency_paths, pending_components, pend
 mod impact;
 pub use impact::{ChangeImpact, impact_of_change};
 
+mod candidate;
+pub use candidate::{CandidateChannel, ReleaseVersion, candidate_version, highest_candidate};
+
 mod calendar;
 pub use calendar::{BuildChannel, UtcDate, VersionScheme, snapshot};
 

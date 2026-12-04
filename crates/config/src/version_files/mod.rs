@@ -9,7 +9,7 @@ mod npm;
 mod python;
 
 use bumpthis_core::{Diagnostic, Location};
-use bumpthis_git::StableVersion;
+use bumpthis_core::{ReleaseVersion, StableVersion};
 use std::{collections::BTreeMap, ops::Range};
 use toml::{
     Spanned,
@@ -19,7 +19,7 @@ use toml::{
 type Result<T> = std::result::Result<T, String>;
 struct ReleaseTarget<'a> {
     path: &'a str,
-    version: &'a StableVersion,
+    version: &'a ReleaseVersion,
 }
 type Versions<'a> = BTreeMap<String, ReleaseTarget<'a>>;
 
@@ -87,8 +87,7 @@ fn string<'a>(node: &'a Spanned<DeValue<'_>>) -> Result<&'a str> {
         .ok_or_else(|| "Expected a literal string.".into())
 }
 
-// The release engine emits stable SemVer, but a manifest can currently hold
-// a prerelease. Keep the existing requirement operator when graduating it.
+// Keep the requirement operator when updating an existing SemVer dependency.
 fn semver(value: &str) -> bool {
     if StableVersion::parse(value).is_some() {
         return true;
@@ -110,7 +109,7 @@ fn requirement(
     token: Range<usize>,
     value: &str,
     prefix_len: usize,
-    new: &StableVersion,
+    new: &ReleaseVersion,
 ) -> Result<()> {
     let requirement = &value[prefix_len..];
     if requirement == "*" {
@@ -196,9 +195,9 @@ impl<'s> Document<'s> {
         &self,
         path: &str,
         edit: &mut Editor,
-        version: Option<&StableVersion>,
+        version: Option<&ReleaseVersion>,
         versions: &Versions,
-        shared: Option<&StableVersion>,
+        shared: Option<&ReleaseVersion>,
     ) -> Result<()> {
         match self {
             Self::Npm(p) => p.edit(edit, version, versions),
@@ -233,7 +232,7 @@ fn toml_version(
     edit: &mut Editor,
     root: &DeTable,
     section: &str,
-    new: &StableVersion,
+    new: &ReleaseVersion,
 ) -> Result<()> {
     let version = root
         .get(section)
@@ -260,16 +259,25 @@ pub fn plan(
     targets: &BTreeMap<String, StableVersion>,
     workspace_owners: &[String],
 ) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
-    plan_versions(sources, targets, Some(workspace_owners))
+    plan_versions(sources, &release_targets(targets), Some(workspace_owners))
+}
+
+fn release_targets<V: Clone + Into<ReleaseVersion>>(
+    targets: &BTreeMap<String, V>,
+) -> BTreeMap<String, ReleaseVersion> {
+    targets
+        .iter()
+        .map(|(path, version)| (path.clone(), version.clone().into()))
+        .collect()
 }
 
 /// Confirm the merged manifests already express the requested release, resolving
 /// inherited Cargo versions from their committed workspace owner.
-pub fn verify_versions(
+pub fn verify_versions<V: Clone + Into<ReleaseVersion>>(
     sources: &BTreeMap<String, String>,
-    targets: &BTreeMap<String, StableVersion>,
+    targets: &BTreeMap<String, V>,
 ) -> std::result::Result<(), Diagnostic> {
-    let changes = plan_versions(sources, targets, None)?;
+    let changes = plan_versions(sources, &release_targets(targets), None)?;
     if let Some(path) = changes.keys().next() {
         return Err(invalid(
             path,
@@ -279,9 +287,9 @@ pub fn verify_versions(
     Ok(())
 }
 
-fn plan_versions(
+pub fn plan_versions(
     sources: &BTreeMap<String, String>,
-    targets: &BTreeMap<String, StableVersion>,
+    targets: &BTreeMap<String, ReleaseVersion>,
     workspace_owners: Option<&[String]>,
 ) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
     let mut groups = BTreeMap::<_, Versions>::new();

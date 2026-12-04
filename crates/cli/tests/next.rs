@@ -274,3 +274,98 @@ fn snapshot_uses_the_full_target_id_for_each_supported_git_object_format() {
         );
     }
 }
+
+#[test]
+fn candidate_series_advance_independently_and_reuse_the_tag_at_head() {
+    let repo = Repo::new();
+    repo.commit("feat: introduce search");
+    for (channel, expected) in [("rc", "0.1.0-rc.1"), ("beta", "0.1.0-beta.1")] {
+        for command in ["next", "explain"] {
+            let out = repo.run(command, &["--prerelease", channel, "--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(json["data"]["nextVersion"], expected);
+        }
+        repo.git(&["tag", &format!("v{expected}")]);
+    }
+    repo.git(&["tag", "v0.1.0-beta.45"]);
+    repo.git(&["tag", "v0.2.0-rc.99"]);
+    repo.git(&["tag", "other-v0.1.0-rc.7"]);
+    repo.git(&["tag", "v0.1.0-rc.010"]);
+    for (change, expected) in [(None, "0.1.0-rc.1"), (Some("fix: search"), "0.1.0-rc.2")] {
+        if let Some(change) = change {
+            repo.commit(change);
+        }
+        let out = repo.run("next", &["--prerelease", "rc", "--json"]);
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["data"]["nextVersion"], expected);
+        let stable = repo.run("next", &["--json"]);
+        let json: serde_json::Value = serde_json::from_slice(&stable.stdout).unwrap();
+        assert_eq!(json["data"]["nextVersion"], "0.1.0");
+    }
+}
+
+#[test]
+fn candidate_explains_why_a_component_counter_was_chosen() {
+    let repo = Repo::new();
+    for dir in ["lib", "app"] {
+        fs::create_dir(repo.0.join(dir)).unwrap();
+    }
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "bump-dependents=true\n[components.lib]\n[components.app]",
+    )
+    .unwrap();
+    fs::write(repo.0.join("lib/file"), "first").unwrap();
+    for (name, manifest) in [
+        ("lib", r#"{"name":"library"}"#),
+        (
+            "app",
+            r#"{"name":"app","dependencies":{"library":"*"},"version":"0.0.0"}"#,
+        ),
+    ] {
+        fs::write(repo.0.join(name).join("package.json"), manifest).unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("feat: new lib");
+    for (path, tag, expected, reason) in [
+        ("", None, "0.1.0-rc.1", "first"),
+        ("app/file", Some("lib-v0.1.0-rc.1"), "0.1.0-rc.1", "reuse"),
+        ("lib/file", None, "0.1.0-rc.2", "advance"),
+    ] {
+        if let Some(tag) = tag {
+            repo.git(&["tag", tag]);
+        }
+        if !path.is_empty() {
+            fs::write(repo.0.join(path), "modified").unwrap();
+            repo.git(&["add", path]);
+            repo.commit("fix: update component");
+        }
+        if path.is_empty() {
+            repo.git(&["tag", "app-v0.1.0-rc.1"]);
+        } else if path == "app/file" {
+            repo.git(&["tag", "app-v0.1.0-rc.2"]);
+        } else {
+            let app = repo.run(
+                "next",
+                &["--component", "app", "--prerelease", "rc", "--json"],
+            );
+            let json: serde_json::Value = serde_json::from_slice(&app.stdout).unwrap();
+            assert_eq!(json["data"]["nextVersion"], "0.1.0-rc.3");
+        }
+        let out = repo.run(
+            "explain",
+            &["--component", "lib", "--prerelease", "rc", "--json"],
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["data"]["nextVersion"], expected);
+        assert!(
+            json["data"]["candidateReason"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains(reason),
+            "{json}"
+        );
+    }
+}

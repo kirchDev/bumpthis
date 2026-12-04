@@ -26,6 +26,9 @@ pub struct Args {
     connection: Connection,
     #[command(flatten)]
     plan: PlanArgs,
+    /// Prepare a stable release from this published candidate PR.
+    #[arg(long, value_name = "CANDIDATE_PR", conflicts_with_all = ["prerelease","accept_summary","clear_summaries"])]
+    promote: Option<u64>,
 }
 
 #[derive(clap::Args)]
@@ -36,6 +39,9 @@ pub(crate) struct PlanArgs {
     /// Remove accepted summaries when refreshing the managed pull request.
     #[arg(long, conflicts_with = "accept_summary")]
     clear_summaries: bool,
+    /// Prepare a numbered release candidate (for example rc or beta).
+    #[arg(long, value_name = "CHANNEL")]
+    prerelease: Option<bumpthis_core::CandidateChannel>,
     /// UTC release date (YYYY-MM-DD, defaults to today).
     #[arg(long)]
     date: Option<String>,
@@ -169,7 +175,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Pass --write to manage the release pull request.",
         ));
     }
-    reconcile(args.connection, args.plan, json, None)
+    reconcile(args.connection, args.plan, json, args.promote, None)
 }
 
 type ConfirmPull =
@@ -179,6 +185,7 @@ pub(crate) fn reconcile(
     connection: Connection,
     args: PlanArgs,
     json: bool,
+    promote: Option<u64>,
     confirm: Option<ConfirmPull>,
 ) -> Result<(), Diagnostic> {
     let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
@@ -225,18 +232,30 @@ pub(crate) fn reconcile(
                 "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
             )));
         }
-        let plan = plan::Plan::load(&snapshot, base.as_str(), &date)?;
-        if let Some(confirm) = confirm {
-            if !confirm(&snapshot, pull.as_ref(), &plan)? {
-                return Ok(());
+        let edits = if let Some(number) = promote {
+            crate::release::promotion::plan(
+                client.as_ref(),
+                &base,
+                number,
+                &snapshot.target,
+                &date,
+                Some(&args.workspace_owner),
+            )?
+            .edits
+        } else {
+            let plan = plan::Plan::load(&snapshot, base.as_str(), &date, args.prerelease.as_ref())?;
+            if let Some(confirm) = confirm {
+                if !confirm(&snapshot, pull.as_ref(), &plan)? {
+                    return Ok(());
+                }
+                // The PR, target, managed head or version tags may change while the prompt is open.
+                match observe(snapshot.previous.as_ref())? {
+                    PullObservation::Current(current) if current == pull => (),
+                    _ => continue,
+                }
             }
-            // The PR, target, managed head or version tags may change while the prompt is open.
-            match observe(snapshot.previous.as_ref())? {
-                PullObservation::Current(current) if current == pull => (),
-                _ => continue,
-            }
-        }
-        let edits = plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?;
+            plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?
+        };
         let (state, number, expected) = if edits.is_empty() {
             if !snapshot
                 .current(&remote, snapshot.previous.as_ref())
@@ -263,7 +282,7 @@ pub(crate) fn reconcile(
                 ("idle", None, snapshot.previous.clone())
             }
         } else {
-            let commit = snapshot.prepare(&edits).map_err(forge_error)?;
+            let commit = snapshot.prepare_for(&edits, promote).map_err(forge_error)?;
             if !snapshot.publish(&remote, &commit).map_err(forge_error)? {
                 continue;
             }

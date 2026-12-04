@@ -36,6 +36,17 @@ if method == "POST":
 
 if not path:
     respond({"permissions": {"push": True}})
+if path.startswith("/pulls?") or path == "/pulls":
+    if method == "POST":
+        (root / "promotion-open").touch()
+    if not (root / "promotion-open").exists():
+        respond([])
+    pr = json.loads((root / "pull.json").read_text())
+    pr.update(number=18, state="open", merged_at=None)
+    pr["head"]["sha"] = git("rev-parse", "bumpthis/release/main")
+    respond(pr if method == "POST" else [pr])
+if path == "/pulls/18":
+    respond(json.loads((root / "promotion.json").read_text()))
 if path == "/pulls/17":
     respond(json.loads((root / "pull.json").read_text()))
 if path.startswith("/git/ref/tags/"):

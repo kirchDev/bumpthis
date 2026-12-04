@@ -42,6 +42,9 @@ fn json_data(prediction: &Prediction) -> Value {
         })
         .collect();
     let mut data = prediction.json_summary();
+    if let Some(reason) = prediction.candidate_reason() {
+        data["candidateReason"] = json!(reason);
+    }
     if let Some(name) = &prediction.deciding_member {
         data["decidingMember"] = json!(name);
     }
@@ -106,6 +109,9 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
     }
     for path in &prediction.dependency_paths {
         println!("Dependency: {}", path.join(" -> "));
+    }
+    if let Some(reason) = prediction.candidate_reason() {
+        println!("{reason}");
     }
     prediction.print_summary();
     Ok(())

@@ -256,8 +256,17 @@ impl crate::ReleasePulls for Gitea {
         self.api
             .merged_pull(number, self.repository.project(), base)
     }
-    fn publish_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
-        crate::publication::publish(self, tag, target, body)
+    fn publish_version(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        body: &str,
+        prerelease: bool,
+    ) -> Result<(), Error> {
+        crate::publication::publish(self, tag, target, body, prerelease)
+    }
+    fn verify_candidate(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+        crate::publication::verify_candidate(self, tag, target, body)
     }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
         #[derive(Deserialize)]
@@ -296,13 +305,24 @@ impl crate::ReleasePulls for Gitea {
 }
 
 impl crate::publication::Publisher for Gitea {
-    fn create_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+    fn create_release(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        body: &str,
+        prerelease: bool,
+    ) -> Result<(), Error> {
         self.api
-            .create_release(tag, target, tag.as_str(), body)
+            .create_release(tag, target, tag.as_str(), body, prerelease)
             .map(|_| ())
     }
-    fn published_record(&self, tag: &Tag, _target: &ObjectId) -> Result<Option<Release>, Error> {
-        self.api.published_record(tag)
+    fn published_record(
+        &self,
+        tag: &Tag,
+        _target: &ObjectId,
+        prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
+        self.api.published_record(tag, prerelease)
     }
     fn tag_at(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
         self.check_tag(tag, target)

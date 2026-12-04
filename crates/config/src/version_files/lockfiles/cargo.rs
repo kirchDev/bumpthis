@@ -14,7 +14,10 @@ pub(super) struct Plan {
     pub affected: BTreeMap<String, BTreeSet<String>>,
 }
 
-pub(super) fn plan(sources: &Sources, targets: &Targets) -> std::result::Result<Plan, Diagnostic> {
+pub(super) fn plan(
+    sources: &Sources,
+    targets: &Targets<impl AsRef<str>>,
+) -> std::result::Result<Plan, Diagnostic> {
     let docs = sources
         .iter()
         .filter(|(p, _)| p.rsplit('/').next() == Some("Cargo.toml"))
@@ -50,7 +53,7 @@ pub(super) fn plan(sources: &Sources, targets: &Targets) -> std::result::Result<
             } else {
                 field(pkg, "version")?
             };
-            Ok((name.to_owned(), old.to_owned(), new.as_str().to_owned()))
+            Ok((name.to_owned(), old.to_owned(), new.as_ref().to_owned()))
         };
         plan.releases.insert(
             path.to_owned(),
