@@ -72,6 +72,7 @@ test('CLI output validates against schema version 1', (t) => {
     [['--json', '--version'], 0, 'bumpthis', true],
     [['help', 'next', '--json'], 0, 'bumpthis', true],
     [['next', '--path', repo, '--json'], 0, 'next', true],
+    [['components', '--path', repo, '--json'], 0, 'components', true],
     [['explain', '--path', repo, '--json'], 0, 'explain', true],
     [['doctor', '--path', repo, '--json'], 0, 'doctor', true],
     [['--json', 'lint', '--path', repo, 'fix: search'], 0, 'lint', true],

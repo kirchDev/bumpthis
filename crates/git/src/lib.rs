@@ -3,12 +3,14 @@
 mod command_config;
 mod files;
 mod merges;
+mod paths;
 mod revert;
 mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;
 use bumpthis_core::Location;
 pub use files::{RootFile, discover_worktree, read_root_files, worktree_root};
+pub use paths::ComponentHistory;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -137,7 +139,7 @@ pub enum CommitKind {
     Merge { resolution_change: bool },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Commit {
     pub kind: CommitKind,
     pub id: String,
@@ -162,38 +164,7 @@ impl ReleaseState {
         directory: &Path,
         component: &Path,
     ) -> Result<(), Error> {
-        // The last commit in the parent-before-child range is the HEAD we already read.
-        let Some(tip) = self.commits.last() else {
-            return Ok(());
-        };
-        let root = worktree_root(directory)?;
-        let range = match &self.last_release {
-            Some(release) => format!("{}..{}", release.commit, tip.id),
-            None => tip.id.clone(),
-        };
-        // Component paths come from UTF-8 configuration. Literal pathspecs also
-        // cover names containing glob characters, colons or leading dashes.
-        let path = component.to_str().ok_or_else(|| {
-            Error::new(
-                "git.invalid_component_path",
-                "The component path is not UTF-8.",
-                "Set a UTF-8 repository-relative component path.",
-            )
-        })?;
-        let ids = output_text(git(
-            &root,
-            &[
-                "--literal-pathspecs",
-                "rev-list",
-                "--full-history",
-                &range,
-                "--",
-                path,
-            ],
-        )?)?;
-        let matching: HashSet<_> = ids.lines().collect();
-        self.commits.retain(|c| matching.contains(c.id.as_str()));
-        Ok(())
+        paths::Ownership::new([component]).retain(self, directory, component)
     }
 
     /// Apply first-release policy to a bump decision. No qualifying change
@@ -312,12 +283,8 @@ pub fn reachable_tags(path: &Path) -> Result<Vec<String>, Error> {
         .collect())
 }
 
-fn last_release(
-    path: &Path,
-    format: &TagFormat,
-    graph: &HashMap<String, Commit>,
-) -> Result<Option<Release>, Error> {
-    let tags = output_bytes(git(
+fn tag_refs(path: &Path) -> Result<Vec<u8>, Error> {
+    output_bytes(git(
         path,
         &[
             "for-each-ref",
@@ -325,7 +292,15 @@ fn last_release(
             "--format=%(objectname)%00%(refname:strip=2)",
             "refs/tags/",
         ],
-    )?)?;
+    )?)
+}
+
+fn last_release(
+    path: &Path,
+    format: &TagFormat,
+    tags: &[u8],
+    graph: &HashMap<String, Commit>,
+) -> Result<Option<Release>, Error> {
     let mut top: Vec<Release> = Vec::new();
     for line in tags.split(|b| *b == b'\n') {
         // A tag outside UTF-8 cannot match a UTF-8 template and a SemVer.
@@ -493,8 +468,9 @@ fn checked_baseline(
     path: &Path,
     format: &TagFormat,
     graph: &HashMap<String, Commit>,
+    tags: &[u8],
 ) -> Result<(Option<Release>, HashSet<String>), Error> {
-    let last_release = last_release(path, format, graph)?;
+    let last_release = last_release(path, format, tags, graph)?;
     let released = released_history(graph, last_release.as_ref());
     check_shallow(path, graph, &released)?;
     Ok((last_release, released))
@@ -502,17 +478,30 @@ fn checked_baseline(
 
 /// Resolve the same baseline as a release preview without classifying pending commits.
 pub fn read_release_baseline(path: &Path, format: &TagFormat) -> Result<Option<Release>, Error> {
-    let (release, _) = checked_baseline(path, format, &history(path)?)?;
+    let (release, _) = checked_baseline(path, format, &history(path)?, &tag_refs(path)?)?;
     Ok(release)
 }
 
 /// Read the highest stable release reachable from HEAD and its unreleased range.
 pub fn read_release_state(path: &Path, format: &TagFormat) -> Result<ReleaseState, Error> {
-    let mut graph = history(path)?;
-    let (last_release, released) = checked_baseline(path, format, &graph)?;
-    graph.retain(|id, _| !released.contains(id));
-    let mut commits = ordered_range(graph);
-    merges::classify(path, &mut commits)?;
+    let mut state = read_range(path, format, &history(path)?, &tag_refs(path)?)?;
+    merges::classify(path, &mut state.commits)?;
+    Ok(state)
+}
+
+fn read_range(
+    path: &Path,
+    format: &TagFormat,
+    graph: &HashMap<String, Commit>,
+    tags: &[u8],
+) -> Result<ReleaseState, Error> {
+    let (last_release, released) = checked_baseline(path, format, graph, tags)?;
+    let pending = graph
+        .iter()
+        .filter(|(id, _)| !released.contains(*id))
+        .map(|(id, commit)| (id.clone(), commit.clone()))
+        .collect();
+    let mut commits = ordered_range(pending);
     revert::resolve(path, &mut commits, &released)?;
     Ok(ReleaseState {
         last_release,

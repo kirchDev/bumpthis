@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{Diagnostic, Location};
-use bumpthis_git::{ReleaseState, TagFormat, read_release_state};
+use bumpthis_git::{ComponentHistory, ReleaseState, TagFormat, read_release_state};
 
 #[derive(clap::Args)]
 pub struct RepositoryArgs {
@@ -61,18 +61,31 @@ impl RepositoryArgs {
 
     pub fn history(&self, config: &Config, command: &str) -> Result<ReleaseState, Diagnostic> {
         let (format, component) = self.select(config, command)?;
-        self.selected_history(&format, component)
+        self.selected_history(config, &format, component)
     }
 
     pub fn selected_history(
         &self,
+        config: &Config,
         format: &TagFormat,
         component: Option<&Component>,
     ) -> Result<ReleaseState, Diagnostic> {
-        let mut state = read_release_state(&self.path, format)?;
-        if let Some(settings) = component {
-            state.retain_component_path(&self.path, &settings.path)?;
+        match component {
+            Some(settings) => component_history(&self.path, config)?.read(format, &settings.path),
+            None => read_release_state(&self.path, format),
         }
-        Ok(state)
     }
+}
+
+pub fn component_history<'a>(
+    path: &'a Path,
+    config: &Config,
+) -> Result<ComponentHistory<'a>, Diagnostic> {
+    ComponentHistory::new(
+        path,
+        config
+            .components
+            .values()
+            .map(|settings| settings.path.as_path()),
+    )
 }

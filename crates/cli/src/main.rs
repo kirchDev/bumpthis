@@ -1,5 +1,6 @@
 //! The `bumpthis` command-line interface.
 
+mod components;
 mod doctor;
 mod explain;
 mod lint;
@@ -32,6 +33,8 @@ enum Command {
     Mcp,
     /// Predict the next release version and bump kind.
     Next(repository::RepositoryArgs),
+    /// List current and predicted versions for all components.
+    Components(components::Args),
     /// Show how each unreleased commit contributes to the next version.
     Explain(repository::RepositoryArgs),
     /// Check a PR title or commit message and report its prospective bump.
@@ -95,6 +98,10 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
+        Some(Command::Components(args)) => match components::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("components", error, cli.json),
+        },
         Some(Command::Next(args)) => match next::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("next", error, cli.json),

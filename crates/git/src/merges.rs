@@ -2,7 +2,8 @@
 //! original repository supplies objects read-only, even for an octopus merge.
 
 use super::{
-    Commit, CommitKind, Error, GitOutput, capture, file_error, git, local_git, output_text,
+    Commit, CommitKind, Error, GitOutput, capture, file_error, git, local_git, output_bytes,
+    output_text, paths::git_path,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,8 +116,8 @@ impl Scratch {
         Ok(scratch)
     }
 
-    fn resolution_change(&self, commit: &Commit) -> Result<bool, Error> {
-        let expected = output_text(self.git(&["rev-parse", &format!("{}^{{tree}}", commit.id)])?)?;
+    fn resolution_paths(&self, commit: &Commit) -> Result<Vec<PathBuf>, Error> {
+        let mut paths = Vec::new();
         let mut left = commit.parents[0].clone();
         for (index, right) in commit.parents[1..].iter().enumerate() {
             let merge = self.git(&[
@@ -124,18 +125,39 @@ impl Scratch {
                 "--write-tree",
                 "--allow-unrelated-histories",
                 "--no-messages",
+                "--name-only",
+                "-z",
                 &left,
                 right,
             ])?;
-            // A conflict has no automatic clean result. The recorded merge
-            // necessarily resolved it, including a choice of one parent's side.
-            if merge.output.status.code() == Some(1) {
-                return Ok(true);
+            // On a conflict Git still returns the automatic tree and the names of
+            // conflicted paths. Choosing a parent's side is a resolution too.
+            let bytes = if merge.output.status.code() == Some(1) {
+                merge.output.stdout
+            } else {
+                output_bytes(merge)?
+            };
+            let mut fields = bytes.split(|&b| b == 0);
+            let tree = str::from_utf8(fields.next().unwrap_or_default())
+                .map_err(|e| crate::invalid_object(e.to_string(), &commit.id))?;
+            for field in fields.filter(|p| !p.is_empty()) {
+                paths.push(git_path(field)?);
             }
-            let tree = output_text(merge)?;
-            let tree = tree.trim_end();
             if index + 2 == commit.parents.len() {
-                return Ok(tree != expected.trim_end());
+                let diff = output_bytes(self.git(&[
+                    "diff-tree",
+                    "-r",
+                    "-z",
+                    "--no-renames",
+                    "--name-only",
+                    tree,
+                    &commit.id,
+                    "--",
+                ])?)?;
+                for field in diff.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+                    paths.push(git_path(field)?);
+                }
+                return Ok(paths);
             }
             // The next octopus leg needs both the intermediate tree and its ancestry.
             left = output_text(self.git(&[
@@ -161,19 +183,33 @@ impl Drop for Scratch {
     }
 }
 
-pub(super) fn classify(path: &Path, commits: &mut [Commit]) -> Result<(), Error> {
-    let mut scratch = None;
-    for commit in commits.iter_mut().filter(|c| c.parents.len() >= 2) {
-        let repository = match &scratch {
+/// Lazily allocate one object database for all merge reconstructions in a read.
+#[derive(Default)]
+pub(super) struct MergeReader(Option<Scratch>);
+
+impl MergeReader {
+    pub(super) fn paths(
+        &mut self,
+        directory: &Path,
+        commit: &Commit,
+    ) -> Result<Vec<PathBuf>, Error> {
+        let scratch = match &self.0 {
             Some(repo) => repo,
-            None => scratch.insert(Scratch::for_repository(path)?),
+            None => self.0.insert(Scratch::for_repository(directory)?),
         };
+        scratch.resolution_paths(commit).map_err(|e| {
+            Error::new("git.merge_inspection_failed", format!("Cannot inspect the merge: {}", e.message),
+                "Run `git fsck --full` in the source repository and check free space in the temporary directory.")
+                .at(bumpthis_core::Location::Commit(commit.id.clone()))
+        })
+    }
+}
+
+pub(super) fn classify(path: &Path, commits: &mut [Commit]) -> Result<(), Error> {
+    let mut reader = MergeReader::default();
+    for commit in commits.iter_mut().filter(|c| c.parents.len() >= 2) {
         commit.kind = CommitKind::Merge {
-            resolution_change: repository.resolution_change(commit).map_err(|e| {
-                Error::new("git.merge_inspection_failed", format!("Cannot inspect the merge: {}", e.message),
-                    "Run `git fsck --full` in the source repository and check free space in the temporary directory.")
-                    .at(bumpthis_core::Location::Commit(commit.id.clone()))
-            })?,
+            resolution_change: !reader.paths(path, commit)?.is_empty(),
         };
     }
     Ok(())

@@ -1,0 +1,154 @@
+//! Attribute changed Git paths against the complete set of component roots.
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::{Component, Path, PathBuf},
+};
+
+use crate::{
+    Commit, CommitKind, Error, ReleaseState, TagFormat, git, merges::MergeReader, output_bytes,
+    read_range,
+};
+
+fn normalized(root: &Path) -> PathBuf {
+    root.components()
+        .filter(|part| *part != Component::CurDir)
+        .collect()
+}
+
+pub(super) fn git_path(bytes: &[u8]) -> Result<PathBuf, Error> {
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        Ok(PathBuf::from(OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    str::from_utf8(bytes).map(PathBuf::from).map_err(|_| {
+        Error::new(
+            "git.invalid_output",
+            "Git returned a non-UTF-8 path.",
+            "Check the repository paths for invalid UTF-8.",
+        )
+    })
+}
+
+fn changed_paths(directory: &Path, commit: &Commit) -> Result<Vec<PathBuf>, Error> {
+    // A rename is a deletion and an addition for ownership purposes.
+    let bytes = output_bytes(git(
+        directory,
+        &[
+            "diff-tree",
+            "--root",
+            "-r",
+            "--no-commit-id",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-relative",
+            "--ignore-submodules=none",
+            &commit.id,
+            "--",
+        ],
+    )?)?;
+    bytes
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(git_path)
+        .collect()
+}
+
+/// A single snapshot of reachable commits and tag refs for all component predictions.
+pub struct ComponentHistory<'a> {
+    directory: &'a Path,
+    graph: HashMap<String, Commit>,
+    tags: Vec<u8>,
+    ownership: Ownership,
+}
+
+impl<'a> ComponentHistory<'a> {
+    pub fn new<'p>(
+        directory: &'a Path,
+        roots: impl IntoIterator<Item = &'p Path>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            directory,
+            graph: crate::history(directory)?,
+            tags: crate::tag_refs(directory)?,
+            ownership: Ownership::new(roots),
+        })
+    }
+
+    /// Paths outside all configured roots in the release ranges read so far.
+    pub fn unassigned(&self) -> &BTreeSet<PathBuf> {
+        &self.ownership.unassigned
+    }
+
+    pub fn read(&mut self, format: &TagFormat, root: &Path) -> Result<ReleaseState, Error> {
+        let mut state = read_range(self.directory, format, &self.graph, &self.tags)?;
+        self.ownership.retain(&mut state, self.directory, root)?;
+        Ok(state)
+    }
+}
+
+/// Cache ownership across the overlapping release ranges in a single prediction.
+pub(super) struct Ownership {
+    roots: BTreeSet<PathBuf>,
+    merges: MergeReader,
+    owners: HashMap<String, BTreeSet<PathBuf>>,
+    unassigned: BTreeSet<PathBuf>,
+}
+
+impl Ownership {
+    pub(super) fn new<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Self {
+        Self {
+            merges: MergeReader::default(),
+            roots: roots.into_iter().map(normalized).collect(),
+            owners: HashMap::new(),
+            unassigned: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn retain(
+        &mut self,
+        state: &mut ReleaseState,
+        directory: &Path,
+        root: &Path,
+    ) -> Result<(), Error> {
+        let root = normalized(root);
+        for commit in &state.commits {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.owners.entry(commit.id.clone())
+            {
+                let mut owners = BTreeSet::new();
+                let paths = if commit.parents.len() >= 2 {
+                    self.merges.paths(directory, commit)?
+                } else {
+                    changed_paths(directory, commit)?
+                };
+                for path in paths {
+                    if let Some(owner) = path
+                        .ancestors()
+                        .find(|ancestor| self.roots.contains(*ancestor))
+                    {
+                        owners.insert(owner.to_owned());
+                    } else {
+                        self.unassigned.insert(path);
+                    }
+                }
+                entry.insert(owners);
+            }
+        }
+        state.commits.retain_mut(|commit| {
+            let owned = self.owners[&commit.id].contains(&root);
+            if commit.parents.len() >= 2 {
+                commit.kind = CommitKind::Merge {
+                    resolution_change: owned,
+                };
+                true
+            } else {
+                owned
+            }
+        });
+        Ok(())
+    }
+}

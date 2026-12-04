@@ -57,7 +57,7 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    match args.selected_history(&format, component) {
+    match args.selected_history(&preview.config, &format, component) {
         Ok(state) => report.check_range(state, &preview.config.rules),
         Err(mut finding)
             if matches!(

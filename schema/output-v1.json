@@ -50,6 +50,42 @@
       {
         "properties": {
           "command": {
+            "const": "components"
+          },
+          "data": {
+            "type": "object",
+            "required": ["components", "unassignedPaths"],
+            "properties": {
+              "components": {
+                "type": "array",
+                "items": {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/prediction"
+                    }
+                  ],
+                  "type": "object",
+                  "required": ["name"],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "unassignedPaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": {
             "const": "bumpthis"
           },
           "data": {
