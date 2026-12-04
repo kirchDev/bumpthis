@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use super::{Effect, MANIFEST, RP_CONFIG, Unmapped, invalid};
 use crate::{Config, Files, Settings, file_text, settings::ComponentSettings};
-use bumpthis_core::{BumpRules, Diagnostic, Location};
+use bumpthis_core::{Diagnostic, Location};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -128,14 +128,12 @@ pub(super) fn import(files: &Files) -> Result<Config, Diagnostic> {
             template.push('v');
         }
         template.push_str("{version}");
-        let mut rules = BumpRules::default();
-        rules.breaking_as_minor_before_one = package.bump_minor_pre_major;
-        rules.feature_as_patch_before_one = package.bump_patch_for_minor_pre_major;
         let component = ComponentSettings {
             version_scheme: None,
             path: Some(path.into()),
             tag_template: Some(template),
-            rules: Some(rules),
+            breaking_as_minor_before_one: Some(package.bump_minor_pre_major),
+            feature_as_patch_before_one: Some(package.bump_patch_for_minor_pre_major),
         };
         if settings
             .components

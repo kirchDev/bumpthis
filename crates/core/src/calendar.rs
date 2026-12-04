@@ -1,10 +1,10 @@
 //! Calendar releases use the UTC date supplied by the caller.
 
 use crate::StableVersion;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VersionScheme {
     #[default]

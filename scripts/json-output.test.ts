@@ -137,6 +137,16 @@ test('CLI output validates against schema version 1', (t) => {
     true
   );
   assert.deepEqual(staged.files, ['package.json']);
+
+  run(['init', '--path', repo, '--json'], 2, 'init', false);
+  const created = run(
+    ['init', '--path', repo, '--overwrite', '--json'],
+    0,
+    'init',
+    true
+  );
+  assert.equal(created.path, join(repo, 'bumpthis.toml'));
+  assert.equal(readFileSync(created.path, 'utf8'), created.contents);
 });
 
 test('schema distinguishes completion, failure and prediction states', () => {

@@ -7,7 +7,7 @@ use std::{
 
 use bumpthis_core::{Bump, BumpRules, Diagnostic, VersionScheme};
 use bumpthis_git::{StableVersion, TagFormat, VersionLine};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -61,14 +61,14 @@ impl Default for Config {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Verification {
     pub sign_tags: bool,
     pub artifacts: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NotificationService {
     Slack,
@@ -76,7 +76,7 @@ pub enum NotificationService {
     Discord,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Registry {
     CratesIo,
@@ -91,7 +91,7 @@ pub struct Component {
     pub tag_template: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LintTypePolicy {
     #[default]
@@ -99,40 +99,59 @@ pub enum LintTypePolicy {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ChangelogAggregation {
     ByComponent,
 }
 
-#[derive(Deserialize, Default)]
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+#[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    #[serde(skip_serializing_if = "is_default")]
     verification: Verification,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     notifications: BTreeMap<String, NotificationService>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     publish: BTreeMap<String, Registry>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     changelog_files: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     changelog_aggregation: Option<ChangelogAggregation>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     linked_groups: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "is_default")]
     bump_dependents: bool,
+    #[serde(skip_serializing_if = "is_default")]
     include_dev_dependencies: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     maintenance_branches: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "is_default")]
     version_scheme: VersionScheme,
     initial_version: Option<String>,
     tag_template: Option<String>,
     breaking_as_minor_before_one: Option<bool>,
     feature_as_patch_before_one: Option<bool>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     type_bumps: BTreeMap<String, String>,
     lint_type_policy: LintTypePolicy,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) components: BTreeMap<String, ComponentSettings>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct ComponentSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) version_scheme: Option<VersionScheme>,
-    #[serde(skip)]
-    pub(super) rules: Option<BumpRules>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) breaking_as_minor_before_one: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) feature_as_patch_before_one: Option<bool>,
     pub(super) path: Option<PathBuf>,
     pub(super) tag_template: Option<String>,
 }
@@ -160,6 +179,41 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
 }
 
 impl Settings {
+    /// Discovery and declarative imports supply release defaults and named components.
+    pub(super) fn from_import(config: &Config) -> Self {
+        Self {
+            version_scheme: config.version_scheme,
+            initial_version: Some(config.initial_version.to_string()),
+            tag_template: Some(config.tag_template.clone()),
+            breaking_as_minor_before_one: Some(config.rules.breaking_as_minor_before_one),
+            feature_as_patch_before_one: Some(config.rules.feature_as_patch_before_one),
+            components: config
+                .components
+                .iter()
+                .map(|(name, c)| {
+                    (
+                        name.clone(),
+                        ComponentSettings {
+                            version_scheme: (c.version_scheme != config.version_scheme)
+                                .then_some(c.version_scheme),
+                            path: Some(c.path.clone()),
+                            tag_template: Some(c.tag_template.clone()),
+                            breaking_as_minor_before_one: c
+                                .rules
+                                .as_ref()
+                                .map(|r| r.breaking_as_minor_before_one),
+                            feature_as_patch_before_one: c
+                                .rules
+                                .as_ref()
+                                .map(|r| r.feature_as_patch_before_one),
+                        },
+                    )
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
         for name in self.notifications.keys() {
             if name.is_empty()
@@ -264,13 +318,29 @@ impl Settings {
                 TagFormat::for_component(Some(&name), Some(&tag_template))
                     .map_err(|e| invalid_template(&format!("components.{name}.tag-template"), e))?,
             );
+            let rules = match (
+                component.breaking_as_minor_before_one,
+                component.feature_as_patch_before_one,
+            ) {
+                (None, None) => None,
+                (breaking, feature) => {
+                    let mut rules = config.rules.clone();
+                    if let Some(value) = breaking {
+                        rules.breaking_as_minor_before_one = value;
+                    }
+                    if let Some(value) = feature {
+                        rules.feature_as_patch_before_one = value;
+                    }
+                    Some(rules)
+                }
+            };
             config.components.insert(
                 name,
                 Component {
                     path,
                     tag_template,
                     version_scheme: component.version_scheme.unwrap_or(config.version_scheme),
-                    rules: component.rules,
+                    rules,
                 },
             );
         }

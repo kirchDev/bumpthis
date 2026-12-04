@@ -5,6 +5,7 @@ mod components;
 mod doctor;
 mod explain;
 mod impact;
+mod init;
 mod lint;
 mod next;
 mod notes;
@@ -43,6 +44,8 @@ enum Command {
     Release(release::Args),
     /// Open, refresh or close the managed release pull request.
     ReleasePr(release_pr::Args),
+    /// Preview and write native release configuration for this repository.
+    Init(init::Args),
     /// Update and stage release manifests and their internal dependencies.
     UpdateVersions(update_versions::Args),
     /// Serve read-only tools over MCP on stdin and stdout.
@@ -127,6 +130,10 @@ fn main() -> ExitCode {
         Some(Command::ReleasePr(args)) => match release_pr::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("release-pr", error, cli.json),
+        },
+        Some(Command::Init(args)) => match init::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("init", error, cli.json),
         },
         Some(Command::UpdateVersions(args)) => match update_versions::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,

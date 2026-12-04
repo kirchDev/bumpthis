@@ -39,6 +39,19 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "init" },
+          "data": {
+            "type": "object",
+            "required": ["path", "contents"],
+            "properties": {
+              "path": { "type": "string" },
+              "contents": { "type": "string" }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "release" },
           "data": {
             "type": "object",

@@ -2,6 +2,7 @@
 
 mod discovery;
 mod foreign;
+pub mod init;
 mod settings;
 pub mod version_files;
 
@@ -63,6 +64,20 @@ fn working_files(root: &Path, names: &[&str]) -> Result<Files, Diagnostic> {
     Ok(files)
 }
 
+fn multiple_native_files(files: &Files) -> Diagnostic {
+    let names = files
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Diagnostic::new(
+        "config.multiple_files",
+        format!("multiple configuration files: {names}"),
+        "Combine the settings into one configuration file and remove the other copies.",
+    )
+    .at(Location::File(files.first_key_value().unwrap().0.clone()))
+}
+
 fn parse(files: &Files) -> Result<Config, Diagnostic> {
     let Some((name, data)) = files.first_key_value() else {
         return Ok(Config::default());
@@ -71,17 +86,7 @@ fn parse(files: &Files) -> Result<Config, Diagnostic> {
         return foreign::parse(files);
     }
     if files.len() > 1 {
-        let names = files
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(Diagnostic::new(
-            "config.multiple_files",
-            format!("multiple configuration files: {names}"),
-            "Combine the settings into one configuration file and remove the other copies.",
-        )
-        .at(Location::File(name.clone())));
+        return Err(multiple_native_files(files));
     }
     let file = || Location::File(name.clone());
     let syntax = |message| {
@@ -151,22 +156,26 @@ pub fn discover_preview_from(
         .transpose()
 }
 
+fn working_foreign(root: &Path, names: &[&str], source: Option<&str>) -> Result<Files, Diagnostic> {
+    let files = foreign::sources(working_files(root, names)?);
+    if let Some(name) = source
+        && !files.contains_key(name)
+    {
+        return Err(Diagnostic::new(
+            "config.missing_source",
+            "Selected release configuration is absent.",
+            "Choose a recognised configuration filename present in this repository.",
+        )
+        .at(Location::File(name.into())));
+    }
+    Ok(files)
+}
+
 fn preview_at_root(root: &Path, source: Option<&str>) -> Result<Preview, Diagnostic> {
     let names = foreign::names(source)?;
     let native = working_files(root, &NAMES)?;
     let files = if native.is_empty() {
-        let files = foreign::sources(working_files(root, &names)?);
-        if let Some(name) = source
-            && !files.contains_key(name)
-        {
-            return Err(Diagnostic::new(
-                "config.missing_source",
-                "Selected release configuration is absent.",
-                "Choose a recognised configuration filename present in this repository.",
-            )
-            .at(Location::File(name.into())));
-        }
-        files
+        working_foreign(root, &names, source)?
     } else {
         native
     };

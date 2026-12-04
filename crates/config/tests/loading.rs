@@ -583,3 +583,51 @@ fn npm_workspace_braces_select_only_the_named_directories() {
         );
     }
 }
+
+#[test]
+fn init_rechecks_the_destination_before_publishing_the_preview() {
+    for (before, changed_name) in [
+        (None, "bumpthis.toml"),
+        (None, "bumpthis.json"),
+        (Some("first"), "bumpthis.toml"),
+        (Some("first"), "bumpthis.yaml"),
+    ] {
+        let repo = Repository::new();
+        let destination = repo.0.join("bumpthis.toml");
+        if let Some(contents) = before {
+            fs::write(&destination, contents).unwrap();
+        }
+        let plan = bumpthis_config::init::InitPlan::prepare(&repo.0, None).unwrap();
+        let changed = repo.0.join(changed_name);
+        fs::write(&changed, "concurrent edit").unwrap();
+        assert_eq!(plan.write().unwrap_err().code, "config.destination_changed");
+        assert_eq!(fs::read_to_string(changed).unwrap(), "concurrent edit");
+        if changed_name != "bumpthis.toml" {
+            assert_eq!(fs::read_to_string(destination).ok().as_deref(), before);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn init_refuses_a_symbolic_link_before_or_after_preview() {
+    use bumpthis_config::init::InitPlan;
+    for exists in [false, true] {
+        let repo = Repository::new();
+        let path = repo.0.join("bumpthis.toml");
+        let target = repo.0.join("other-file");
+        fs::write(&target, "keep").unwrap();
+        if exists {
+            fs::write(&path, "keep").unwrap();
+        }
+        let plan = InitPlan::prepare(&repo.0, None).unwrap();
+        if exists {
+            fs::remove_file(&path).unwrap();
+        }
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(plan.write().is_err());
+        assert!(InitPlan::prepare(&repo.0, None).is_err());
+        assert!(path.is_symlink());
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep");
+    }
+}
