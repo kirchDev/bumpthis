@@ -96,6 +96,7 @@ fn affected_history<'a>(
             rows.push((".", state));
         }
     } else {
+        report_import(config, args.component.as_deref())?;
         let (format, component) = args.select(config, "impact").map_err(|mut err| {
             if err.code == "cli.component_required" {
                 err.suggestion = "Supply paths to preview every affected component or component to select one by name.".into();

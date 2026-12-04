@@ -1,7 +1,7 @@
 //! Import declarative release settings without loading external code.
 use super::{Config, Files, RootFile, file_text};
 use bumpthis_core::{Diagnostic, Location};
-use bumpthis_git::TagFormat;
+use bumpthis_git::{StableVersion, TagFormat};
 use serde_json::{Map, Value};
 
 mod release_please;
@@ -79,6 +79,45 @@ fn object<'a>(
         .ok_or_else(|| invalid(name, format!("{key}: expected an object")))
 }
 
+fn plain_release_branch(value: &Value) -> bool {
+    if value.is_string() {
+        return true;
+    }
+    value.as_object().is_some_and(|branch| {
+        branch.get("name").is_some_and(Value::is_string)
+            && branch
+                .keys()
+                .all(|key| matches!(key.as_str(), "name" | "channel"))
+    })
+}
+
+fn default_analysis(value: &Value) -> bool {
+    const ANALYZER: &str = "@semantic-release/commit-analyzer";
+    let Some(plugins) = value.as_array() else {
+        return false;
+    };
+    let mut has_analyzer = false;
+    for plugin in plugins {
+        let name = match plugin.as_array().map(Vec::as_slice) {
+            Some([name]) => name.as_str(),
+            Some([name, options]) if options.as_object().is_some_and(Map::is_empty) => {
+                name.as_str()
+            }
+            _ => plugin.as_str(),
+        };
+        match name {
+            Some(ANALYZER) => has_analyzer = true,
+            Some(
+                "@semantic-release/release-notes-generator"
+                | "@semantic-release/npm"
+                | "@semantic-release/github",
+            ) => {}
+            _ => return false,
+        }
+    }
+    has_analyzer
+}
+
 pub(crate) fn parse(files: &Files) -> Result<Config, Diagnostic> {
     let candidates: Vec<_> = files
         .keys()
@@ -120,7 +159,10 @@ pub(crate) fn parse(files: &Files) -> Result<Config, Diagnostic> {
         _ => serde_json::from_str(text).map_err(|e| invalid(name, e))?,
     };
     let settings = object(name, "release configuration", &doc)?;
-    let mut config = Config::default();
+    let mut config = Config {
+        initial_version: StableVersion::parse("1.0.0").unwrap(),
+        ..Config::default()
+    };
     config.rules.breaking_as_minor_before_one = false;
     if let Some(value) = settings.get("tagFormat") {
         let template = value
@@ -144,6 +186,15 @@ pub(crate) fn parse(files: &Files) -> Result<Config, Diagnostic> {
         let effect = match key.as_str() {
             "tagFormat" => continue,
             "ci" | "debug" | "dryRun" | "repositoryUrl" | "$schema" => Effect::Output,
+            "branches"
+                if value.as_array().map_or_else(
+                    || plain_release_branch(value),
+                    |branches| branches.iter().all(plain_release_branch),
+                ) =>
+            {
+                Effect::Output
+            }
+            "plugins" if default_analysis(value) => Effect::DefaultAnalysis,
             "plugins" => Effect::Plugins,
             _ => Effect::Unknown,
         };
@@ -164,6 +215,7 @@ pub(crate) struct Unmapped {
 
 enum Effect {
     Output,
+    DefaultAnalysis,
     Plugins,
     Unknown,
 }
@@ -179,6 +231,9 @@ impl Unmapped {
         let reason = match effect {
             Effect::Output => {
                 "controls release metadata or execution outside version calculation".into()
+            }
+            Effect::DefaultAnalysis => {
+                "uses the default commit analyzer without custom release rules".into()
             }
             Effect::Unknown => "unsupported setting could change the predicted version".into(),
             Effect::Plugins => {
@@ -203,7 +258,7 @@ impl Unmapped {
             source: source.into(),
             component: component.map(str::to_owned),
             message: format!("{source}: {key}: {reason}"),
-            blocks: !matches!(effect, Effect::Output),
+            blocks: matches!(effect, Effect::Unknown | Effect::Plugins),
         }
     }
 }

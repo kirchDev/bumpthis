@@ -1,6 +1,6 @@
 use std::{io, process::ExitCode};
 
-use crate::repository::RepositoryArgs;
+use crate::repository::{RepositoryArgs, report_import};
 use bumpthis_config::LintTypePolicy;
 use bumpthis_core::{Bump, Diagnostic, Location, VersionStage, lint_message};
 use serde_json::{Value, json};
@@ -120,7 +120,20 @@ fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic>
     let notice = preview.as_ref().and_then(|preview| preview.notice());
     let in_repository = preview.is_some();
     let config = preview.map(|preview| preview.config).unwrap_or_default();
-    let (format, component) = repo.select(&config, "lint")?;
+    let blocker = report_import(&config, repo.component.as_deref()).err();
+    if let Some(finding) = &blocker {
+        eprintln!("{}", finding.message);
+    }
+    let (format, component) =
+        if blocker.is_some() && repo.component.is_none() && config.components.len() > 1 {
+            // With no single component context, lint against the repository-wide rules.
+            (
+                bumpthis_git::TagFormat::for_component(None, Some(&config.tag_template))?,
+                None,
+            )
+        } else {
+            repo.select(&config, "lint")?
+        };
     let warning = match apply_type_policy(warning, config.lint_type_policy) {
         Ok(warning) => warning,
         Err(finding) => return Ok(LintReport::Invalid(finding)),

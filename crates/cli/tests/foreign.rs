@@ -18,7 +18,14 @@ fn semantic_release_sources_select_the_release_tag() {
         let repo = Repo::new();
         fs::write(repo.0.join(name), contents).unwrap();
         repo.git(&["add", "."]);
-        repo.commit("chore: configure");
+        repo.commit("feat: start");
+        let first = repo.run("next", &[]);
+        assert!(first.status.success(), "{name}: {first:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&first.stdout).trim_end(),
+            "1.0.0 (minor)",
+            "{name}"
+        );
         repo.git(&["tag", "rel-2.3.4"]);
         repo.commit("fix: adjust");
         for (command, expected) in [
@@ -143,6 +150,43 @@ fn competing_sources_need_an_explicit_choice_and_native_config_wins() {
 fn unmapped_settings_report_their_source_and_effect_on_prediction() {
     for (name, contents, succeeds, keys) in [
         (
+            ".releaserc.json",
+            r#"{"branches":["main"],"plugins":["@semantic-release/commit-analyzer","@semantic-release/release-notes-generator","@semantic-release/github"]}"#,
+            true,
+            vec!["branches", "plugins"],
+        ),
+        (".releaserc", "branches: [main]", true, vec!["branches"]),
+        (
+            ".releaserc",
+            "branches: [{name: main}, {name: next, channel: next}]",
+            true,
+            vec!["branches"],
+        ),
+        (
+            ".releaserc",
+            "branches: [main, {name: beta, prerelease: true}]",
+            false,
+            vec!["branches"],
+        ),
+        (
+            ".releaserc",
+            "branches: [{name: stable, range: 1.x}]",
+            false,
+            vec!["branches"],
+        ),
+        (
+            ".releaserc.json",
+            r#"{"plugins":[["@semantic-release/commit-analyzer",{"releaseRules":[{"type":"docs","release":"major"}]}]]}"#,
+            false,
+            vec!["plugins", "@semantic-release/commit-analyzer"],
+        ),
+        (
+            ".releaserc",
+            "plugins: [custom-analyzer]",
+            false,
+            vec!["plugins", "custom-analyzer"],
+        ),
+        (
             ".releaserc",
             "dryRun: true\nrepositoryUrl: example",
             true,
@@ -246,5 +290,36 @@ fn dynamic_tag_templates_cannot_silently_select_a_first_release() {
                 .unwrap()
                 .contains("tagFormat")
         );
+    }
+}
+
+#[test]
+fn prediction_blockers_still_allow_title_lint_and_a_doctor_report() {
+    for (name, contents) in [
+        (".releaserc", "plugins: [custom-analyzer]"),
+        (
+            "release-please-config.json",
+            r#"{"packages":{"one":{},"two":{}},"plugins":[{"type":"linked-versions"}]}"#,
+        ),
+    ] {
+        let repo = Repo::new();
+        fs::write(repo.0.join(name), contents).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        let lint = repo.run("lint", &["feat(cli): add x", "--json"]);
+        assert!(lint.status.success(), "{name}: {lint:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&lint.stdout).unwrap();
+        assert_eq!(doc["data"]["valid"], true);
+        assert!(String::from_utf8_lossy(&lint.stderr).contains("plugins"));
+        let doctor = repo.run("doctor", &["--json"]);
+        assert_eq!(doctor.status.code(), Some(1), "{name}: {doctor:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        assert_eq!(doc["ok"], true);
+        assert_eq!(
+            doc["data"]["findings"][0]["code"],
+            "config.unsupported_setting"
+        );
+        assert_eq!(doc["data"]["findings"][0]["location"]["value"], name);
+        assert!(!doc["data"]["unavailable"].as_array().unwrap().is_empty());
     }
 }

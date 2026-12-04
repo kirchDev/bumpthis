@@ -542,6 +542,10 @@ fn lint_title_matches_cli_findings_and_version_context() {
     let repo = Repo::new();
     repo.commit("chore: base");
     repo.git(&["tag", "v2.0.0"]);
+    let blocked = Repo::new();
+    std::fs::write(blocked.0.join(".releaserc"), "plugins: [custom-analyzer]").unwrap();
+    blocked.git(&["add", "."]);
+    blocked.commit("chore: configure");
     let outside = Repo::new();
     let standalone = outside.0.with_extension("standalone");
     std::fs::create_dir(&standalone).unwrap();
@@ -560,6 +564,7 @@ fn lint_title_matches_cli_findings_and_version_context() {
     let breaking = "feat: replace parser\n\nBREAKING CHANGE: remove old API";
     for (title, path, valid) in [
         (breaking, &repo.0, true),
+        (breaking, &blocked.0, true),
         (breaking, &outside.0, true),
         (breaking, &standalone, true),
         ("feat(api)!:search", &repo.0, false),

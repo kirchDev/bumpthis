@@ -2,11 +2,12 @@ use bumpthis_config::{Component, Config};
 use bumpthis_core::{BumpReport, Diagnostic, Location};
 use bumpthis_git::{ReleaseState, StableVersion, VersionLine};
 
-use crate::repository::RepositoryArgs;
+use crate::repository::{RepositoryArgs, report_import};
 
 pub fn predict(args: RepositoryArgs, command: &str) -> Result<Prediction, Diagnostic> {
     let preview = bumpthis_config::load_preview_from(&args.path, args.config_source.as_deref())?;
     let line = args.maintenance.resolve(&args.path, &preview.config)?;
+    report_import(&preview.config, args.component.as_deref())?;
     let (format, component) = args.select(&preview.config, command)?;
     let state = args.selected_history(&preview.config, &format, component, line.as_ref())?;
     if let Some(notice) = preview.notice() {

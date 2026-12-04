@@ -132,7 +132,6 @@ impl RepositoryArgs {
         config: &'a Config,
         command: &str,
     ) -> Result<(TagFormat, Option<&'a Component>), Diagnostic> {
-        report_import(config, self.component.as_deref())?;
         let component = select_component(config, self.component.as_deref(), command)?;
         match component {
             Some((name, settings)) => Ok((

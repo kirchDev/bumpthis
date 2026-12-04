@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
-use crate::{lint::print_warning, repository::RepositoryArgs};
+use crate::{
+    lint::print_warning,
+    repository::{RepositoryArgs, report_import},
+};
 use bumpthis_core::{Bump, Diagnostic, Location, Rule, lint_message};
 use bumpthis_git::{TagFormat, reachable_tags};
 
@@ -20,13 +23,18 @@ fn inspect(args: RepositoryArgs) -> Result<Report, Diagnostic> {
     let preview = match bumpthis_config::load_preview_from(
         &args.path,
         args.config_source.as_deref(),
-    ) {
+    )
+    .and_then(|preview| {
+        report_import(&preview.config, args.component.as_deref())?;
+        Ok(preview)
+    }) {
         Ok(preview) => preview,
         Err(mut finding)
             if matches!(
                 finding.code,
                 "config.discovery_failed"
                     | "config.ambiguous_tag_family"
+                    | "config.unsupported_setting"
                     | "config.invalid_document"
                     | "config.invalid_setting"
                     | "config.invalid_encoding"
