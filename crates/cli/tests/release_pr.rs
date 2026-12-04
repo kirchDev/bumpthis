@@ -53,6 +53,7 @@ root=${0%/bin/git}
 export GIT_ALLOW_PROTOCOL=file
 export PATH=${PATH#*:}
 case " $* " in
+  *" fetch "*) echo fetch >> "$root/fetches" ;;
   *" push "*)
     if [ -f "$root/racing-head" ]; then
       git -C "$root" update-ref refs/heads/bumpthis/release/main "$(cat "$root/racing-head")"
@@ -172,6 +173,16 @@ exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
         );
 
         let previous = repo.git(&["rev-parse", head]);
+        repo.commit("fix: pending refresh");
+        fs::write(repo.0.join("edited-title"), "").unwrap();
+        let edited = run();
+        assert!(!edited.status.success());
+        assert!(
+            String::from_utf8_lossy(&edited.stderr)
+                .contains("manual edit to the managed pull request")
+        );
+        assert_eq!(repo.git(&["rev-parse", head]), previous);
+
         repo.git(&["update-ref", &format!("refs/heads/{head}"), "main"]);
         let manual = run();
         assert!(!manual.status.success());
@@ -243,6 +254,60 @@ exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
         assert!(
             repo.git(&["show", &format!("{frozen}:CHANGELOG.md")])
                 .contains(marker)
+        );
+    }
+
+    #[test]
+    fn refresh_waits_for_the_forge_to_report_the_published_head() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: introduce widget");
+        let path = mock_forge(&repo);
+        let run = || release(&repo, &path);
+        let first = run();
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let head = "bumpthis/release/main";
+        fs::write(repo.0.join("lag-from"), repo.git(&["rev-parse", head])).unwrap();
+        // A refresh first sees lag after the push. Subsequent invocations see it on entry.
+        for (target_change, stale_reads, times_out) in [
+            (Some("fix: refresh widget"), 4, false),
+            (None, 4, false),
+            (None, 99, true),
+        ] {
+            if let Some(message) = target_change {
+                repo.commit(message);
+            }
+            fs::write(repo.0.join("stale-reads"), stale_reads.to_string()).unwrap();
+            fs::write(repo.0.join("fetches"), "").unwrap();
+            let out = run();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if times_out {
+                assert!(!out.status.success());
+                assert!(stderr.contains("release.forge_head_lag"), "{stderr}");
+            } else {
+                assert!(out.status.success(), "{stderr}");
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout).trim(),
+                    "Release pull request #17 is open."
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(repo.0.join("fetches")).unwrap(),
+                "fetch\n"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(repo.0.join("creates")).unwrap(),
+            "create\n"
         );
     }
 

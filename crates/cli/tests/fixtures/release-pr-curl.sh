@@ -12,7 +12,19 @@ done
 payload=$(cat)
 pull() {
   sha=$(git -C "$root" rev-parse refs/heads/bumpthis/release/main)
-  printf '{"number":17,"title":"chore: release main","body":"Managed by bumpthis for main.","state":"%s","head":{"ref":"bumpthis/release/main","sha":"%s","repo":{"full_name":"org/repo"}},"base":{"ref":"main"}}' "$1" "$sha"
+  if [ -f "$root/lag-from" ] && [ "$sha" != "$(cat "$root/lag-from")" ]; then
+    reads=$(cat "$root/stale-reads")
+    if [ "$reads" -gt 0 ]; then
+      sha=$(cat "$root/lag-from")
+      echo $((reads - 1)) > "$root/stale-reads"
+    fi
+  fi
+  title='chore: release main'
+  if [ -f "$root/edited-title" ]; then
+    title='Hand-edited release'
+    rm "$root/edited-title"
+  fi
+  printf '{"number":17,"title":"%s","body":"Managed by bumpthis for main.","state":"%s","head":{"ref":"bumpthis/release/main","sha":"%s","repo":{"full_name":"org/repo"}},"base":{"ref":"main"}}' "$title" "$1" "$sha"
 }
 case "$method $url" in
   'GET https://api.github.com/repos/org/repo') printf '{"permissions":{"push":true}}' ;;

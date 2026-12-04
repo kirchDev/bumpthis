@@ -4,9 +4,9 @@ mod summaries;
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{
     BitbucketCloud, BitbucketToken, Branch, Capability, Error, GitHub, GitLab, GitLabToken, Gitea,
-    GiteaToken, ReleasePulls, Repository, Token,
+    GiteaToken, ObjectId, PullRequest, ReleasePulls, Repository, Token,
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, thread, time::Duration};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Provider {
@@ -116,6 +116,39 @@ fn today() -> Result<String, Diagnostic> {
     Ok(format!("{y:04}-{m:02}-{d:02}"))
 }
 
+enum PullObservation {
+    Current(Option<PullRequest>),
+    RefsChanged,
+}
+
+fn read_current_pull(
+    expected: Option<&ObjectId>,
+    read_pull: impl Fn() -> Result<Option<PullRequest>, Error>,
+    refs_current: impl Fn() -> Result<bool, Error>,
+) -> Result<PullObservation, Diagnostic> {
+    let mut backoff_ms = [100, 200, 400, 800, 1600, 2000].into_iter();
+    loop {
+        let pull = read_pull().map_err(forge_error)?;
+        if !refs_current().map_err(forge_error)? {
+            return Ok(PullObservation::RefsChanged);
+        }
+        if pull
+            .as_ref()
+            .is_none_or(|pr| Some(&pr.head_oid) == expected)
+        {
+            return Ok(PullObservation::Current(pull));
+        }
+        let Some(delay) = backoff_ms.next() else {
+            return Err(Diagnostic::new(
+                "release.forge_head_lag",
+                "The forge still reports a pull request head that differs from the managed Git ref.",
+                "Retry after the forge refreshes the pull request.",
+            ));
+        };
+        thread::sleep(Duration::from_millis(delay));
+    }
+}
+
 pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     if !args.write {
         return Err(Diagnostic::new(
@@ -151,16 +184,22 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         let Some(snapshot) = remote.capture(&base, &head).map_err(forge_error)? else {
             continue;
         };
-        let pull = client.open_pull(&head, &base).map_err(forge_error)?;
-        if let Some(pr) = &pull {
-            if Some(&pr.head_oid) != snapshot.previous.as_ref() {
-                continue;
-            }
-            if pr.title != title || pr.body != body {
-                return Err(forge_error(Error::Invalid(
-                    "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
-                )));
-            }
+        let observe = |expected: Option<&ObjectId>| {
+            read_current_pull(
+                expected,
+                || client.open_pull(&head, &base),
+                || snapshot.current(&remote, expected),
+            )
+        };
+        let PullObservation::Current(pull) = observe(snapshot.previous.as_ref())? else {
+            continue;
+        };
+        if let Some(pr) = &pull
+            && (pr.title != title || pr.body != body)
+        {
+            return Err(forge_error(Error::Invalid(
+                "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
+            )));
         }
         let edits = plan::edits(
             &snapshot,
@@ -220,21 +259,12 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             };
             ("open", Some(number), Some(commit))
         };
-        if !snapshot
-            .current(&remote, expected.as_ref())
-            .map_err(forge_error)?
-        {
+        let PullObservation::Current(visible) = observe(expected.as_ref())? else {
             continue;
-        }
+        };
         // A simultaneous close/create may have won between the Git and API writes.
-        let visible = client.open_pull(&head, &base).map_err(forge_error)?;
-        if state == "open" {
-            if !visible.is_some_and(|pr| {
-                Some(pr.number) == number && Some(&pr.head_oid) == expected.as_ref()
-            }) {
-                continue;
-            }
-        } else if visible.is_some() {
+        let expected_number = if state == "open" { number } else { None };
+        if visible.map(|pr| pr.number) != expected_number {
             continue;
         }
         if json {
