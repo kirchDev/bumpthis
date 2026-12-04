@@ -81,6 +81,9 @@ pub(super) fn fast_forward(
     token: &Token,
     username: &str,
 ) -> Result<(), Error> {
+    if username.is_empty() || username.chars().any(char::is_control) {
+        return Err(Error::InvalidResponse);
+    }
     transfer("https", url, branch, target, token, username)
 }
 

@@ -60,6 +60,16 @@ fn selects_one_normalized_repository_or_requires_an_override() {
             None,
             Some("gitlab.com/org/sub/repo"),
         ),
+        (
+            vec![("origin", "git@codeberg.org:Team/Repo.git")],
+            None,
+            Some("codeberg.org/team/repo"),
+        ),
+        (
+            vec![("origin", "https://forge.test:8443/Team/Repo.git")],
+            None,
+            Some("forge.test:8443/team/repo"),
+        ),
         (vec![https, fork], None, None),
         (vec![https, ("origin", fork.1)], None, None),
         (

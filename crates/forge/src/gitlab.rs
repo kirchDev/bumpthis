@@ -9,8 +9,6 @@ use serde_json::json;
 #[cfg(test)]
 mod tests;
 
-use crate::push;
-
 /// A GitLab access token bound independently to a trusted HTTPS host.
 pub struct GitLabToken(Token);
 
@@ -46,6 +44,7 @@ impl GitLab {
                 format!("{base}/projects/{}", encode(&repository.project)),
                 token.0,
                 "Accept: application/json",
+                "Bearer",
             ),
             repository,
         })
@@ -103,18 +102,10 @@ impl GitLab {
                 }
                 // GitLab's branches API creates refs. Advancing an existing ref uses
                 // Git's non-forced push, which also checks races on the server.
-                let url = project
-                    .http_url_to_repo
-                    .as_deref()
-                    .ok_or(Error::InvalidResponse)?;
-                let checked = validated_base(url, &self.repository.host, None)?;
-                if !checked
-                    .to_ascii_lowercase()
-                    .ends_with(&format!("/{}.git", self.repository.project))
-                {
-                    return Err(Error::InvalidResponse);
-                }
-                push::fast_forward(checked, name, target, &self.api.token, "oauth2")?;
+                let url = self
+                    .repository
+                    .checked_clone_url(project.http_url_to_repo.as_deref())?;
+                crate::push::fast_forward(url, name, target, &self.api.token, "oauth2")?;
             }
         } else {
             let created: RepositoryBranch = self.api.request(

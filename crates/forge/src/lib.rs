@@ -1,4 +1,4 @@
-//! Shared release-forge operations for GitHub, GitLab and Bitbucket Cloud.
+//! Shared release-forge operations for GitHub, GitLab, Bitbucket Cloud, Forgejo and Gitea.
 //!
 //! Online callers select a repository from Git (optionally naming a remote) or
 //! supply a host and project with [`Repository::new`]. Bind the environment
@@ -35,15 +35,38 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! ## Forgejo and Gitea
+//!
+//! Use [`Gitea::new`] with [`GiteaToken::from_env`]. Set `GITEA_TOKEN` to a
+//! personal access token for the trusted host. Supply an owner/repository
+//! relative to the instance. The default base is `https://<host>/api/v1`.
+//! Pass the complete HTTPS API base for a custom mount point.
+//!
+//! | Service | API base | Pull requests | Managed branches | Releases by tag |
+//! | --- | --- | --- | --- | --- |
+//! | Codeberg | `https://codeberg.org/api/v1` | Read, create, update | Create, fast-forward | Look up, create |
+//! | Self-hosted Forgejo | e.g. `https://forge.example/git/api/v1` | Read, create, update | Create, fast-forward | Look up, create |
+//! | Self-hosted Gitea | e.g. `https://gitea.example:8443/api/v1` | Read, create, update | Create, fast-forward | Look up, create |
+//!
+//! Each instance reports its repository features and push permission. Disabled
+//! PRs or releases remove the corresponding capabilities. Archived repositories
+//! and mirrors allow reads. The server enforces token scopes and branch protection.
+//! To advance an existing branch the adapter reads the token owner's login
+//! from `GET /user` and makes a non-forced Git push to the repository's HTTPS
+//! clone URL. The token must permit those operations.
 mod bitbucket;
+mod gitea;
 mod github;
 mod gitlab;
 mod http;
 mod push;
 mod refs;
+mod repo_api;
 mod repository;
 
 pub use bitbucket::{BitbucketCloud, BitbucketToken};
+pub use gitea::{Gitea, GiteaToken};
 pub use github::GitHub;
 pub use gitlab::{GitLab, GitLabToken};
 pub use http::Token;

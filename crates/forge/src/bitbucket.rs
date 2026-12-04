@@ -38,7 +38,7 @@ impl BitbucketCloud {
         }
         let endpoint = format!("{REPOSITORIES}/{}", repository.project);
         Ok(Self {
-            api: Rest::new(endpoint, token.0, "Accept: application/json"),
+            api: Rest::new(endpoint, token.0, "Accept: application/json", "Bearer"),
             repository,
         })
     }

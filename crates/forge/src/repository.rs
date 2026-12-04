@@ -93,6 +93,18 @@ impl Repository {
         Ok(first)
     }
 
+    pub(crate) fn checked_clone_url<'a>(&self, url: Option<&'a str>) -> Result<&'a str, Error> {
+        let url =
+            crate::http::validated_base(url.ok_or(Error::InvalidResponse)?, &self.host, None)?;
+        if !url
+            .to_ascii_lowercase()
+            .ends_with(&format!("/{}.git", self.project))
+        {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(url)
+    }
+
     pub fn host(&self) -> &str {
         &self.host
     }

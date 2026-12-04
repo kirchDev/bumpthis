@@ -16,7 +16,10 @@ pub(super) trait Http {
     ) -> Result<(u16, Vec<u8>), Error>;
 }
 
-struct Curl(&'static str);
+struct Curl {
+    accept: &'static str,
+    auth_scheme: &'static str,
+}
 
 impl Http for Curl {
     fn send(
@@ -26,10 +29,10 @@ impl Http for Curl {
         token: &Token,
         body: Option<&Value>,
     ) -> Result<(u16, Vec<u8>), Error> {
-        // Both the bearer and potentially large release notes travel on stdin.
+        // Both the credential and potentially large release notes travel on stdin.
         // JSON string quoting is also valid curl config quoting for these
         // values: the token has no controls and the body is serialized JSON.
-        let header = format!("Authorization: Bearer {}", token.secret);
+        let header = format!("Authorization: {} {}", self.auth_scheme, token.secret);
         let mut config = format!("header = {}\n", Value::String(header));
         if let Some(body) = body {
             config.push_str(&format!(
@@ -42,6 +45,7 @@ impl Http for Curl {
             .env_remove("GH_TOKEN")
             .env_remove("GITLAB_TOKEN")
             .env_remove("BITBUCKET_TOKEN")
+            .env_remove("GITEA_TOKEN")
             .args([
                 "--disable",
                 "--silent",
@@ -53,7 +57,7 @@ impl Http for Curl {
                 "--request",
                 method,
                 "--header",
-                self.0,
+                self.accept,
                 "--header",
                 "Content-Type: application/json",
                 "--config",
@@ -130,11 +134,19 @@ pub(super) struct Rest {
 }
 
 impl Rest {
-    pub(super) fn new(endpoint: String, token: Token, accept: &'static str) -> Self {
+    pub(super) fn new(
+        endpoint: String,
+        token: Token,
+        accept: &'static str,
+        auth_scheme: &'static str,
+    ) -> Self {
         Self {
             endpoint,
             token,
-            http: Box::new(Curl(accept)),
+            http: Box::new(Curl {
+                accept,
+                auth_scheme,
+            }),
         }
     }
 

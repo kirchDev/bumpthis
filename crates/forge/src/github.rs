@@ -2,6 +2,7 @@ use crate::{
     Applied, Branch, Capability, Change, Error, Forge, ObjectId, PullRequest, Release, Repository,
     Tag, Token,
     http::{Rest, encode, validated_base},
+    repo_api::PullResponse,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,49 +41,13 @@ impl GitHub {
         )?;
         let endpoint = format!("{base}/repos/{}", repository.project);
         Ok(Self {
-            api: Rest::new(endpoint, token, "Accept: application/vnd.github+json"),
+            api: Rest::new(
+                endpoint,
+                token,
+                "Accept: application/vnd.github+json",
+                "Bearer",
+            ),
             repository,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-struct GitHubPull {
-    number: u64,
-    title: String,
-    body: Option<String>,
-    state: String,
-    merged_at: Option<String>,
-    head: Head,
-    base: BranchRef,
-}
-
-#[derive(Deserialize)]
-struct Head {
-    r#ref: String,
-    sha: String,
-    repo: Option<SourceRepo>,
-}
-#[derive(Deserialize)]
-struct SourceRepo {
-    full_name: String,
-}
-#[derive(Deserialize)]
-struct BranchRef {
-    r#ref: String,
-}
-
-impl GitHubPull {
-    fn metadata(self) -> Result<PullRequest, Error> {
-        Ok(PullRequest {
-            number: self.number,
-            title: self.title,
-            body: self.body.unwrap_or_default(),
-            state: self.state,
-            merged: self.merged_at.is_some(),
-            head: self.head.r#ref,
-            head_oid: ObjectId::new(&self.head.sha)?,
-            base: self.base.r#ref,
         })
     }
 }
@@ -136,31 +101,6 @@ impl GitHub {
         }
     }
 
-    fn release(
-        &self,
-        tag: &Tag,
-        target: &ObjectId,
-        name: &str,
-        body: &str,
-    ) -> Result<Applied, Error> {
-        let existing = self.release_by_tag(tag)?;
-        self.verify_release_target(tag, target, existing.is_none())?;
-        if let Some(existing) = existing {
-            return Ok(Applied::Release(existing));
-        }
-        let payload = json!({
-            "tag_name": tag.as_str(),
-            "target_commitish": target.as_str(),
-            "name": name,
-            "body": body
-        });
-        let release: GitHubRelease = self.api.request("POST", "/releases", Some(&payload))?;
-        let release = release.metadata(tag)?;
-        // A tag created between the lookup and POST takes precedence over target_commitish.
-        self.verify_release_target(tag, target, false)?;
-        Ok(Applied::Release(release))
-    }
-
     fn managed_pull(
         &self,
         head: &Branch,
@@ -174,34 +114,12 @@ impl GitHub {
             "/pulls?state=open&head={filter}&base={}",
             encode(base.as_str())
         );
-        let pulls: Vec<GitHubPull> = self.api.request("GET", &path, None)?;
-        let mut matching = pulls.into_iter().filter(|pr| {
-            pr.head.r#ref == head.as_str()
-                && pr.base.r#ref == base.as_str()
-                && pr.state == "open"
-                && pr
-                    .head
-                    .repo
-                    .as_ref()
-                    .is_some_and(|r| r.full_name.eq_ignore_ascii_case(&self.repository.project))
-        });
-        let pull = match matching.next() {
-            Some(_) if matching.next().is_some() => {
-                return Err(Error::Invalid("Ambiguous managed pull request"));
-            }
-            Some(pr) if pr.title == title && pr.body.as_deref().unwrap_or_default() == body => pr,
-            Some(pr) => self.api.request(
-                "PATCH",
-                &format!("/pulls/{}", pr.number),
-                Some(&json!({"title":title,"body":body})),
-            )?,
-            None => self.api.request(
-                "POST",
-                "/pulls",
-                Some(&json!({"head":head.as_str(),"base":base.as_str(),"title":title,"body":body})),
-            )?,
-        };
-        Ok(Applied::PullRequest(pull.metadata()?))
+        let pulls: Vec<PullResponse> = self.api.request("GET", &path, None)?;
+        let mut existing = None;
+        for pr in pulls {
+            pr.select(&mut existing, &self.repository.project, head, base)?;
+        }
+        self.api.reconcile_pull(existing, head, base, title, body)
     }
 
     fn branch(&self, name: &Branch, target: &ObjectId) -> Result<Applied, Error> {
@@ -234,29 +152,6 @@ impl GitHub {
             }
         }
         Ok(Applied::Branch)
-    }
-}
-
-#[derive(Deserialize)]
-struct GitHubRelease {
-    id: u64,
-    tag_name: String,
-    name: Option<String>,
-    body: Option<String>,
-}
-
-impl GitHubRelease {
-    fn metadata(self, expected: &Tag) -> Result<Release, Error> {
-        let tag = Tag::new(&self.tag_name)?;
-        if tag != *expected {
-            return Err(Error::InvalidResponse);
-        }
-        Ok(Release {
-            id: Some(self.id),
-            tag,
-            name: self.name.unwrap_or_default(),
-            body: self.body.unwrap_or_default(),
-        })
     }
 }
 
@@ -311,7 +206,11 @@ impl Forge for GitHub {
                     target,
                     name,
                     body,
-                } => self.release(tag, target, name, body),
+                } => self
+                    .api
+                    .ensure_release(tag, target, name, body, |allow_missing| {
+                        self.verify_release_target(tag, target, allow_missing)
+                    }),
                 Change::Branch { name, target } => self.branch(name, target),
                 Change::PullRequest {
                     head,
@@ -324,16 +223,10 @@ impl Forge for GitHub {
     }
 
     fn release_by_tag(&self, tag: &Tag) -> Result<Option<Release>, Error> {
-        self.api
-            .lookup::<GitHubRelease>(&format!("/releases/tags/{}", encode(tag.as_str())))?
-            .map(|r| r.metadata(tag))
-            .transpose()
+        self.api.release_by_tag(tag)
     }
 
     fn pull_request(&self, number: u64) -> Result<Option<PullRequest>, Error> {
-        self.api
-            .lookup::<GitHubPull>(&format!("/pulls/{number}"))?
-            .map(GitHubPull::metadata)
-            .transpose()
+        self.api.pull(number)
     }
 }
