@@ -1,17 +1,18 @@
-use bumpthis_config::Config;
+use bumpthis_config::{Component, Config};
 use bumpthis_core::{BumpReport, Diagnostic, Location};
 use bumpthis_git::{ReleaseState, StableVersion, VersionLine};
 
 use crate::repository::RepositoryArgs;
 
 pub fn predict(args: RepositoryArgs, command: &str) -> Result<Prediction, Diagnostic> {
-    let preview = bumpthis_config::load_preview(&args.path)?;
+    let preview = bumpthis_config::load_preview_from(&args.path, args.config_source.as_deref())?;
     let line = args.maintenance.resolve(&args.path, &preview.config)?;
-    let state = args.history(&preview.config, command, line.as_ref())?;
+    let (format, component) = args.select(&preview.config, command)?;
+    let state = args.selected_history(&preview.config, &format, component, line.as_ref())?;
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    let prediction = Prediction::from_state(state, &preview.config);
+    let prediction = Prediction::from_state(state, &preview.config, component);
     prediction.check_line(line.as_ref())?;
     Ok(prediction)
 }
@@ -23,10 +24,10 @@ pub struct Prediction {
 }
 
 impl Prediction {
-    pub fn from_state(state: ReleaseState, config: &Config) -> Self {
+    pub fn from_state(state: ReleaseState, config: &Config, component: Option<&Component>) -> Self {
         let current =
             StableVersion::parse(state.current_version()).expect("validated release version");
-        let report = state.bump(current.stage(), &config.rules);
+        let report = state.bump(current.stage(), config.rules_for(component));
         let version = state.next_version(
             current.bumped(report.bump),
             Some(config.initial_version.clone()),

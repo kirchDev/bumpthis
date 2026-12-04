@@ -6,7 +6,10 @@ use bumpthis_git::{TagFormat, reachable_tags};
 
 pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
     let mut report = Report::default();
-    let preview = match bumpthis_config::load_preview(&args.path) {
+    let preview = match bumpthis_config::load_preview_from(
+        &args.path,
+        args.config_source.as_deref(),
+    ) {
         Ok(preview) => preview,
         Err(mut finding)
             if matches!(
@@ -60,7 +63,8 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
     let line = args.maintenance.resolve(&args.path, &preview.config)?;
     match args.selected_history(&preview.config, &format, component, line.as_ref()) {
         Ok(state) => {
-            let prediction = crate::prediction::Prediction::from_state(state, &preview.config);
+            let prediction =
+                crate::prediction::Prediction::from_state(state, &preview.config, component);
             if let Err(finding) = prediction.check_line(line.as_ref()) {
                 report.findings.push(finding);
             }

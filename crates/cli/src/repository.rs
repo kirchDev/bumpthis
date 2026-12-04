@@ -8,6 +8,9 @@ use bumpthis_git::{
 
 #[derive(clap::Args)]
 pub struct RepositoryArgs {
+    /// Foreign configuration filename to import when several sources exist.
+    #[arg(long, value_name = "FILENAME")]
+    pub config_source: Option<String>,
     /// Repository to inspect.
     #[arg(long, default_value = ".")]
     pub path: PathBuf,
@@ -21,6 +24,7 @@ pub struct RepositoryArgs {
 impl From<bumpthis_mcp::RepositoryRequest> for RepositoryArgs {
     fn from(request: bumpthis_mcp::RepositoryRequest) -> Self {
         Self {
+            config_source: None,
             path: request.path,
             component: request.component,
             maintenance: LineArgs {
@@ -89,6 +93,13 @@ impl LineArgs {
     }
 }
 
+pub fn report_import(config: &Config, component: Option<&str>) -> Result<(), Diagnostic> {
+    if let Some(notice) = config.import_notice(component)? {
+        eprintln!("{notice}");
+    }
+    Ok(())
+}
+
 fn select_component<'a>(
     config: &'a Config,
     requested: Option<&str>,
@@ -121,6 +132,7 @@ impl RepositoryArgs {
         config: &'a Config,
         command: &str,
     ) -> Result<(TagFormat, Option<&'a Component>), Diagnostic> {
+        report_import(config, self.component.as_deref())?;
         let component = select_component(config, self.component.as_deref(), command)?;
         match component {
             Some((name, settings)) => Ok((
@@ -132,16 +144,6 @@ impl RepositoryArgs {
                 None,
             )),
         }
-    }
-
-    pub fn history(
-        &self,
-        config: &Config,
-        command: &str,
-        line: Option<&VersionLine>,
-    ) -> Result<ReleaseState, Diagnostic> {
-        let (format, component) = self.select(config, command)?;
-        self.selected_history(config, &format, component, line)
     }
 
     pub fn selected_history(

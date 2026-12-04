@@ -131,6 +131,7 @@ fn main() -> ExitCode {
             |request| next::document(request.into()),
             |path| {
                 explain::document(repository::RepositoryArgs {
+                    config_source: None,
                     path,
                     component: None,
                     maintenance: repository::LineArgs {

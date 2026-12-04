@@ -10,6 +10,9 @@ use crate::{
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Foreign configuration filename to import when several sources exist.
+    #[arg(long, value_name = "FILENAME")]
+    pub config_source: Option<String>,
     /// Repository to inspect.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -18,21 +21,25 @@ pub struct Args {
 }
 
 pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
-    let preview = bumpthis_config::load_preview(&args.path)?;
+    let preview = bumpthis_config::load_preview_from(&args.path, args.config_source.as_deref())?;
     let config = &preview.config;
+    crate::repository::report_import(config, None)?;
     let line = args.maintenance.resolve(&args.path, config)?;
     let mut predictions = Vec::new();
     let mut unassigned = BTreeSet::new();
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
         let state = read_release_state_in_line(&args.path, &format, line.as_ref())?;
-        predictions.push((".", Prediction::from_state(state, config)));
+        predictions.push((".", Prediction::from_state(state, config, None)));
     } else {
         let mut history = component_history(&args.path, config)?;
         for (name, settings) in &config.components {
             let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
             let state = history.read_in_line(&format, &settings.path, line.as_ref())?;
-            predictions.push((name.as_str(), Prediction::from_state(state, config)));
+            predictions.push((
+                name.as_str(),
+                Prediction::from_state(state, config, Some(settings)),
+            ));
         }
         unassigned = history.unassigned().clone();
     }

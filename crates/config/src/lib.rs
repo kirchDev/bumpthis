@@ -1,5 +1,6 @@
 //! Repository settings shared by previews and release writes.
 
+mod foreign;
 mod settings;
 pub mod version_files;
 
@@ -26,9 +27,11 @@ impl Preview {
     }
 }
 
-fn working_files(root: &Path) -> Result<BTreeMap<String, RootFile>, Diagnostic> {
+type Files = BTreeMap<String, RootFile>;
+
+fn working_files(root: &Path, names: &[&str]) -> Result<Files, Diagnostic> {
     let mut files = BTreeMap::new();
-    for name in NAMES {
+    for &name in names {
         let path = root.join(name);
         let read_error = |e: io::Error| {
             Diagnostic::new(
@@ -53,10 +56,13 @@ fn working_files(root: &Path) -> Result<BTreeMap<String, RootFile>, Diagnostic> 
     Ok(files)
 }
 
-fn parse(files: &BTreeMap<String, RootFile>) -> Result<Config, Diagnostic> {
+fn parse(files: &Files) -> Result<Config, Diagnostic> {
     let Some((name, data)) = files.first_key_value() else {
         return Ok(Config::default());
     };
+    if !NAMES.contains(&name.as_str()) {
+        return foreign::parse(files);
+    }
     if files.len() > 1 {
         let names = files
             .keys()
@@ -79,22 +85,7 @@ fn parse(files: &BTreeMap<String, RootFile>) -> Result<Config, Diagnostic> {
         )
         .at(file())
     };
-    let RootFile::Regular(data) = data else {
-        return Err(Diagnostic::new(
-            "config.non_regular_file",
-            "expected a regular file",
-            "Replace this entry with a regular configuration file.",
-        )
-        .at(file()));
-    };
-    let text = str::from_utf8(data).map_err(|e| {
-        Diagnostic::new(
-            "config.invalid_encoding",
-            e.to_string(),
-            "Save the configuration file as UTF-8.",
-        )
-        .at(file())
-    })?;
+    let text = file_text(name, data)?;
     let settings: Settings = match name.as_str() {
         "bumpthis.toml" => toml::from_str(text).map_err(|e| syntax(e.to_string()))?,
         "bumpthis.yaml" => serde_yaml_ng::from_str(text).map_err(|e| syntax(e.to_string()))?,
@@ -110,23 +101,71 @@ fn parse(files: &BTreeMap<String, RootFile>) -> Result<Config, Diagnostic> {
     settings.resolve().map_err(|e| e.at(file()))
 }
 
+fn file_text<'a>(name: &str, data: &'a RootFile) -> Result<&'a str, Diagnostic> {
+    let file = || Location::File(name.into());
+    let RootFile::Regular(data) = data else {
+        return Err(Diagnostic::new(
+            "config.non_regular_file",
+            "expected a regular file",
+            "Replace this entry with a regular configuration file.",
+        )
+        .at(file()));
+    };
+    str::from_utf8(data).map_err(|e| {
+        Diagnostic::new(
+            "config.invalid_encoding",
+            e.to_string(),
+            "Save the configuration file as UTF-8.",
+        )
+        .at(file())
+    })
+}
+
 /// Load the repository-root working copy from any directory in the work tree.
 pub fn load_preview(directory: &Path) -> Result<Preview, Diagnostic> {
-    preview_at_root(&worktree_root(directory)?)
+    load_preview_from(directory, None)
+}
+
+pub fn load_preview_from(directory: &Path, source: Option<&str>) -> Result<Preview, Diagnostic> {
+    preview_at_root(&worktree_root(directory)?, source)
 }
 
 /// A standalone message has no repository settings. Discovery and config errors still propagate.
 pub fn discover_preview(directory: &Path) -> Result<Option<Preview>, Diagnostic> {
+    discover_preview_from(directory, None)
+}
+
+pub fn discover_preview_from(
+    directory: &Path,
+    source: Option<&str>,
+) -> Result<Option<Preview>, Diagnostic> {
     bumpthis_git::discover_worktree(directory)?
-        .map(|root| preview_at_root(&root))
+        .map(|root| preview_at_root(&root, source))
         .transpose()
 }
 
-fn preview_at_root(root: &Path) -> Result<Preview, Diagnostic> {
-    let files = working_files(root)?;
+fn preview_at_root(root: &Path, source: Option<&str>) -> Result<Preview, Diagnostic> {
+    let names = foreign::names(source)?;
+    let native = working_files(root, &NAMES)?;
+    let files = if native.is_empty() {
+        let files = foreign::sources(working_files(root, &names)?);
+        if let Some(name) = source
+            && !files.contains_key(name)
+        {
+            return Err(Diagnostic::new(
+                "config.missing_source",
+                "Selected release configuration is absent.",
+                "Choose a recognised configuration filename present in this repository.",
+            )
+            .at(Location::File(name.into())));
+        }
+        files
+    } else {
+        native
+    };
     let config = parse(&files)?;
     let committed = match head_commit(root)? {
-        Some(id) => read_root_files(root, &id, &NAMES)?,
+        Some(id) => revision_files(root, &id, &names)?,
         None => BTreeMap::new(),
     };
     Ok(Preview {
@@ -137,6 +176,22 @@ fn preview_at_root(root: &Path) -> Result<Preview, Diagnostic> {
 
 /// Load only the config recorded at the release target, independent of the index and working tree.
 pub fn load_at_revision(root: &Path, revision: &str) -> Result<Config, Diagnostic> {
-    let files = read_root_files(root, revision, &NAMES)?;
-    parse(&files)
+    let config = parse(&revision_files(root, revision, foreign::NAMES)?)?;
+    config.import_notice(None)?;
+    Ok(config)
+}
+
+fn revision_files(
+    root: &Path,
+    revision: &str,
+    foreign_names: &[&str],
+) -> Result<Files, Diagnostic> {
+    let names = [NAMES.as_slice(), foreign_names].concat();
+    let mut files = read_root_files(root, revision, &names)?;
+    if files.keys().any(|name| NAMES.contains(&name.as_str())) {
+        files.retain(|name, _| NAMES.contains(&name.as_str()));
+        Ok(files)
+    } else {
+        Ok(foreign::sources(files))
+    }
 }

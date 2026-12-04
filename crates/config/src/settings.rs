@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub initial_version: StableVersion,
     /// Template for a release of the repository as a whole.
@@ -24,6 +25,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            unmapped: Vec::new(),
             maintenance_branches: BTreeMap::new(),
             initial_version: StableVersion::parse("0.1.0").unwrap(),
             tag_template: "v{version}".into(),
@@ -37,6 +39,7 @@ impl Default for Config {
 #[derive(Clone, Debug)]
 pub struct Component {
     pub path: PathBuf,
+    pub rules: Option<BumpRules>,
     pub tag_template: String,
 }
 
@@ -58,14 +61,16 @@ pub(crate) struct Settings {
     feature_as_patch_before_one: Option<bool>,
     type_bumps: BTreeMap<String, String>,
     lint_type_policy: LintTypePolicy,
-    components: BTreeMap<String, ComponentSettings>,
+    pub(super) components: BTreeMap<String, ComponentSettings>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct ComponentSettings {
-    path: Option<PathBuf>,
-    tag_template: Option<String>,
+pub(super) struct ComponentSettings {
+    #[serde(skip)]
+    pub(super) rules: Option<BumpRules>,
+    pub(super) path: Option<PathBuf>,
+    pub(super) tag_template: Option<String>,
 }
 
 fn bump(value: &str, key: &str) -> Result<Bump, Diagnostic> {
@@ -173,9 +178,14 @@ impl Settings {
                 TagFormat::for_component(Some(&name), Some(&tag_template))
                     .map_err(|e| invalid_template(&format!("components.{name}.tag-template"), e))?,
             );
-            config
-                .components
-                .insert(name, Component { path, tag_template });
+            config.components.insert(
+                name,
+                Component {
+                    path,
+                    tag_template,
+                    rules: component.rules,
+                },
+            );
         }
         TagFormat::validate_namespaces(&formats)?;
         Ok(config)
@@ -205,6 +215,11 @@ fn matches_branch(pattern: &str, branch: &str) -> bool {
 }
 
 impl Config {
+    pub fn rules_for<'a>(&'a self, component: Option<&'a Component>) -> &'a BumpRules {
+        component
+            .and_then(|c| c.rules.as_ref())
+            .unwrap_or(&self.rules)
+    }
     pub fn branch_line(&self, branch: &str) -> Result<Option<&VersionLine>, Diagnostic> {
         let mut matches = self
             .maintenance_branches

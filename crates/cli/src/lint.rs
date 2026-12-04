@@ -99,11 +99,12 @@ fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic>
         Ok(result) => result,
         Err(error) => return Ok(LintReport::rejected(error)),
     };
-    let preview = bumpthis_config::discover_preview(&repo.path)?;
+    let preview =
+        bumpthis_config::discover_preview_from(&repo.path, repo.config_source.as_deref())?;
     let notice = preview.as_ref().and_then(|preview| preview.notice());
     let in_repository = preview.is_some();
     let config = preview.map(|preview| preview.config).unwrap_or_default();
-    let (format, _) = repo.select(&config, "lint")?;
+    let (format, component) = repo.select(&config, "lint")?;
     if config.lint_type_policy == LintTypePolicy::Error
         && let Some(warning) = warning
     {
@@ -120,7 +121,7 @@ fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic>
     if let Some(notice) = notice {
         eprintln!("{notice}");
     }
-    let rules = &config.rules;
+    let rules = config.rules_for(component);
     let (bump, _) = rules.classify(&commit, stage.unwrap_or(VersionStage::OneAndAbove));
     let early = stage
         .is_none()

@@ -1,0 +1,239 @@
+//! Import declarative release settings without loading external code.
+use super::{Config, Files, RootFile, file_text};
+use bumpthis_core::{Diagnostic, Location};
+use bumpthis_git::TagFormat;
+use serde_json::{Map, Value};
+
+mod release_please;
+const RP_CONFIG: &str = "release-please-config.json";
+const MANIFEST: &str = ".release-please-manifest.json";
+
+pub(crate) const NAMES: &[&str] = &[
+    RP_CONFIG,
+    MANIFEST,
+    ".releaserc",
+    ".releaserc.json",
+    ".releaserc.yaml",
+    ".releaserc.yml",
+    "package.json",
+    ".releaserc.js",
+    ".releaserc.cjs",
+    ".releaserc.mjs",
+    ".releaserc.ts",
+    ".releaserc.cts",
+    ".releaserc.mts",
+    "release.config.js",
+    "release.config.cjs",
+    "release.config.mjs",
+    "release.config.ts",
+    "release.config.cts",
+    "release.config.mts",
+];
+
+pub(crate) fn names(source: Option<&str>) -> Result<Vec<&'static str>, Diagnostic> {
+    match source {
+        None => Ok(NAMES.to_vec()),
+        Some(RP_CONFIG | MANIFEST) => Ok(vec![RP_CONFIG, MANIFEST]),
+        Some(name) => NAMES
+            .iter()
+            .copied()
+            .find(|&n| n == name)
+            .map(|n| vec![n])
+            .ok_or_else(|| invalid(name, "unrecognised release configuration source")),
+    }
+}
+
+// Compare only the release configuration inside a package manifest.
+pub(crate) fn sources(mut files: Files) -> Files {
+    if let Some(RootFile::Regular(bytes)) = files.get("package.json")
+        && let Ok(package) = serde_json::from_slice::<Value>(bytes)
+    {
+        if let Some(release) = package.get("release") {
+            files.insert(
+                "package.json".into(),
+                RootFile::Regular(release.to_string().into_bytes()),
+            );
+        } else {
+            files.remove("package.json");
+        }
+    }
+    files
+}
+
+fn invalid(name: &str, message: impl ToString) -> Diagnostic {
+    Diagnostic::new(
+        "config.invalid_document",
+        message.to_string(),
+        "Correct the release configuration or specify its settings in bumpthis.toml.",
+    )
+    .at(Location::File(name.into()))
+}
+
+fn object<'a>(
+    name: &str,
+    key: &str,
+    value: &'a Value,
+) -> Result<&'a Map<String, Value>, Diagnostic> {
+    value
+        .as_object()
+        .ok_or_else(|| invalid(name, format!("{key}: expected an object")))
+}
+
+pub(crate) fn parse(files: &Files) -> Result<Config, Diagnostic> {
+    let candidates: Vec<_> = files
+        .keys()
+        .filter(|name| !(name.as_str() == MANIFEST && files.contains_key(RP_CONFIG)))
+        .cloned()
+        .collect();
+    if candidates.len() > 1 {
+        return Err(Diagnostic::new(
+            "config.multiple_files",
+            format!(
+                "multiple release configuration sources: {}",
+                candidates.join(", ")
+            ),
+            "Select one configuration filename with --config-source, or supply bumpthis.toml.",
+        )
+        .at(Location::File(candidates[0].clone())));
+    }
+    if files.contains_key(RP_CONFIG) || files.contains_key(MANIFEST) {
+        return release_please::import(files);
+    }
+    let (name, data) = files
+        .first_key_value()
+        .expect("nonempty foreign configuration");
+    if name.starts_with("release.config.")
+        || matches!(
+            name.rsplit('.').next(),
+            Some("js" | "cjs" | "mjs" | "ts" | "cts" | "mts")
+        )
+    {
+        return Err(Diagnostic::new("config.unsupported_source",
+            "An executable release configuration can change the version and cannot be imported statically.",
+            "Describe the release rules in a declarative configuration file.").at(Location::File(name.clone())));
+    }
+    let text = file_text(name, data)?;
+    let doc: Value = match name.as_str() {
+        ".releaserc" | ".releaserc.yaml" | ".releaserc.yml" => {
+            serde_yaml_ng::from_str(text).map_err(|e| invalid(name, e))?
+        }
+        _ => serde_json::from_str(text).map_err(|e| invalid(name, e))?,
+    };
+    let settings = object(name, "release configuration", &doc)?;
+    let mut config = Config::default();
+    config.rules.breaking_as_minor_before_one = false;
+    if let Some(value) = settings.get("tagFormat") {
+        let template = value
+            .as_str()
+            .ok_or_else(|| invalid(name, "tagFormat: expected a string"))?;
+        if template.contains("<%") {
+            return Err(invalid(
+                name,
+                "tagFormat: executable template expressions cannot be imported statically",
+            ));
+        }
+        if template.matches("${version}").count() != 1 {
+            return Err(invalid(name, "tagFormat requires exactly one ${version}"));
+        }
+        let template = template.replace("${version}", "{version}");
+        TagFormat::for_component(None, Some(&template))
+            .map_err(|e| invalid(name, format!("tagFormat: {}", e.message)))?;
+        config.tag_template = template;
+    }
+    for (key, value) in settings {
+        let effect = match key.as_str() {
+            "tagFormat" => continue,
+            "ci" | "debug" | "dryRun" | "repositoryUrl" | "$schema" => Effect::Output,
+            "plugins" => Effect::Plugins,
+            _ => Effect::Unknown,
+        };
+        config
+            .unmapped
+            .push(Unmapped::new(name, key, value, None, effect));
+    }
+    Ok(config)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Unmapped {
+    source: String,
+    component: Option<String>,
+    message: String,
+    blocks: bool,
+}
+
+enum Effect {
+    Output,
+    Plugins,
+    Unknown,
+}
+
+impl Unmapped {
+    fn new(
+        source: &str,
+        key: &str,
+        value: &Value,
+        component: Option<&str>,
+        effect: Effect,
+    ) -> Self {
+        let reason = match effect {
+            Effect::Output => {
+                "controls release metadata or execution outside version calculation".into()
+            }
+            Effect::Unknown => "unsupported setting could change the predicted version".into(),
+            Effect::Plugins => {
+                let names: Vec<_> = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|plugin| {
+                        plugin
+                            .as_str()
+                            .or_else(|| plugin.get("type")?.as_str())
+                            .or_else(|| plugin.get(0)?.as_str())
+                    })
+                    .collect();
+                format!(
+                    "plugin configuration ({}) can change the predicted version and cannot be evaluated statically",
+                    names.join(", ")
+                )
+            }
+        };
+        Self {
+            source: source.into(),
+            component: component.map(str::to_owned),
+            message: format!("{source}: {key}: {reason}"),
+            blocks: !matches!(effect, Effect::Output),
+        }
+    }
+}
+
+impl Config {
+    /// Report settings outside the static import. A component selection limits which
+    /// package-local settings can block that prediction. None checks the whole release.
+    pub fn import_notice(&self, component: Option<&str>) -> Result<Option<String>, Diagnostic> {
+        if self.unmapped.is_empty() {
+            return Ok(None);
+        }
+        let message = self
+            .unmapped
+            .iter()
+            .map(|item| item.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(blocker) = self.unmapped.iter().find(|item| {
+            item.blocks
+                && (component.is_none()
+                    || item.component.is_none()
+                    || item.component.as_deref() == component)
+        }) {
+            return Err(Diagnostic::new(
+                "config.unsupported_setting",
+                message,
+                "Specify the intended release rules in bumpthis.toml to predict this version.",
+            )
+            .at(Location::File(blocker.source.clone())));
+        }
+        Ok(Some(message))
+    }
+}
