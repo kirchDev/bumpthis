@@ -62,7 +62,9 @@ mod gitlab;
 mod http;
 mod managed;
 mod push;
-pub use managed::{GitRemote, ReleaseSnapshot};
+pub use managed::{GitRemote, IntegratedRelease, ReleaseSnapshot};
+mod publication;
+pub use publication::MergedPull;
 mod refs;
 mod repo_api;
 mod repository;
@@ -236,6 +238,14 @@ pub trait Forge {
 
 /// Operations needed to reconcile a release PR identified by same-project head and base.
 pub trait ReleasePulls: Forge {
+    /// Identify the managed PR and its exact integrated commit using forge metadata.
+    fn merged_pull(&self, _number: u64, _base: &Branch) -> Result<MergedPull, Error> {
+        Err(Error::Unsupported(Capability::ReleaseCreate))
+    }
+    /// Publish at the verified commit, retaining successfully created tags on failure.
+    fn publish_release(&self, _tag: &Tag, _target: &ObjectId, _body: &str) -> Result<(), Error> {
+        Err(Error::Unsupported(Capability::ReleaseCreate))
+    }
     fn git_remote(&self) -> Result<GitRemote<'_>, Error>;
     fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error>;
     fn create_pull(

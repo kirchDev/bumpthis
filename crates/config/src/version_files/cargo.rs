@@ -120,7 +120,7 @@ pub(super) fn owner(path: &str, root: &DeTable, manifests: &Workspaces) -> Resul
 pub(super) fn shared_versions<'a>(
     manifests: &Workspaces,
     targets: &'a std::collections::BTreeMap<String, super::StableVersion>,
-    owners: &[String],
+    owners: Option<&[String]>,
 ) -> std::result::Result<
     std::collections::BTreeMap<String, &'a super::StableVersion>,
     super::Diagnostic,
@@ -132,7 +132,7 @@ pub(super) fn shared_versions<'a>(
         }
         let owner = owner(path, root, manifests).map_err(|why| super::invalid(path, why))?;
         let target = targets.get(path);
-        if !owners.contains(&owner) {
+        if !owners.map_or(target.is_some(), |owners| owners.contains(&owner)) {
             if target.is_some() {
                 return Err(super::invalid(
                     path,
@@ -157,7 +157,7 @@ pub(super) fn shared_versions<'a>(
             ));
         }
     }
-    for owner in owners {
+    for owner in owners.unwrap_or_default() {
         if !shared.contains_key(owner) {
             return Err(super::invalid(
                 owner,

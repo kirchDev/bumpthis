@@ -373,3 +373,37 @@ fn rejects_branch_pushes_to_another_host_or_project() {
         assert!(result.is_err());
     }
 }
+
+#[test]
+fn publishes_the_annotated_tag_before_the_gitea_release() {
+    use crate::ReleasePulls;
+    let tag = Tag::new("lib-v1.2.0").unwrap();
+    let target = ObjectId::new(SHA).unwrap();
+    let record = json!({"id":12,"tag_name":tag.as_str(),"name":tag.as_str(),"body":"saved notes"});
+    let found = json!({"name":tag.as_str(),"commit":{"sha":SHA}});
+    let forge = server(vec![
+        get("", 200, project()),
+        get("/releases/tags/lib-v1.2.0", 404, json!({})),
+        get("/tags/lib-v1.2.0", 404, json!({})),
+        Exchange(
+            "POST",
+            "/tags",
+            Some(json!({"tag_name":tag.as_str(),"target":SHA,"message":tag.as_str()})),
+            201,
+            found.clone(),
+        ),
+        get("/tags/lib-v1.2.0", 200, found.clone()),
+        Exchange(
+            "POST",
+            "/releases",
+            Some(
+                json!({"tag_name":tag.as_str(),"name":tag.as_str(),"body":"saved notes","target_commitish":SHA}),
+            ),
+            201,
+            record.clone(),
+        ),
+        get("/releases/tags/lib-v1.2.0", 200, record),
+        get("/tags/lib-v1.2.0", 200, found),
+    ]);
+    forge.publish_release(&tag, &target, "saved notes").unwrap();
+}

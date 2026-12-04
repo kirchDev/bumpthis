@@ -252,6 +252,30 @@ pub fn plan(
     targets: &BTreeMap<String, StableVersion>,
     workspace_owners: &[String],
 ) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
+    plan_versions(sources, targets, Some(workspace_owners))
+}
+
+/// Confirm the merged manifests already express the requested release, resolving
+/// inherited Cargo versions from their committed workspace owner.
+pub fn verify_versions(
+    sources: &BTreeMap<String, String>,
+    targets: &BTreeMap<String, StableVersion>,
+) -> std::result::Result<(), Diagnostic> {
+    let changes = plan_versions(sources, targets, None)?;
+    if let Some(path) = changes.keys().next() {
+        return Err(invalid(
+            path,
+            "Merged manifest disagrees with the dated release notes.",
+        ));
+    }
+    Ok(())
+}
+
+fn plan_versions(
+    sources: &BTreeMap<String, String>,
+    targets: &BTreeMap<String, StableVersion>,
+    workspace_owners: Option<&[String]>,
+) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
     let mut groups = BTreeMap::<_, Versions>::new();
     for path in targets.keys() {
         if !sources.contains_key(path) {

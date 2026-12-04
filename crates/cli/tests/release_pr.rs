@@ -32,6 +32,38 @@ fn release_pr_requires_opt_in_and_a_token_before_contacting_the_forge() {
     }
 }
 
+#[test]
+fn release_requires_explicit_opt_in_and_token() {
+    let repo = Repo::new();
+    for (flags, code) in [
+        (vec![], "release.opt_in"),
+        (vec!["--write"], "release.forge"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args([
+                "release",
+                "--json",
+                "--target",
+                "main",
+                "--project",
+                "org/repo",
+                "--pr",
+                "17",
+            ])
+            .args(flags)
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["error"]["code"],
+            code
+        );
+    }
+}
+
 #[cfg(unix)]
 mod lifecycle {
     use super::*;
@@ -94,6 +126,186 @@ exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
             .env("GITHUB_TOKEN", "fixture")
             .output()
             .unwrap()
+    }
+
+    use serde_json::{Value, json};
+
+    fn merged_group(squash: bool) -> (Repo, std::ffi::OsString, Value) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"changelog-aggregation = "by-component"
+[changelog-files]
+cli = "NEWS.md"
+lib = "NEWS.md"
+[linked-groups]
+suite = ["cli", "lib"]
+[components.cli]
+tag-template = "v{version}"
+[components.lib]
+"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join("NEWS.md"), "Older notes\n").unwrap();
+        for name in ["cli", "lib"] {
+            fs::create_dir(repo.0.join(name)).unwrap();
+            fs::write(
+                repo.0.join(name).join("package.json"),
+                json!({"name":name,"version":"0.0.0"}).to_string(),
+            )
+            .unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        fs::write(repo.0.join("lib/file"), "feature").unwrap();
+        repo.git(&["add", "lib/file"]);
+        repo.commit("feat: introduce filters");
+        let preview =
+            String::from_utf8(repo.run("changelog", &["--component", "lib"]).stdout).unwrap();
+        let marker = "\n> **Generated summary:** Filter the result list.\n";
+        fs::write(
+            repo.0.join("accepted.md"),
+            preview.replacen('\n', &format!("\n{marker}"), 1),
+        )
+        .unwrap();
+        let path = mock_forge(&repo);
+        let prepared = release_with(&repo, &path, &["--accept-summary", "lib=accepted.md"]);
+        assert!(prepared.status.success(), "{prepared:?}");
+        let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        if squash {
+            repo.git(&["merge", "--squash", &head]);
+            repo.commit("chore: integrate release");
+        } else {
+            repo.git(&[
+                "merge",
+                "--no-ff",
+                "-m",
+                "Merge release pull request",
+                &head,
+            ]);
+        }
+        let integrated = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["branch", "-D", "bumpthis/release/main"]);
+        fs::write(repo.0.join("NEWS.md"), "later notes").unwrap();
+        repo.git(&["add", "NEWS.md"]);
+        repo.commit("fix: later change");
+        let pull = json!({
+            "number": 17, "title": "chore: release main", "body": "Managed by bumpthis for main.",
+            "state": "closed", "merged_at": "2026-02-04", "merge_commit_sha": integrated,
+            "head": {"ref":"bumpthis/release/main", "sha":head, "repo":{"full_name":"org/repo"}},
+            "base": {"ref":"main","repo":{"full_name":"org/repo"}}
+        });
+        fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        (repo, path, pull)
+    }
+
+    fn publish(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args([
+                "release",
+                "--write",
+                "--pr",
+                "17",
+                "--target",
+                "main",
+                "--project",
+                "org/repo",
+            ])
+            .env("PATH", path)
+            .env("GITHUB_TOKEN", "fixture")
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn rejects_unverified_merges_and_conflicting_tag_targets_before_publication() {
+        let (repo, path, pull) = merged_group(false);
+        for (field, value) in [
+            ("/state", json!("open")),
+            ("/merged_at", Value::Null),
+            ("/head/repo/full_name", json!("fork/repo")),
+            ("/head/ref", json!("manual")),
+            ("/head/sha", pull["merge_commit_sha"].clone()),
+            ("/base/ref", json!("dev")),
+            ("/merge_commit_sha", Value::Null),
+            ("/merge_commit_sha", pull["head"]["sha"].clone()),
+            ("/merge_commit_sha", json!(repo.git(&["rev-parse", "HEAD"]))),
+        ] {
+            let mut invalid = pull.clone();
+            *invalid.pointer_mut(field).unwrap() = value;
+            fs::write(repo.0.join("pull.json"), invalid.to_string()).unwrap();
+            assert!(!publish(&repo, &path).status.success(), "{field}");
+            assert!(!repo.0.join("writes").exists(), "{field}");
+        }
+        fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
+        repo.git(&["tag", "v0.1.0", pull["head"]["sha"].as_str().unwrap()]);
+        assert!(!publish(&repo, &path).status.success());
+        assert!(!repo.0.join("writes").exists());
+    }
+
+    #[test]
+    fn publishes_all_linked_tags_and_frozen_sections_at_the_integrated_commit() {
+        for squash in [false, true] {
+            let (repo, path, pull) = merged_group(squash);
+            let result = publish(&repo, &path);
+            assert!(result.status.success(), "{result:?}");
+            for (tag, component, entries) in [
+                ("v0.1.0", "cli", ""),
+                (
+                    "lib-v0.1.0",
+                    "lib",
+                    "\n> **Generated summary:** Filter the result list.\n\n## Features\n\n- introduce filters\n",
+                ),
+            ] {
+                assert_eq!(repo.git(&["cat-file", "-t", tag]), "tag");
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                    pull["merge_commit_sha"].as_str().unwrap()
+                );
+                let record: Value = serde_json::from_slice(
+                    &fs::read(repo.0.join(format!("release-{tag}"))).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    record["body"],
+                    format!("# {component} 0.1.0 (2026-02-03)\n{entries}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recovers_partial_publication_and_rejects_incompatible_records() {
+        let (repo, path, _) = merged_group(false);
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        fs::write(repo.0.join("conflict"), "").unwrap();
+        assert!(!publish(&repo, &path).status.success());
+        let retained = repo.git(&["rev-parse", "v0.1.0"]);
+        assert!(!repo.0.join("release-v0.1.0").exists());
+        fs::remove_file(repo.0.join("interrupt")).unwrap();
+        let result = publish(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0"]), retained);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        let again = publish(&repo, &path);
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        let file = repo.0.join("release-v0.1.0");
+        let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for (field, value) in [
+            ("body", json!("hand edited")),
+            ("name", json!("other")),
+            ("draft", json!(true)),
+            ("prerelease", json!(true)),
+        ] {
+            let mut incompatible = saved.clone();
+            incompatible[field] = value;
+            fs::write(&file, incompatible.to_string()).unwrap();
+            assert!(!publish(&repo, &path).status.success(), "{field}");
+            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        }
     }
 
     #[test]

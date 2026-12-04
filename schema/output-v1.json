@@ -39,6 +39,20 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "release" },
+          "data": {
+            "type": "object",
+            "required": ["number", "commit", "tags"],
+            "properties": {
+              "number": { "type": "integer" },
+              "commit": { "type": "string" },
+              "tags": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "release-pr" },
           "data": {
             "type": "object",

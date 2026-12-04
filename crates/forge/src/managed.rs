@@ -155,6 +155,115 @@ fn checked(cmd: &mut Command) -> Result<String, Error> {
     stdout(cmd.output().map_err(|_| Error::Transport)?)
 }
 
+fn managed_commit(dir: &Path, base: &Branch, tree: &str, parent: &str) -> Result<ObjectId, Error> {
+    let timestamp = checked(git(dir).args(["show", "-s", "--format=%ct", parent]))?;
+    let date = format!("@{} +0000", timestamp.trim_end());
+    let message = format!(
+        "chore: prepare release for {}\n\nBumpthis-Tree: {tree}",
+        base.as_str()
+    );
+    let id = checked(
+        git(dir)
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .args(["commit-tree", tree, "-p", parent, "-m", &message]),
+    )?;
+    ObjectId::new(id.trim_end())
+}
+
+fn managed_parent(dir: &Path, base: &Branch, head: &ObjectId) -> Result<ObjectId, Error> {
+    let info = checked(git(dir).args(["show", "-s", "--format=%T %P", head.as_str()]))?;
+    let fields: Vec<_> = info.split_whitespace().collect();
+    if let [tree, parent] = fields.as_slice()
+        && managed_commit(dir, base, tree, parent)? == *head
+    {
+        return ObjectId::new(parent);
+    }
+    Err(Error::Invalid(
+        "Unrecognised manual edit on the managed release branch. Preserve or remove the edit before retrying.",
+    ))
+}
+
+pub struct IntegratedRelease {
+    dir: ScratchRepository,
+    pub parent: ObjectId,
+    pub commit: ObjectId,
+}
+
+impl IntegratedRelease {
+    pub fn path(&self) -> &Path {
+        &self.dir.0
+    }
+}
+
+impl GitRemote<'_> {
+    /// Fetch the PR's historical head independently of the reusable managed ref.
+    pub fn integrated_release(
+        &self,
+        base: &Branch,
+        pull: &crate::MergedPull,
+    ) -> Result<IntegratedRelease, Error> {
+        let dir = ScratchRepository::create()?;
+        let root = &dir.0;
+        let format = if pull.integrated.as_str().len() == 64 {
+            "--object-format=sha256"
+        } else {
+            "--object-format=sha1"
+        };
+        checked(git(root).args(["init", "--template=", format]))?;
+        checked(self.git(root).args([
+            "fetch",
+            "--tags",
+            "--no-recurse-submodules",
+            &self.url,
+            &format!("{}:refs/heads/target", branch_ref(base)),
+            pull.head.as_str(),
+        ]))?;
+        let parent = managed_parent(root, base, &pull.head)?;
+        let integrated = pull.integrated.as_str();
+        let prior = format!("{integrated}^1");
+        // The integration must be on the target's first-parent line, even if its tip advanced.
+        let history = checked(git(root).args([
+            "rev-list",
+            "--first-parent",
+            "refs/heads/target",
+            &format!("^{prior}"),
+        ]))?;
+        if !history.lines().any(|id| id == integrated) {
+            return Err(Error::Invalid(
+                "Integrated commit is outside the target branch's first-parent history",
+            ));
+        }
+        checked(git(root).args(["merge-base", "--is-ancestor", parent.as_str(), &prior]))?;
+        // Match the exact path, mode and blob transitions. This accepts merge,
+        // squash and rebase integrations while rejecting conflict resolutions
+        // that changed the prepared release. Unrelated base changes are fine.
+        let changes = |from: &str, to: &str| {
+            checked(git(root).args([
+                "diff-tree",
+                "-r",
+                "--raw",
+                "--no-abbrev",
+                "--no-renames",
+                "--no-commit-id",
+                from,
+                to,
+            ]))
+        };
+        let expected = changes(parent.as_str(), pull.head.as_str())?;
+        if expected.is_empty() || changes(&prior, integrated)? != expected {
+            return Err(Error::Invalid(
+                "Integrated changes differ from the managed release commit",
+            ));
+        }
+        Ok(IntegratedRelease {
+            dir,
+            parent,
+            commit: pull.integrated.clone(),
+        })
+    }
+}
+
 pub struct ReleaseSnapshot {
     dir: ScratchRepository,
     pub target: ObjectId,
@@ -169,35 +278,9 @@ impl ReleaseSnapshot {
         &self.dir.0
     }
 
-    fn commit(&self, tree: &str, parent: &str) -> Result<ObjectId, Error> {
-        let timestamp = checked(git(self.path()).args(["show", "-s", "--format=%ct", parent]))?;
-        let date = format!("@{} +0000", timestamp.trim_end());
-        let message = format!(
-            "chore: prepare release for {}\n\nBumpthis-Tree: {tree}",
-            self.base.as_str()
-        );
-        let id = checked(
-            git(self.path())
-                .env("GIT_AUTHOR_DATE", &date)
-                .env("GIT_COMMITTER_DATE", &date)
-                .args(["commit-tree", tree, "-p", parent, "-m", &message]),
-        )?;
-        ObjectId::new(id.trim_end())
-    }
-
     fn check_managed_head(&self) -> Result<(), Error> {
         if let Some(id) = &self.previous {
-            let info =
-                checked(git(self.path()).args(["show", "-s", "--format=%T %P", id.as_str()]))?;
-            let fields: Vec<_> = info.split_whitespace().collect();
-            if let [tree, parent] = fields.as_slice()
-                && self.commit(tree, parent)? == *id
-            {
-                return Ok(());
-            }
-            return Err(Error::Invalid(
-                "Unrecognised manual edit on the managed release branch. Preserve or remove the edit before retrying.",
-            ));
+            managed_parent(self.path(), &self.base, id)?;
         }
         Ok(())
     }
@@ -265,7 +348,7 @@ impl ReleaseSnapshot {
             ]))?;
         }
         let tree = checked(git(root).arg("write-tree"))?;
-        self.commit(tree.trim_end(), self.target.as_str())
+        managed_commit(root, &self.base, tree.trim_end(), self.target.as_str())
     }
 
     /// Check the target, tags and managed head around the forge operation.

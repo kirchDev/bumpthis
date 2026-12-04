@@ -13,6 +13,7 @@ pub(super) struct PullResponse {
     body: Option<String>,
     state: String,
     merged_at: Option<String>,
+    merge_commit_sha: Option<String>,
     head: Head,
     base: BranchRef,
 }
@@ -29,6 +30,7 @@ struct SourceRepo {
 }
 #[derive(Deserialize)]
 struct BranchRef {
+    repo: Option<SourceRepo>,
     r#ref: String,
 }
 
@@ -76,6 +78,27 @@ impl Rest {
             .transpose()
     }
 
+    pub(super) fn merged_pull(
+        &self,
+        number: u64,
+        project: &str,
+        base: &Branch,
+    ) -> Result<crate::MergedPull, Error> {
+        let mut pr: PullResponse = self.request("GET", &format!("/pulls/{number}"), None)?;
+        for repo in [&pr.head.repo, &pr.base.repo] {
+            if !repo
+                .as_ref()
+                .is_some_and(|r| r.full_name.eq_ignore_ascii_case(project))
+            {
+                return Err(Error::Invalid(
+                    "Release pull request must belong to this repository",
+                ));
+            }
+        }
+        let integrated = pr.merge_commit_sha.take();
+        crate::MergedPull::verified(pr.metadata()?, number, base, integrated)
+    }
+
     pub(super) fn create_pull(
         &self,
         head: &Branch,
@@ -112,6 +135,10 @@ impl Rest {
 
 #[derive(Deserialize)]
 struct ReleaseResponse {
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     id: u64,
     tag_name: String,
     name: Option<String>,
@@ -140,6 +167,36 @@ impl Rest {
             .transpose()
     }
 
+    pub(super) fn published_record(&self, tag: &Tag) -> Result<Option<Release>, Error> {
+        self.lookup::<ReleaseResponse>(&format!("/releases/tags/{}", encode(tag.as_str())))?
+            .map(|r| {
+                if r.draft || r.prerelease {
+                    return Err(Error::Invalid(
+                        "Existing forge release is a draft or prerelease",
+                    ));
+                }
+                r.metadata(tag)
+            })
+            .transpose()
+    }
+
+    pub(super) fn create_release(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        name: &str,
+        body: &str,
+    ) -> Result<Release, Error> {
+        let payload = json!({
+            "tag_name": tag.as_str(),
+            "target_commitish": target.as_str(),
+            "name": name,
+            "body": body
+        });
+        let release: ReleaseResponse = self.request("POST", "/releases", Some(&payload))?;
+        release.metadata(tag)
+    }
+
     pub(super) fn ensure_release(
         &self,
         tag: &Tag,
@@ -153,14 +210,7 @@ impl Rest {
         if let Some(existing) = existing {
             return Ok(Applied::Release(existing));
         }
-        let payload = json!({
-            "tag_name": tag.as_str(),
-            "target_commitish": target.as_str(),
-            "name": name,
-            "body": body
-        });
-        let release: ReleaseResponse = self.request("POST", "/releases", Some(&payload))?;
-        let release = release.metadata(tag)?;
+        let release = self.create_release(tag, target, name, body)?;
         // A tag created between the lookup and POST takes precedence over target_commitish.
         verify_target(false)?;
         Ok(Applied::Release(release))

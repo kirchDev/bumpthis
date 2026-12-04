@@ -48,7 +48,7 @@ fn collect(args: Args) -> Result<ComponentList, Diagnostic> {
         eprintln!("{notice}");
     }
     Ok(ComponentList {
-        release_plan: release_plan(config, &predictions)?,
+        release_plan: release_plan(config, |name| predictions[name].version_text())?,
         predictions,
         unassigned,
     })

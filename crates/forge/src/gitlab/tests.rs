@@ -330,3 +330,59 @@ fn looks_up_a_release_by_tag_without_requesting_write_access() {
         }
     }
 }
+
+#[test]
+fn publishes_the_annotated_tag_before_the_gitlab_release() {
+    use crate::ReleasePulls;
+    let tag = Tag::new("lib-v1.2.0").unwrap();
+    let target = ObjectId::new(SHA).unwrap();
+    let record = json!({"tag_name":tag.as_str(),"name":tag.as_str(),"description":"saved notes","commit":{"id":SHA}});
+    let found = json!({"name":tag.as_str(),"commit":{"id":SHA}});
+    let lab = server(vec![
+        get("", 200, project()),
+        get("token", 200, json!({"active":true,"scopes":["api"]})),
+        get("/releases/lib-v1.2.0", 404, json!({})),
+        get("/repository/tags/lib-v1.2.0", 404, json!({})),
+        Exchange(
+            "POST",
+            "/repository/tags".into(),
+            Some(json!({"tag_name":tag.as_str(),"ref":SHA,"message":tag.as_str()})),
+            201,
+            found.clone(),
+        ),
+        get("/repository/tags/lib-v1.2.0", 200, found.clone()),
+        Exchange(
+            "POST",
+            "/releases".into(),
+            Some(json!({"tag_name":tag.as_str(),"name":tag.as_str(),"description":"saved notes"})),
+            201,
+            record.clone(),
+        ),
+        get("/releases/lib-v1.2.0", 200, record),
+        get("/repository/tags/lib-v1.2.0", 200, found),
+    ]);
+    lab.publish_release(&tag, &target, "saved notes").unwrap();
+}
+
+#[test]
+fn reads_the_integrated_gitlab_revision_from_the_same_project_merge_request() {
+    use crate::ReleasePulls;
+    for (merge, squash, expected) in [
+        (Some(SHA), Some(OTHER), Some(SHA)),
+        (None, Some(OTHER), Some(OTHER)),
+        (None, None, None),
+    ] {
+        let mut record = mr();
+        record["title"] = json!("chore: release main");
+        record["description"] = json!("Managed by bumpthis for main.");
+        record["source_branch"] = json!("bumpthis/release/main");
+        record["merge_commit_sha"] = json!(merge);
+        record["squash_commit_sha"] = json!(squash);
+        let lab = server(vec![
+            get("/merge_requests/17", 200, record),
+            get("", 200, project()),
+        ]);
+        let verified = lab.merged_pull(17, &Branch::new("main").unwrap()).ok();
+        assert_eq!(verified.as_ref().map(|pr| pr.integrated.as_str()), expected);
+    }
+}

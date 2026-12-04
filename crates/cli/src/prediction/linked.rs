@@ -95,13 +95,21 @@ pub struct MemberTag {
     pub tag: String,
 }
 
-pub fn release_plan(
+pub fn release_plan<'a>(
     config: &Config,
-    predictions: &BTreeMap<String, Prediction>,
+    version_of: impl Fn(&str) -> Option<&'a str>,
 ) -> Result<Vec<GroupRelease>, Diagnostic> {
     let mut plan = Vec::new();
     for (group, names) in &config.linked_groups {
-        let Some(version) = predictions[&names[0]].version_text() else {
+        let first = version_of(&names[0]);
+        if names.iter().any(|name| version_of(name) != first) {
+            return Err(Diagnostic::new(
+                "release.inconsistent_versions",
+                format!("Linked group '{group}' has inconsistent release versions."),
+                "Check the versions and dated notes for every linked member.",
+            ));
+        }
+        let Some(version) = first else {
             continue;
         };
         let mut members = Vec::new();

@@ -10,6 +10,7 @@ mod next;
 mod notes;
 mod output;
 mod prediction;
+mod release;
 mod release_pr;
 mod repository;
 mod summary;
@@ -35,6 +36,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Tag and publish the verified merge of a managed release pull request.
+    Release(release::Args),
     /// Open, refresh or close the managed release pull request.
     ReleasePr(release_pr::Args),
     /// Update and stage release manifests and their internal dependencies.
@@ -110,6 +113,10 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
+        Some(Command::Release(args)) => match release::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("release", error, cli.json),
+        },
         Some(Command::ReleasePr(args)) => match release_pr::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("release-pr", error, cli.json),

@@ -1,0 +1,199 @@
+use crate::{
+    prediction::linked::release_plan,
+    release_pr::{Connection, forge_error, plan::destinations},
+};
+use bumpthis_config::{Config, version_files};
+use bumpthis_core::{Diagnostic, UtcDate};
+use bumpthis_forge::{Branch, Capability, IntegratedRelease, Tag};
+use bumpthis_git::{RootFile, StableVersion, TagFormat, manifest_sources, read_root_files};
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(flatten)]
+    connection: Connection,
+    /// Number of the merged managed release pull request.
+    #[arg(long)]
+    pr: u64,
+    /// Allow annotated tag and forge release creation.
+    #[arg(long)]
+    write: bool,
+}
+
+fn invalid(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(
+        "release.invalid_merge",
+        message,
+        "Check the managed pull request, its versions and dated changelog sections.",
+    )
+}
+
+fn changelog(root: &Path, rev: &str, path: &str) -> Result<String, Diagnostic> {
+    match read_root_files(root, rev, &[path])?.remove(path) {
+        None => Ok(String::new()),
+        Some(RootFile::Regular(bytes)) => String::from_utf8(bytes)
+            .map_err(|_| invalid(format!("Invalid UTF-8 changelog at '{path}'."))),
+        _ => Err(invalid(format!(
+            "Expected a regular changelog at '{path}'."
+        ))),
+    }
+}
+
+struct Section {
+    version: StableVersion,
+    markdown: String,
+}
+
+fn sections(
+    snapshot: &IntegratedRelease,
+    config: &Config,
+) -> Result<BTreeMap<String, Section>, Diagnostic> {
+    let mut by_path = BTreeMap::<String, Vec<String>>::new();
+    for (name, path) in destinations(config)? {
+        by_path.entry(path).or_default().push(name);
+    }
+    let mut sections = BTreeMap::new();
+    let integrated = snapshot.commit.as_str();
+    let prior = format!("{integrated}^1");
+    for (path, names) in by_path {
+        let old = changelog(snapshot.path(), &prior, &path)?;
+        let merged = changelog(snapshot.path(), integrated, &path)?;
+        if merged == old {
+            continue;
+        }
+        let malformed = || {
+            invalid(format!(
+                "Expected newly prepended dated release sections in '{path}'."
+            ))
+        };
+        let mut added = merged.strip_suffix(&old).ok_or_else(malformed)?;
+        if !old.is_empty() {
+            added = added.strip_suffix('\n').ok_or_else(malformed)?;
+        }
+        while !added.is_empty() {
+            // The writer joins complete, newline-terminated sections with one extra newline.
+            let (section, rest) = match added.find("\n\n# ") {
+                Some(at) => (&added[..at + 1], &added[at + 2..]),
+                None => (added, ""),
+            };
+            let heading = section
+                .strip_prefix("# ")
+                .and_then(|s| s.split_once('\n'))
+                .map(|(h, _)| h)
+                .ok_or_else(malformed)?;
+            let (label, date) = heading
+                .strip_suffix(')')
+                .and_then(|h| h.rsplit_once(" ("))
+                .ok_or_else(malformed)?;
+            date.parse::<UtcDate>().map_err(|_| malformed())?;
+            let (name, version) = if config.changelog_aggregation.is_some() {
+                label.rsplit_once(' ').unwrap_or((".", label))
+            } else {
+                (names[0].as_str(), label)
+            };
+            let version = StableVersion::parse(version).ok_or_else(malformed)?;
+            if !names.iter().any(|n| n == name)
+                || sections
+                    .insert(
+                        name.to_owned(),
+                        Section {
+                            version,
+                            markdown: section.to_owned(),
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(malformed());
+            }
+            added = rest;
+        }
+    }
+    if sections.is_empty() {
+        return Err(invalid(
+            "Merged release contains no new dated changelog section.",
+        ));
+    }
+    Ok(sections)
+}
+
+fn publications(snapshot: &IntegratedRelease) -> Result<Vec<(Tag, String)>, Diagnostic> {
+    let root = snapshot.path();
+    // Discovery and tag formats come from the release PR's original base.
+    let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
+    let sections = sections(snapshot, &config)?;
+    let groups = release_plan(&config, |name| {
+        sections.get(name).map(|s| s.version.as_str())
+    })?;
+    let mut linked: BTreeMap<_, _> = groups
+        .into_iter()
+        .flat_map(|group| group.members)
+        .map(|member| (member.component, member.tag))
+        .collect();
+    let mut targets = BTreeMap::new();
+    let mut releases = Vec::new();
+    for (name, section) in sections {
+        let component = config.components.get(&name);
+        let tag = match linked.remove(&name) {
+            Some(tag) => tag,
+            None => {
+                let template = component.map_or(&config.tag_template, |c| &c.tag_template);
+                TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?
+                    .tag(section.version.as_str())
+            }
+        };
+        let dir = component.map_or(Path::new("."), |c| c.path.as_path());
+        for manifest in version_files::package_manifests(root, snapshot.commit.as_str(), dir)? {
+            targets.insert(manifest, section.version.clone());
+        }
+        releases.push((Tag::new(&tag).map_err(forge_error)?, section.markdown));
+    }
+    let formats = targets
+        .keys()
+        .filter_map(|path| path.rsplit('/').next())
+        .collect();
+    let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
+    version_files::verify_versions(&sources, &targets)?;
+    Ok(releases)
+}
+
+pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+    if !args.write {
+        return Err(Diagnostic::new(
+            "release.opt_in",
+            "Publishing a release requires explicit opt-in.",
+            "Pass --write to publish the verified release.",
+        ));
+    }
+    let base = Branch::new(&args.connection.target).map_err(forge_error)?;
+    let client = args.connection.client().map_err(forge_error)?;
+    client
+        .require(&[
+            Capability::PullRequestMetadata,
+            Capability::ReleaseLookup,
+            Capability::ReleaseCreate,
+        ])
+        .map_err(forge_error)?;
+    let pull = client.merged_pull(args.pr, &base).map_err(forge_error)?;
+    let repo = client
+        .git_remote()
+        .map_err(forge_error)?
+        .integrated_release(&base, &pull)
+        .map_err(forge_error)?;
+    let releases = publications(&repo)?;
+    let mut tags = Vec::new();
+    for (tag, body) in &releases {
+        client
+            .publish_release(tag, &repo.commit, body)
+            .map_err(forge_error)?;
+        tags.push(tag.as_str());
+    }
+    if json {
+        crate::output::success(
+            "release",
+            serde_json::json!({"number":args.pr,"commit":repo.commit.as_str(),"tags":tags}),
+        );
+    } else {
+        println!("Released {} at {}.", tags.join(", "), repo.commit.as_str());
+    }
+    Ok(())
+}

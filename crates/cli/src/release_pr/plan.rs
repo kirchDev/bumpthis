@@ -16,7 +16,7 @@ fn invalid(message: String) -> Diagnostic {
     )
 }
 
-fn destinations(config: &Config) -> Result<BTreeMap<String, String>, Diagnostic> {
+pub(crate) fn destinations(config: &Config) -> Result<BTreeMap<String, String>, Diagnostic> {
     let mut roots: BTreeMap<_, _> = config
         .components
         .iter()

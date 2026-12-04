@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""A local forge backed by a temporary Git repository and release records."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import unquote
+
+root = Path(__file__).resolve().parent.parent
+method = sys.argv[sys.argv.index("--request") + 1]
+url = sys.argv[sys.argv.index("--url") + 1]
+path = unquote(url.removeprefix("https://api.github.com/repos/org/repo"))
+payload = {}
+for line in sys.stdin:
+    if line.startswith("data-binary = "):
+        payload = json.loads(json.loads(line.removeprefix("data-binary = ")))
+
+def git(*args, data=None):
+    return subprocess.check_output(["git", "-C", root, *args], input=data, text=True).strip()
+
+def respond(value, status=200):
+    print(json.dumps(value))
+    print(status, end="")
+    sys.exit(0)
+
+if method == "POST":
+    with (root / "writes").open("a") as log:
+        print(path, file=log)
+
+if not path:
+    respond({"permissions": {"push": True}})
+if path == "/pulls/17":
+    respond(json.loads((root / "pull.json").read_text()))
+if path.startswith("/git/ref/tags/"):
+    ref = "refs/tags/" + path.removeprefix("/git/ref/tags/")
+    if subprocess.run(["git", "-C", root, "show-ref", "--verify", "--quiet", ref]).returncode:
+        respond({}, 404)
+    respond({"object": {"type": git("cat-file", "-t", ref), "sha": git("rev-parse", ref)}})
+if path == "/git/tags" and method == "POST":
+    obj = ("object {object}\ntype {type}\ntag {tag}\n"
+           "tagger Mock <mock@example.invalid> 1700000000 +0000\n\n{message}\n").format(**payload)
+    respond({"sha": git("mktag", data=obj)})
+if path.startswith("/git/tags/"):
+    obj = git("cat-file", "-p", path.split("/")[-1]).splitlines()
+    respond({"object": {"sha": obj[0].split()[1], "type": obj[1].split()[1]}})
+if path == "/git/refs" and method == "POST":
+    git("update-ref", payload["ref"], payload["sha"], "0" * 40)
+    respond({}, 422 if (root / "conflict").exists() else 201)
+if path.startswith("/releases/tags/"):
+    record = root / ("release-" + path.split("/")[-1])
+    respond(json.loads(record.read_text()) if record.exists() else {}, 200 if record.exists() else 404)
+if path == "/releases" and method == "POST":
+    if (root / "interrupt").exists():
+        respond({}, 503)
+    record = {"id": 1, **payload}
+    (root / ("release-" + payload["tag_name"])).write_text(json.dumps(record))
+    respond(record, 422 if (root / "conflict").exists() else 201)
+respond({}, 500)

@@ -140,12 +140,7 @@ impl Gitea {
         Ok(Applied::Branch)
     }
 
-    fn verify_release_target(
-        &self,
-        tag: &Tag,
-        expected: &ObjectId,
-        allow_missing: bool,
-    ) -> Result<(), Error> {
+    fn check_tag(&self, tag: &Tag, expected: &ObjectId) -> Result<bool, Error> {
         #[derive(Deserialize)]
         struct TagResponse {
             name: String,
@@ -157,7 +152,7 @@ impl Gitea {
         }
         let path = format!("/tags/{}", encode(tag.as_str()));
         let current: TagResponse = match self.api.request("GET", &path, None) {
-            Err(Error::Http(404)) if allow_missing => return Ok(()),
+            Err(Error::Http(404)) => return Ok(false),
             result => result?,
         };
         if current.name != tag.as_str() {
@@ -171,7 +166,7 @@ impl Gitea {
                 actual,
             });
         }
-        Ok(())
+        Ok(true)
     }
 
     fn find_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullResponse>, Error> {
@@ -236,7 +231,11 @@ impl Forge for Gitea {
                 } => self
                     .api
                     .ensure_release(tag, target, name, body, |allow_missing| {
-                        self.verify_release_target(tag, target, allow_missing)
+                        if self.check_tag(tag, target)? || allow_missing {
+                            Ok(())
+                        } else {
+                            Err(Error::Http(404))
+                        }
                     }),
                 Change::Branch { name, target } => self.branch(&project, name, target),
             })
@@ -253,6 +252,13 @@ impl Forge for Gitea {
 }
 
 impl crate::ReleasePulls for Gitea {
+    fn merged_pull(&self, number: u64, base: &Branch) -> Result<crate::MergedPull, Error> {
+        self.api
+            .merged_pull(number, self.repository.project(), base)
+    }
+    fn publish_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+        crate::publication::publish(self, tag, target, body)
+    }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
         #[derive(Deserialize)]
         struct User {
@@ -284,6 +290,30 @@ impl crate::ReleasePulls for Gitea {
             "PATCH",
             &format!("/pulls/{number}"),
             Some(&json!({"state":"closed"})),
+        )?;
+        Ok(())
+    }
+}
+
+impl crate::publication::Publisher for Gitea {
+    fn create_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+        self.api
+            .create_release(tag, target, tag.as_str(), body)
+            .map(|_| ())
+    }
+    fn published_record(&self, tag: &Tag, _target: &ObjectId) -> Result<Option<Release>, Error> {
+        self.api.published_record(tag)
+    }
+    fn tag_at(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
+        self.check_tag(tag, target)
+    }
+    fn create_annotated_tag(&self, tag: &Tag, target: &ObjectId) -> Result<(), Error> {
+        self.api.request::<serde_json::Value>(
+            "POST",
+            "/tags",
+            Some(
+                &json!({"tag_name":tag.as_str(), "target":target.as_str(), "message":tag.as_str()}),
+            ),
         )?;
         Ok(())
     }

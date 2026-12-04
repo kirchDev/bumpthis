@@ -1,4 +1,4 @@
-mod plan;
+pub(crate) mod plan;
 mod summaries;
 
 use bumpthis_core::Diagnostic;
@@ -22,27 +22,8 @@ pub struct Args {
     /// Allow changes to the managed branch and its pull request.
     #[arg(long)]
     write: bool,
-    /// Repository in namespace/project form (otherwise discover the remote).
-    #[arg(long, conflicts_with = "remote")]
-    project: Option<String>,
-    /// Local repository for remote discovery.
-    #[arg(long, default_value = ".")]
-    path: PathBuf,
-    /// Name of the Git remote to discover.
-    #[arg(long)]
-    remote: Option<String>,
-    /// Target branch of the release pull request.
-    #[arg(long)]
-    target: String,
-    /// Forge provider (Forgejo uses gitea).
-    #[arg(long, value_enum, default_value = "github")]
-    forge: Provider,
-    /// Trusted token host, chosen independently of repository discovery.
-    #[arg(long)]
-    host: Option<String>,
-    /// Complete HTTPS API base for a self-hosted instance.
-    #[arg(long)]
-    api_base: Option<String>,
+    #[command(flatten)]
+    connection: Connection,
     /// Freeze a reviewed changelog --summarize output in this PR. Repeat for named components.
     #[arg(long, value_name = "[COMPONENT=]FILE")]
     accept_summary: Vec<String>,
@@ -57,7 +38,32 @@ pub struct Args {
     workspace_owner: Vec<String>,
 }
 
-fn forge_error(error: Error) -> Diagnostic {
+#[derive(clap::Args)]
+pub(crate) struct Connection {
+    /// Repository in namespace/project form (otherwise discover the remote).
+    #[arg(long, conflicts_with = "remote")]
+    project: Option<String>,
+    /// Local repository for remote discovery.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// Name of the Git remote to discover.
+    #[arg(long)]
+    remote: Option<String>,
+    /// Target branch of the release pull request.
+    #[arg(long)]
+    pub(crate) target: String,
+    /// Forge provider (Forgejo uses gitea).
+    #[arg(long, value_enum, default_value = "github")]
+    forge: Provider,
+    /// Trusted token host, chosen independently of repository discovery.
+    #[arg(long)]
+    host: Option<String>,
+    /// Complete HTTPS API base for a self-hosted instance.
+    #[arg(long)]
+    api_base: Option<String>,
+}
+
+pub(crate) fn forge_error(error: Error) -> Diagnostic {
     Diagnostic::new(
         "release.forge",
         error.to_string(),
@@ -65,8 +71,8 @@ fn forge_error(error: Error) -> Diagnostic {
     )
 }
 
-impl Args {
-    fn client(&self) -> Result<Box<dyn ReleasePulls>, Error> {
+impl Connection {
+    pub(crate) fn client(&self) -> Result<Box<dyn ReleasePulls>, Error> {
         let host = self.host.as_deref().unwrap_or(match self.forge {
             Provider::Github => "github.com",
             Provider::Gitlab => "gitlab.com",
@@ -158,14 +164,14 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         ));
     }
     let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
-    let base = Branch::new(&args.target).map_err(forge_error)?;
+    let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     if base.as_str().starts_with("bumpthis/release/") {
         return Err(forge_error(Error::Invalid(
             "Choose a target outside the managed branch namespace",
         )));
     }
     let head = Branch::new(&format!("bumpthis/release/{}", base.as_str())).map_err(forge_error)?;
-    let client = args.client().map_err(forge_error)?;
+    let client = args.connection.client().map_err(forge_error)?;
     client
         .require(&[
             Capability::ManagedBranch,

@@ -332,6 +332,8 @@ impl Forge for GitLab {
 
 #[derive(Deserialize)]
 struct MergeRequest {
+    merge_commit_sha: Option<String>,
+    squash_commit_sha: Option<String>,
     iid: u64,
     source_project_id: Option<u64>,
     target_project_id: u64,
@@ -419,6 +421,23 @@ struct RepositoryBranch {
 }
 
 impl crate::ReleasePulls for GitLab {
+    fn merged_pull(&self, number: u64, base: &Branch) -> Result<crate::MergedPull, Error> {
+        let mut mr: MergeRequest =
+            self.api
+                .request("GET", &format!("/merge_requests/{number}"), None)?;
+        if mr.source_project_id != Some(mr.target_project_id)
+            || mr.target_project_id != self.project()?.id
+        {
+            return Err(Error::Invalid(
+                "Release merge request must belong to this project",
+            ));
+        }
+        let integrated = mr.merge_commit_sha.take().or(mr.squash_commit_sha.take());
+        crate::MergedPull::verified(mr.metadata()?, number, base, integrated)
+    }
+    fn publish_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+        crate::publication::publish(self, tag, target, body)
+    }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
         let project = self.project()?;
         let url = self
@@ -451,6 +470,49 @@ impl crate::ReleasePulls for GitLab {
             "PUT",
             &format!("/merge_requests/{number}"),
             Some(&json!({"state_event":"close"})),
+        )?;
+        Ok(())
+    }
+}
+
+impl crate::publication::Publisher for GitLab {
+    fn create_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+        // Omitting ref requires the previously verified tag to exist.
+        let record: GitLabRelease = self.api.request(
+            "POST",
+            "/releases",
+            Some(&json!({
+                "tag_name": tag.as_str(), "name": tag.as_str(), "description": body
+            })),
+        )?;
+        record.commit.check_target(tag, target)
+    }
+    fn published_record(&self, tag: &Tag, target: &ObjectId) -> Result<Option<Release>, Error> {
+        self.lookup_release(tag)?
+            .map(|record| {
+                record.commit.check_target(tag, target)?;
+                record.metadata(tag)
+            })
+            .transpose()
+    }
+    fn tag_at(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
+        let Some(record) = self
+            .api
+            .lookup::<RepositoryTag>(&format!("/repository/tags/{}", encode(tag.as_str())))?
+        else {
+            return Ok(false);
+        };
+        if record.name != tag.as_str() {
+            return Err(Error::InvalidResponse);
+        }
+        record.commit.check_target(tag, target)?;
+        Ok(true)
+    }
+    fn create_annotated_tag(&self, tag: &Tag, target: &ObjectId) -> Result<(), Error> {
+        self.api.request::<serde_json::Value>(
+            "POST",
+            "/repository/tags",
+            Some(&json!({"tag_name":tag.as_str(), "ref":target.as_str(), "message":tag.as_str()})),
         )?;
         Ok(())
     }
