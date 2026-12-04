@@ -1,0 +1,304 @@
+use bumpthis_git::{TagFormat, read_release_state};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Repository(PathBuf);
+
+impl Repository {
+    fn new() -> Self {
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bumpthis-git-test-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        let repo = Self(path);
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        git(&self.0, args)
+    }
+
+    fn commit(&self, message: &str) -> String {
+        self.git(&["commit", "-q", "--allow-empty", "-m", message]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+}
+
+fn git(path: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args([
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+impl Drop for Repository {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn selects_the_highest_reachable_stable_release() {
+    for (tags, expected, messages) in [
+        (vec![], "0.0.0", vec!["fix: first", "feat: second"]),
+        (vec!["v2.10.0", "v2.9.9"], "2.10.0", vec!["feat: second"]),
+        (
+            vec!["v2.0.0-alpha", "v01.0.0", "api-v3.0.0", "v1.0.0suffix"],
+            "0.0.0",
+            vec!["fix: first", "feat: second"],
+        ),
+    ] {
+        let repo = Repository::new();
+        repo.commit("fix: first");
+        for tag in tags {
+            repo.git(&["tag", "-a", tag, "-m", "release"]);
+        }
+        repo.git(&["switch", "-qc", "other"]);
+        repo.commit("feat: unrelated");
+        repo.git(&["tag", "v99.0.0"]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.commit("feat: second");
+        let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+        assert_eq!(state.current_version().to_string(), expected);
+        assert_eq!(
+            state
+                .commits
+                .iter()
+                .map(|commit| commit.message.trim_end())
+                .collect::<Vec<_>>(),
+            messages
+        );
+    }
+}
+
+#[test]
+fn shallow_history_must_be_covered_by_the_release() {
+    for (depth, expected_count) in [("1", None), ("2", None), ("3", Some(2))] {
+        let origin = Repository::new();
+        origin.commit("old");
+        origin.commit("release");
+        origin.git(&["tag", "v1.0.0"]);
+        origin.commit("fix: first");
+        origin.commit("fix: second");
+        let parent = Repository::new();
+        parent.git(&[
+            "clone",
+            "-q",
+            "--depth",
+            depth,
+            "--no-local",
+            origin.0.to_str().unwrap(),
+            "shallow",
+        ]);
+        let state = read_release_state(&parent.0.join("shallow"), &TagFormat::default());
+        match expected_count {
+            None => {
+                let error = state.unwrap_err().to_string();
+                assert!(
+                    error.contains("incomplete") && error.contains("full history and tags"),
+                    "{error}"
+                );
+            }
+            Some(count) => assert_eq!(state.unwrap().commits.len(), count),
+        }
+    }
+}
+
+#[test]
+fn matches_component_templates_and_rejects_overlapping_namespaces() {
+    let repo = Repository::new();
+    repo.commit("feat: start");
+    for tag in [
+        "v8.0.0",
+        "client-v1.2.3",
+        "xclient-v4.0.0",
+        "rel/1.3.0-client",
+        "rel/7.0.0-client-extra",
+    ] {
+        repo.git(&["tag", tag]);
+    }
+    for (name, template, expected) in [
+        (None, None, "8.0.0"),
+        (Some("client"), None, "1.2.3"),
+        (Some("client"), Some("rel/{version}-{component}"), "1.3.0"),
+    ] {
+        let format = TagFormat::for_component(name, template).unwrap();
+        assert_eq!(
+            read_release_state(&repo.0, &format)
+                .unwrap()
+                .current_version(),
+            expected
+        );
+    }
+    for template in [
+        "release",
+        "{version}-{version}",
+        "{unknown}{version}",
+        "{component}{version}",
+    ] {
+        assert!(
+            TagFormat::for_component(None, Some(template)).is_err(),
+            "{template}"
+        );
+    }
+    for (a, b, collides) in [
+        ("v{version}", "v{version}", true),
+        ("v{version}", "v1{version}", true),
+        ("v{version}", "v{version}+linux", true),
+        ("v{version}-dev", "v{version}-prod", false),
+        ("api-v{version}", "web-v{version}", false),
+    ] {
+        let formats = [a, b].map(|s| TagFormat::for_component(None, Some(s)).unwrap());
+        assert_eq!(
+            TagFormat::validate_namespaces(&formats).is_err(),
+            collides,
+            "{a} and {b}"
+        );
+    }
+}
+
+#[test]
+fn keeps_merges_and_identifies_resolution_changes() {
+    use bumpthis_git::CommitKind;
+    for (adjust, message) in [
+        (false, "Merge branch 'side'"),
+        (false, "feat: integration"),
+        (true, "feat: resolution"),
+    ] {
+        let repo = Repository::new();
+        repo.commit("release");
+        repo.git(&["tag", "v2.0.0"]);
+        repo.git(&["switch", "-qc", "side"]);
+        fs::write(repo.0.join("side"), "side").unwrap();
+        repo.git(&["add", "side"]);
+        let side = repo.commit("feat: side");
+        repo.git(&["switch", "-q", "main"]);
+        fs::write(repo.0.join("main"), "main").unwrap();
+        repo.git(&["add", "main"]);
+        let main = repo.commit("fix: main");
+        repo.git(&["merge", "--no-ff", "--no-commit", "side"]);
+        if adjust {
+            fs::write(repo.0.join("side"), "resolved").unwrap();
+            repo.git(&["add", "side"]);
+        }
+        let merge = repo.commit(message);
+        let before = repo.git(&["count-objects", "-v"]);
+        let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+        let mut expected = vec![side, main];
+        expected.sort();
+        expected.push(merge);
+        assert_eq!(
+            state.commits.iter().map(|c| &c.id).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+        let last = state.commits.last().unwrap();
+        assert_eq!(last.message.trim_end(), message);
+        assert_eq!(
+            last.kind,
+            CommitKind::Merge {
+                resolution_change: adjust
+            }
+        );
+        assert_eq!(before, repo.git(&["count-objects", "-v"]));
+    }
+}
+
+#[test]
+fn first_release_uses_the_initial_version_only_when_a_bump_is_due() {
+    use bumpthis_git::StableVersion;
+    for (tag, bumped, initial, expected) in [
+        (None, None, None, None),
+        (None, Some("1.0.0"), None, Some("0.1.0")),
+        (None, Some("0.0.1"), Some("2.0.0"), Some("2.0.0")),
+        (Some("v0.0.0"), Some("0.0.1"), Some("2.0.0"), Some("0.0.1")),
+    ] {
+        let repo = Repository::new();
+        repo.commit("chore: base");
+        if let Some(tag) = tag {
+            repo.git(&["tag", tag]);
+        }
+        let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+        let next = state.next_version(
+            bumped.and_then(StableVersion::parse),
+            initial.and_then(StableVersion::parse),
+        );
+        assert_eq!(next.as_ref().map(StableVersion::as_str), expected);
+    }
+}
+
+#[test]
+fn unborn_head_has_an_empty_unreleased_history() {
+    let repo = Repository::new();
+    let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+    assert!(state.last_release.is_none() && state.commits.is_empty());
+    assert_eq!(state.current_version(), "0.0.0");
+}
+
+#[test]
+fn equal_precedence_tags_on_distinct_commits_are_ambiguous() {
+    for same_commit in [false, true] {
+        let repo = Repository::new();
+        repo.commit("first");
+        repo.git(&["tag", "v1.0.0+build.1"]);
+        if !same_commit {
+            repo.commit("second");
+        }
+        repo.git(&["tag", "v1.0.0+build.2"]);
+        let result = read_release_state(&repo.0, &TagFormat::default());
+        if same_commit {
+            assert_eq!(result.unwrap().current_version(), "1.0.0+build.1");
+        } else {
+            assert!(result.unwrap_err().to_string().contains("ambiguous"));
+        }
+    }
+}
+
+#[test]
+fn a_visible_release_must_cover_every_reached_shallow_boundary() {
+    let source = Repository::new();
+    source.commit("root");
+    source.git(&["switch", "-qc", "side"]);
+    source.commit("feat: side");
+    source.git(&["switch", "-q", "main"]);
+    source.commit("release");
+    source.git(&["tag", "v2.0.0"]);
+    source.git(&["merge", "--no-ff", "-m", "Merge side", "side"]);
+    let tmp = Repository::new();
+    tmp.git(&[
+        "clone",
+        "-q",
+        "--depth",
+        "2",
+        "--no-local",
+        source.0.to_str().unwrap(),
+        "clone",
+    ]);
+    let clone = tmp.0.join("clone");
+    assert_eq!(git(&clone, &["tag", "--list"]), "v2.0.0");
+    let error = read_release_state(&clone, &TagFormat::default()).unwrap_err();
+    assert!(error.to_string().contains("fetch full history and tags"));
+}

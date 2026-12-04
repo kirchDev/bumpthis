@@ -1,10 +1,326 @@
-//! Reads commits and tags from a Git repository and hands them to
-//! `bumpthis-core`. Git tags are the only release state bumpthis reads.
+//! Read release state from stable tags reachable from HEAD.
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn builds_as_git() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "bumpthis-git");
+mod merges;
+mod tag;
+
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+use std::{fmt, io};
+pub use tag::{StableVersion, TagFormat};
+
+#[derive(Debug)]
+pub struct Error(String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
+}
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
+fn git(path: &Path, args: &[&str]) -> Result<Output, Error> {
+    Ok(Command::new("git")
+        .current_dir(path)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args([
+            "--no-replace-objects",
+            "--no-optional-locks",
+            "--no-lazy-fetch",
+        ])
+        .args(args)
+        .output()?)
+}
+
+fn output_bytes(output: Output) -> Result<Vec<u8>, Error> {
+    if !output.status.success() {
+        return Err(Error(format!(
+            "Git failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )));
+    }
+    Ok(output.stdout)
+}
+
+fn output_text(output: Output) -> Result<String, Error> {
+    String::from_utf8(output_bytes(output)?).map_err(|e| Error(e.to_string()))
+}
+
+#[derive(Debug)]
+pub struct Release {
+    pub tag: String,
+    pub version: StableVersion,
+    pub commit: String,
+}
+
+/// Merge messages are always retained for explanation. Only a conventional
+/// message on a resolution-changing merge is eligible to affect the release.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CommitKind {
+    Ordinary,
+    Merge { resolution_change: bool },
+}
+
+#[derive(Debug)]
+pub struct Commit {
+    pub kind: CommitKind,
+    pub id: String,
+    pub message: String,
+    pub parents: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct ReleaseState {
+    pub last_release: Option<Release>,
+    /// All unreleased commits, with each parent before its children.
+    pub commits: Vec<Commit>,
+}
+
+impl ReleaseState {
+    /// Apply first-release policy to a bump decision. No qualifying change
+    /// (for example only chores) stays None, even with an initial override.
+    pub fn next_version(
+        &self,
+        bumped: Option<StableVersion>,
+        initial: Option<StableVersion>,
+    ) -> Option<StableVersion> {
+        bumped.map(|version| {
+            if self.last_release.is_some() {
+                version
+            } else {
+                initial.unwrap_or_else(|| StableVersion::parse("0.1.0").unwrap())
+            }
+        })
+    }
+
+    pub fn current_version(&self) -> &str {
+        self.last_release
+            .as_ref()
+            .map_or("0.0.0", |r| r.version.as_str())
+    }
+}
+
+fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
+    let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+    if head.status.code() == Some(1) {
+        let reference = output_text(git(path, &["symbolic-ref", "--quiet", "HEAD"])?)?;
+        let exists = git(path, &["show-ref", "--exists", reference.trim_end()])?;
+        if exists.status.code() == Some(2) {
+            return Ok(HashMap::new());
+        }
+        return Err(Error("HEAD does not point to a readable commit".into()));
+    }
+    let head = output_text(head)?;
+    let output = git(
+        path,
+        &[
+            "log",
+            "-z",
+            "--no-show-signature",
+            "--no-color",
+            "--no-notes",
+            "--no-decorate",
+            "--no-patch",
+            "--encoding=UTF-8",
+            "--format=%H%x00%P%x00%B",
+            head.trim_end(),
+            "--",
+        ],
+    )?;
+    let bytes = output_bytes(output)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut fields = text.split_terminator('\0');
+    let mut graph = HashMap::new();
+    while let Some(id) = fields.next() {
+        let parents = fields
+            .next()
+            .ok_or_else(|| Error("missing Git parents".into()))?;
+        let message = fields
+            .next()
+            .ok_or_else(|| Error("missing Git commit message".into()))?;
+        graph.insert(
+            id.to_owned(),
+            Commit {
+                kind: CommitKind::Ordinary,
+                id: id.to_owned(),
+                parents: parents.split_whitespace().map(str::to_owned).collect(),
+                message: message.to_owned(),
+            },
+        );
+    }
+    Ok(graph)
+}
+
+fn last_release(
+    path: &Path,
+    format: &TagFormat,
+    graph: &HashMap<String, Commit>,
+) -> Result<Option<Release>, Error> {
+    let tags = output_bytes(git(
+        path,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(objectname)%00%(refname:strip=2)",
+            "refs/tags/",
+        ],
+    )?)?;
+    let mut top: Vec<Release> = Vec::new();
+    for line in tags.split(|b| *b == b'\n') {
+        // A tag outside UTF-8 cannot match a UTF-8 template and a SemVer.
+        let Some((oid, tag)) = str::from_utf8(line)
+            .ok()
+            .and_then(|line| line.split_once('\0'))
+        else {
+            continue;
+        };
+        let Some(version) = format.version(tag) else {
+            continue;
+        };
+        let target = format!("{oid}^{{commit}}");
+        let peeled = git(path, &["rev-parse", "--verify", "--quiet", &target])?;
+        if peeled.status.code() == Some(1) {
+            continue;
+        }
+        let id = output_text(peeled)?.trim_end().to_owned();
+        if !graph.contains_key(&id) {
+            continue;
+        }
+        if let Some(best) = top.first() {
+            match version.precedence(&best.version) {
+                Ordering::Less => continue,
+                Ordering::Greater => top.clear(),
+                Ordering::Equal => {}
+            }
+        }
+        top.push(Release {
+            tag: tag.to_owned(),
+            version,
+            commit: id,
+        });
+    }
+    if let Some(first) = top.first()
+        && let Some(other) = top.iter().find(|r| r.commit != first.commit)
+    {
+        return Err(Error(format!(
+            "ambiguous last release: {} at {} and {} at {}",
+            first.tag, first.commit, other.tag, other.commit
+        )));
+    }
+    Ok(top.into_iter().next())
+}
+
+fn released_history(graph: &HashMap<String, Commit>, release: Option<&Release>) -> HashSet<String> {
+    let mut released = HashSet::new();
+    let mut stack: Vec<_> = release.into_iter().map(|r| &r.commit).collect();
+    while let Some(id) = stack.pop() {
+        if released.insert(id.clone()) {
+            stack.extend(&graph[id].parents);
+        }
+    }
+    released
+}
+
+/// A shallow boundary hides parents. It must be on the released side, and
+/// an emitted commit must be provably outside that hidden history.
+fn check_shallow(
+    path: &Path,
+    graph: &HashMap<String, Commit>,
+    released: &HashSet<String>,
+) -> Result<(), Error> {
+    let shallow = output_text(git(path, &["rev-parse", "--is-shallow-repository"])?)?;
+    if shallow.trim_end() != "true" {
+        return Ok(());
+    }
+    let file = output_text(git(
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "shallow",
+        ],
+    )?)?;
+    let boundaries = fs::read_to_string(file.trim_end())?;
+    let incomplete = || Error("incomplete Git history: fetch full history and tags".into());
+    let mut children = HashMap::<&str, Vec<&str>>::new();
+    for (id, commit) in graph {
+        for parent in &commit.parents {
+            children.entry(parent).or_default().push(id);
+        }
+    }
+    for boundary in boundaries.lines().filter(|id| graph.contains_key(*id)) {
+        if !released.contains(boundary) {
+            return Err(incomplete());
+        }
+        let mut descendants = HashSet::new();
+        let mut stack = vec![boundary];
+        while let Some(id) = stack.pop() {
+            if descendants.insert(id)
+                && let Some(next) = children.get(id)
+            {
+                stack.extend(next.iter().copied());
+            }
+        }
+        if graph
+            .keys()
+            .any(|id| !released.contains(id) && !descendants.contains(id.as_str()))
+        {
+            return Err(incomplete());
+        }
+    }
+    Ok(())
+}
+
+fn ordered_range(mut graph: HashMap<String, Commit>) -> Vec<Commit> {
+    let mut remaining = HashMap::new();
+    let mut children = HashMap::<String, Vec<String>>::new();
+    let mut ready = BTreeSet::new();
+    for (id, commit) in &graph {
+        let mut count = 0;
+        for parent in commit.parents.iter().filter(|p| graph.contains_key(*p)) {
+            children.entry(parent.clone()).or_default().push(id.clone());
+            count += 1;
+        }
+        if count == 0 {
+            ready.insert(id.clone());
+        }
+        remaining.insert(id.clone(), count);
+    }
+    let mut ordered = Vec::with_capacity(graph.len());
+    while let Some(id) = ready.pop_first() {
+        ordered.push(graph.remove(&id).unwrap());
+        for child in children.remove(&id).unwrap_or_default() {
+            let count = remaining.get_mut(&child).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                ready.insert(child);
+            }
+        }
+    }
+    ordered
+}
+
+/// Read the highest stable release reachable from HEAD and its unreleased range.
+pub fn read_release_state(path: &Path, format: &TagFormat) -> Result<ReleaseState, Error> {
+    let mut graph = history(path)?;
+    let last_release = last_release(path, format, &graph)?;
+    let released = released_history(&graph, last_release.as_ref());
+    check_shallow(path, &graph, &released)?;
+    graph.retain(|id, _| !released.contains(id));
+    let mut commits = ordered_range(graph);
+    merges::classify(path, &mut commits)?;
+    Ok(ReleaseState {
+        last_release,
+        commits,
+    })
 }
