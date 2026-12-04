@@ -16,6 +16,8 @@ pub struct Config {
     pub detection: Vec<String>,
     pub bump_dependents: bool,
     pub include_dev_dependencies: bool,
+    /// Components that advance together, keyed by group name.
+    pub linked_groups: BTreeMap<String, Vec<String>>,
     /// Internal component names required by each dependent.
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
@@ -36,6 +38,7 @@ impl Default for Config {
             detection: Vec::new(),
             bump_dependents: false,
             include_dev_dependencies: false,
+            linked_groups: BTreeMap::new(),
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
             version_scheme: VersionScheme::default(),
@@ -67,6 +70,7 @@ pub enum LintTypePolicy {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    linked_groups: BTreeMap<String, Vec<String>>,
     bump_dependents: bool,
     include_dev_dependencies: bool,
     maintenance_branches: BTreeMap<String, String>,
@@ -115,6 +119,7 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
 impl Settings {
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
         let mut config = Config {
+            linked_groups: self.linked_groups,
             version_scheme: self.version_scheme,
             bump_dependents: self.bump_dependents,
             include_dev_dependencies: self.include_dev_dependencies,
@@ -209,6 +214,7 @@ impl Settings {
             );
         }
         TagFormat::validate_namespaces(&formats)?;
+        config.validate_linked_groups()?;
         Ok(config)
     }
 }
@@ -236,6 +242,41 @@ fn matches_branch(pattern: &str, branch: &str) -> bool {
 }
 
 impl Config {
+    fn validate_linked_groups(&self) -> Result<(), Diagnostic> {
+        let mut assigned = BTreeSet::new();
+        for (group, members) in &self.linked_groups {
+            let invalid = |why: String| {
+                Diagnostic::new(
+                    "config.invalid_linked_group",
+                    format!("linked-groups.{group}: {why}"),
+                    "Give each group a name and list distinct configured components using the same version scheme. Each component may belong to one group.",
+                )
+            };
+            if group.trim().is_empty() || members.is_empty() {
+                return Err(invalid(
+                    "expected a group name and at least one member".into(),
+                ));
+            }
+            for name in members {
+                let component = self
+                    .components
+                    .get(name)
+                    .ok_or_else(|| invalid(format!("unknown component '{name}'")))?;
+                if !assigned.insert(name) {
+                    return Err(invalid(format!(
+                        "component '{name}' appears more than once"
+                    )));
+                }
+                if component.version_scheme != self.components[&members[0]].version_scheme {
+                    return Err(invalid(format!(
+                        "component '{name}' has a different version scheme"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn rules_for<'a>(&'a self, component: Option<&'a Component>) -> &'a BumpRules {
         component
             .and_then(|c| c.rules.as_ref())

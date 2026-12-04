@@ -1,3 +1,5 @@
+pub mod linked;
+
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{BuildChannel, Bump, BumpReport, Diagnostic, Location, UtcDate, VersionScheme};
 use bumpthis_git::{
@@ -69,7 +71,6 @@ pub fn predict(request: ForecastArgs, command: &str) -> Result<Prediction, Diagn
     }
     prediction.detection = preview.config.detection;
     prediction.check_line(line.as_ref())?;
-    prediction.select_build(&request.build)?;
     Ok(prediction)
 }
 
@@ -82,7 +83,7 @@ pub fn selected_prediction(
     explain: bool,
     build: &BuildArgs,
 ) -> Result<Prediction, Diagnostic> {
-    if !config.dependencies.is_empty() {
+    if !config.linked_groups.is_empty() || !config.dependencies.is_empty() {
         let name = args
             .component
             .as_ref()
@@ -93,7 +94,9 @@ pub fn selected_prediction(
         return Ok(predictions.remove(name).expect("configured component"));
     }
     let state = args.selected_history(config, format, component, line)?;
-    Prediction::from_state(state, config, component, build)
+    let mut prediction = Prediction::from_state(state, config, component, build)?;
+    prediction.select_build(build)?;
+    Ok(prediction)
 }
 
 type ComponentPredictions = (BTreeMap<String, Prediction>, BTreeSet<PathBuf>);
@@ -109,10 +112,9 @@ pub fn component_predictions(
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
         let state = read_release_state_in_line(path, &format, line)?;
-        predictions.insert(
-            ".".into(),
-            Prediction::from_state(state, config, None, build)?,
-        );
+        let mut prediction = Prediction::from_state(state, config, None, build)?;
+        prediction.select_build(build)?;
+        predictions.insert(".".into(), prediction);
         return Ok((predictions, BTreeSet::new()));
     }
     let mut history = component_history(path, config)?;
@@ -125,20 +127,28 @@ pub fn component_predictions(
         );
     }
     if !config.dependencies.is_empty() {
-        let direct = predictions
+        let mut direct = predictions
             .iter()
             .filter(|(_, p)| p.report.bump != Bump::None)
             .map(|(name, _)| name.clone())
             .collect();
-        let pending = bumpthis_core::pending_components(&config.dependencies, &direct);
+        let pending =
+            bumpthis_core::pending_releases(&config.dependencies, &config.linked_groups, &direct);
+        // Group peers already have a release. Their consumers still receive a
+        // dependency bump, with a path made only of real dependency edges.
+        direct.extend(pending.linked_peers);
         if let Some(name) = explain {
             predictions
                 .get_mut(name)
                 .expect("configured component")
-                .dependency_paths =
-                bumpthis_core::dependency_paths(name, &config.dependencies, &direct, &pending);
+                .dependency_paths = bumpthis_core::dependency_paths(
+                name,
+                &config.dependencies,
+                &direct,
+                &pending.components,
+            );
         }
-        for name in pending.difference(&direct) {
+        for name in pending.components.difference(&direct) {
             let prediction = predictions.get_mut(name).expect("known dependent");
             prediction.bump = Bump::Patch;
             let patch = StableVersion::next_release(
@@ -154,10 +164,18 @@ pub fn component_predictions(
             )?;
         }
     }
+    linked::apply(config, &mut predictions, build)?;
+    for prediction in predictions
+        .values_mut()
+        .filter(|p| p.deciding_member.is_none())
+    {
+        prediction.select_build(build)?;
+    }
     Ok((predictions, history.unassigned().clone()))
 }
 
 pub struct Prediction {
+    pub deciding_member: Option<String>,
     pub dependency_paths: Vec<Vec<String>>,
     pub detection: Vec<String>,
     pub state: ReleaseState,
@@ -193,6 +211,22 @@ fn target_date(state: &ReleaseState, date: Option<UtcDate>) -> Result<UtcDate, D
         })
 }
 
+fn build_candidate(
+    build: &BuildArgs,
+    base: Option<&StableVersion>,
+    state: &ReleaseState,
+    tags: &[(String, String)],
+) -> Result<Option<String>, Diagnostic> {
+    let (Some(channel), Some(base), Some(target)) = (build.prerelease, base, state.target.as_ref())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(match channel {
+        BuildChannel::Snapshot => bumpthis_core::snapshot(base, &target.id),
+        BuildChannel::Nightly => target_date(state, build.date)?.nightly(base, &target.id, tags),
+    }))
+}
+
 impl Prediction {
     pub fn from_state(
         state: ReleaseState,
@@ -212,6 +246,7 @@ impl Prediction {
         let version = version_for_scheme(version, &state, scheme, build.date)?;
         Ok(Self {
             candidate: None,
+            deciding_member: None,
             dependency_paths: Vec::new(),
             detection: Vec::new(),
             state,
@@ -221,19 +256,13 @@ impl Prediction {
         })
     }
 
-    pub fn select_build(&mut self, build: &BuildArgs) -> Result<(), Diagnostic> {
-        if let (Some(channel), Some(base), Some(target)) =
-            (build.prerelease, &self.version, &self.state.target)
-        {
-            self.candidate = Some(match channel {
-                BuildChannel::Snapshot => bumpthis_core::snapshot(base, &target.id),
-                BuildChannel::Nightly => target_date(&self.state, build.date)?.nightly(
-                    base,
-                    &target.id,
-                    &self.state.version_tags,
-                ),
-            });
-        }
+    fn select_build(&mut self, build: &BuildArgs) -> Result<(), Diagnostic> {
+        self.candidate = build_candidate(
+            build,
+            self.version.as_ref(),
+            &self.state,
+            &self.state.version_tags,
+        )?;
         Ok(())
     }
 

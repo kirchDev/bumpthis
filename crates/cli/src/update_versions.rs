@@ -1,6 +1,9 @@
 use bumpthis_core::Diagnostic;
 use bumpthis_git::{StableVersion, head_commit, manifest_sources, stage_edits, worktree_root};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -10,8 +13,16 @@ pub struct Args {
     /// Cargo.toml owning workspace.package.version for inherited release targets.
     #[arg(long, value_name = "CARGO_TOML")]
     workspace_owner: Vec<String>,
+    /// Stage the predicted stable release of a configured linked group.
+    #[arg(long, value_name = "NAME", conflicts_with = "targets")]
+    group: Option<String>,
+    #[command(flatten)]
+    maintenance: crate::repository::LineArgs,
+    /// UTC date for a linked calendar release (YYYY-MM-DD).
+    #[arg(long, requires = "group")]
+    date: Option<bumpthis_core::UtcDate>,
     /// Repository-relative manifest and its new stable version (repeat for each package).
-    #[arg(required = true, value_name = "MANIFEST=VERSION")]
+    #[arg(required_unless_present = "group", value_name = "MANIFEST=VERSION")]
     targets: Vec<String>,
 }
 
@@ -24,25 +35,10 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Commit the manifests before updating their versions.",
         )
     })?;
-    let mut versions = BTreeMap::new();
-    for input in args.targets {
-        let invalid = || {
-            Diagnostic::new(
-                "manifest.invalid_target",
-                format!("Invalid release target {input}."),
-                "Specify a repository-relative manifest path and a stable version as MANIFEST=VERSION.",
-            )
-        };
-        let (path, requested) = input.rsplit_once('=').ok_or_else(invalid)?;
-        let version = StableVersion::parse(requested).ok_or_else(invalid)?;
-        if versions.insert(path.to_owned(), version).is_some() {
-            return Err(Diagnostic::new(
-                "manifest.duplicate_target",
-                format!("Multiple versions requested for {path}."),
-                "Specify each release target once.",
-            ));
-        }
-    }
+    let versions = match args.group {
+        Some(group) => group_targets(&root, &head, &group, &args.maintenance, args.date)?,
+        None => explicit_targets(args.targets)?,
+    };
     let formats = versions
         .keys()
         .filter_map(|path| path.rsplit('/').next())
@@ -67,4 +63,66 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         }
     }
     Ok(())
+}
+
+fn group_targets(
+    root: &Path,
+    head: &str,
+    group: &str,
+    maintenance: &crate::repository::LineArgs,
+    date: Option<bumpthis_core::UtcDate>,
+) -> Result<BTreeMap<String, StableVersion>, Diagnostic> {
+    let config = bumpthis_config::load_at_revision(root, head)?;
+    let members = config.linked_groups.get(group).ok_or_else(|| {
+        Diagnostic::new(
+            "config.unknown_linked_group",
+            format!("Unknown linked group '{group}' at the release commit."),
+            "Choose a name from linked-groups in the committed configuration.",
+        )
+    })?;
+    let line = maintenance.resolve(root, &config)?;
+    let build = crate::prediction::BuildArgs {
+        prerelease: None,
+        date,
+    };
+    let (predictions, _) =
+        crate::prediction::component_predictions(root, &config, line.as_ref(), None, &build)?;
+    let mut versions = BTreeMap::new();
+    for member in members {
+        let prediction = &predictions[member];
+        prediction.check_line(line.as_ref())?;
+        if let Some(version) = &prediction.version {
+            for path in bumpthis_config::version_files::component_manifests(
+                root,
+                head,
+                &config.components[member],
+            )? {
+                versions.insert(path, version.clone());
+            }
+        }
+    }
+    Ok(versions)
+}
+
+fn explicit_targets(targets: Vec<String>) -> Result<BTreeMap<String, StableVersion>, Diagnostic> {
+    let mut versions = BTreeMap::new();
+    for input in targets {
+        let invalid = || {
+            Diagnostic::new(
+                "manifest.invalid_target",
+                format!("Invalid release target {input}."),
+                "Specify a repository-relative manifest path and a stable version as MANIFEST=VERSION.",
+            )
+        };
+        let (path, requested) = input.rsplit_once('=').ok_or_else(invalid)?;
+        let version = StableVersion::parse(requested).ok_or_else(invalid)?;
+        if versions.insert(path.to_owned(), version).is_some() {
+            return Err(Diagnostic::new(
+                "manifest.duplicate_target",
+                format!("Multiple versions requested for {path}."),
+                "Specify each release target once.",
+            ));
+        }
+    }
+    Ok(versions)
 }

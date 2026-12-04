@@ -923,3 +923,38 @@ fn build_predictions_accept_the_same_date_and_channel_as_the_cli() {
     }
     client.disconnect();
 }
+
+#[test]
+fn proposed_changes_forecast_the_linked_group() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[linked-groups]\nsuite=['api','ui']\n[components.api]\n[components.ui]",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in ["api-v1.0.0", "ui-v1.0.0"] {
+        repo.git(&["tag", tag]);
+    }
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    for args in [
+        json!({"message":"feat: add","paths":["api/file"]}),
+        json!({"message":"feat: add","component":"api"}),
+    ] {
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"impact_of_change","arguments":args}),
+        );
+        let rows = &reply["result"]["structuredContent"]["data"]["components"];
+        assert_eq!(
+            rows,
+            &json!([
+                {"name":"api","bump":"minor","beforeNextVersion":null,"afterNextVersion":"1.1.0"},
+                {"name":"ui","bump":"minor","beforeNextVersion":null,"afterNextVersion":"1.1.0"}
+            ])
+        );
+    }
+    client.disconnect();
+}

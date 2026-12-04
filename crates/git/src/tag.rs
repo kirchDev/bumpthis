@@ -18,6 +18,11 @@ impl Default for TagFormat {
 }
 
 impl TagFormat {
+    /// Render a planned tag in the same namespace used for reading releases.
+    pub fn tag(&self, version: &str) -> String {
+        format!("{}{version}{}", self.prefix, self.suffix)
+    }
+
     pub fn version(&self, tag: &str) -> Option<StableVersion> {
         StableVersion::parse(self.version_text(tag)?)
     }

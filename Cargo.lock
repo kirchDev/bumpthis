@@ -61,6 +61,7 @@ dependencies = [
  "bumpthis-git",
  "bumpthis-mcp",
  "clap",
+ "serde",
  "serde_json",
 ]
 

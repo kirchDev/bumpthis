@@ -16,7 +16,7 @@ mod bump;
 pub use bump::{Bump, BumpReport, BumpRules, CommitDecision, Rule, VersionStage, bump};
 
 mod dependents;
-pub use dependents::{dependency_paths, pending_components};
+pub use dependents::{PendingReleases, dependency_paths, pending_components, pending_releases};
 
 mod impact;
 pub use impact::{ChangeImpact, impact_of_change};

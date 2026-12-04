@@ -1,15 +1,16 @@
 use bumpthis_config::Config;
-use bumpthis_core::{Bump, ChangeImpact, Diagnostic, StableVersion, pending_components};
+use bumpthis_core::{Bump, ChangeImpact, Diagnostic, StableVersion, pending_releases};
 use bumpthis_git::{ReleaseState, TagFormat, VersionLine};
 use bumpthis_mcp::ImpactRequest;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Component, PathBuf},
 };
 
 use crate::{
     lint, output,
+    prediction::linked,
     repository::{RepositoryArgs, component_history, report_import},
 };
 
@@ -19,6 +20,13 @@ pub fn document(request: ImpactRequest) -> Result<Value, Value> {
         .map_err(|error| output::failure_document("impact", &error))
 }
 
+struct Forecast {
+    touched: bool,
+    baseline: Option<StableVersion>,
+    impact: ChangeImpact,
+    patch: Option<StableVersion>,
+}
+
 fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
     let (commit, warning) = lint::checked_message(&request.message)?;
     let args = RepositoryArgs::from(request.repository);
@@ -26,7 +34,7 @@ fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
     let config = &preview.config;
     let _advisory = lint::apply_type_policy(warning, config.lint_type_policy)?;
     let line = args.maintenance.resolve(&args.path, config)?;
-    let mut forecasts = Vec::new();
+    let mut forecasts = BTreeMap::new();
     let mut before = BTreeSet::new();
     let mut after = BTreeSet::new();
     let mut proposal = BTreeSet::new();
@@ -43,6 +51,7 @@ fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
         let projected =
             |version| crate::prediction::version_for_scheme(version, &state, scheme, None);
         let patch = projected(patch)?;
+        let baseline = baseline.cloned();
         let impact = if touched {
             let mut impact = state.impact_of_change(
                 &args.path,
@@ -76,24 +85,63 @@ fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
         if impact.bump != Bump::None {
             proposal.insert(name.to_owned());
         }
-        forecasts.push((name, touched, impact, patch));
+        forecasts.insert(
+            name,
+            Forecast {
+                touched,
+                baseline,
+                impact,
+                patch,
+            },
+        );
     }
-    let before = pending_components(&config.dependencies, &before);
-    let after = pending_components(&config.dependencies, &after);
-    let proposal = pending_components(&config.dependencies, &proposal);
-    let mut rows = Vec::new();
-    for (name, touched, mut impact, patch) in forecasts {
+    let pending =
+        |seeds| pending_releases(&config.dependencies, &config.linked_groups, seeds).components;
+    let before = pending(&before);
+    let after = pending(&after);
+    let proposal = pending(&proposal);
+    for (&name, forecast) in &mut forecasts {
+        let impact = &mut forecast.impact;
         if before.contains(name) && impact.before.is_none() {
-            impact.before = patch.clone();
+            impact.before = forecast.patch.clone();
         }
         if after.contains(name) && impact.after.is_none() {
-            impact.after = patch;
-        }
-        if !touched && !proposal.contains(name) && impact.before == impact.after {
-            continue;
+            impact.after = forecast.patch.clone();
         }
         if proposal.contains(name) {
             impact.bump = impact.bump.max(Bump::Patch);
+        }
+    }
+    for (group, members) in &config.linked_groups {
+        linked::validate_baselines(group, members, |name| {
+            forecasts[name].baseline.as_ref().map(StableVersion::as_str)
+        })?;
+        let impacts = || members.iter().map(|name| &forecasts[name.as_str()].impact);
+        let before = impacts()
+            .filter_map(|i| i.before.as_ref())
+            .max_by(|a, b| a.precedence(b))
+            .cloned();
+        let after = impacts()
+            .filter_map(|i| i.after.as_ref())
+            .max_by(|a, b| a.precedence(b))
+            .cloned();
+        let bump = impacts().map(|i| i.bump).max().unwrap_or_default();
+        for name in members {
+            forecasts
+                .get_mut(name.as_str())
+                .expect("configured member")
+                .impact = ChangeImpact {
+                before: before.clone(),
+                after: after.clone(),
+                bump,
+            };
+        }
+    }
+    let mut rows = Vec::new();
+    for (name, forecast) in forecasts {
+        let impact = forecast.impact;
+        if !forecast.touched && !proposal.contains(name) && impact.before == impact.after {
+            continue;
         }
         if let Some(line) = &line {
             for version in impact.before.iter().chain(&impact.after) {
@@ -145,7 +193,7 @@ fn affected_history<'a>(
             let affected = history.affected_roots(paths);
             for (name, settings) in &config.components {
                 let touched = affected.contains(&settings.path);
-                if touched || !config.dependencies.is_empty() {
+                if touched || !config.dependencies.is_empty() || !config.linked_groups.is_empty() {
                     report_import(config, Some(name))?;
                     let format =
                         TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
@@ -172,7 +220,7 @@ fn affected_history<'a>(
             .as_ref()
             .or_else(|| config.components.keys().next())
             .map_or(".", String::as_str);
-        if config.dependencies.is_empty() {
+        if config.dependencies.is_empty() && config.linked_groups.is_empty() {
             rows.push((
                 name,
                 args.selected_history(config, &format, component, line)?,

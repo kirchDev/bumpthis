@@ -7,7 +7,10 @@ use bumpthis_core::Diagnostic;
 use serde_json::{Value, json};
 
 use crate::{
-    prediction::{Prediction, component_predictions},
+    prediction::{
+        Prediction, component_predictions,
+        linked::{GroupRelease, release_plan},
+    },
     repository::LineArgs,
 };
 
@@ -26,6 +29,7 @@ pub struct Args {
 }
 
 struct ComponentList {
+    release_plan: Vec<GroupRelease>,
     predictions: BTreeMap<String, Prediction>,
     unassigned: BTreeSet<PathBuf>,
 }
@@ -35,16 +39,16 @@ fn collect(args: Args) -> Result<ComponentList, Diagnostic> {
     let config = &preview.config;
     crate::repository::report_import(config, None)?;
     let line = args.maintenance.resolve(&args.path, config)?;
-    let (mut predictions, unassigned) =
+    let (predictions, unassigned) =
         component_predictions(&args.path, config, line.as_ref(), None, &args.build)?;
-    for prediction in predictions.values_mut() {
-        prediction.select_build(&args.build)?;
+    for prediction in predictions.values() {
         prediction.check_line(line.as_ref())?;
     }
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
     Ok(ComponentList {
+        release_plan: release_plan(config, &predictions)?,
         predictions,
         unassigned,
     })
@@ -66,7 +70,7 @@ impl ComponentList {
             .iter()
             .map(|path| path.to_string_lossy())
             .collect();
-        json!({"components": rows, "unassignedPaths": unassigned})
+        json!({"components": rows, "unassignedPaths": unassigned, "releasePlan": self.release_plan})
     }
 }
 
@@ -93,6 +97,15 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             match prediction.version_text() {
                 Some(version) => println!("{name}  {current} -> {version} ({bump})"),
                 None => println!("{name}  {current}  No release pending. ({bump})"),
+            }
+        }
+        for release in list.release_plan {
+            println!(
+                "Planned tags for {} ({}):",
+                release.group, release.next_version
+            );
+            for member in release.members {
+                println!("  {}  {}", member.component, member.tag);
             }
         }
         for path in list.unassigned {

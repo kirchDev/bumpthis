@@ -25,7 +25,7 @@ fn rule_name(rule: Rule) -> &'static str {
 
 fn deciding_commit(prediction: &Prediction) -> Option<&bumpthis_git::Commit> {
     let bump = prediction.report.bump;
-    if bump == Bump::None {
+    if bump == Bump::None || bump != prediction.bump {
         return None;
     }
     prediction
@@ -55,6 +55,9 @@ fn json_data(prediction: &Prediction) -> Value {
         })
         .collect();
     let mut data = prediction.json_summary();
+    if let Some(name) = &prediction.deciding_member {
+        data["decidingMember"] = json!(name);
+    }
     if !prediction.dependency_paths.is_empty() {
         data["dependencyPaths"] = json!(prediction.dependency_paths);
     }
@@ -101,6 +104,9 @@ pub fn run(args: ForecastArgs, json: bool) -> Result<(), Diagnostic> {
     }
     if let Some(commit) = deciding_commit(&prediction) {
         println!("Deciding commit: {}  {}", commit.short_id, commit.subject);
+    }
+    if let Some(name) = &prediction.deciding_member {
+        println!("Deciding member: {name}");
     }
     for path in &prediction.dependency_paths {
         println!("Dependency: {}", path.join(" -> "));

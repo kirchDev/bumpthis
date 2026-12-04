@@ -37,6 +37,36 @@ pub(super) fn relative_manifest(manifest: &str, relative: &str, filename: &str) 
     Some(directory(&dir.join(filename)))
 }
 
+pub fn component_manifests(
+    root: &Path,
+    revision: &str,
+    component: &crate::Component,
+) -> std::result::Result<Vec<String>, Diagnostic> {
+    let paths = MANIFESTS.map(|filename| directory(&component.path.join(filename)));
+    let files =
+        bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?;
+    let mut manifests = Vec::new();
+    for (path, file) in files {
+        let filename = path.rsplit('/').next().unwrap();
+        let package = Document::parse(filename, file_text(&path, &file)?)
+            .and_then(|doc| doc.name())
+            .map_err(|why| invalid(&path, why))?;
+        if package.is_some() {
+            manifests.push(path);
+        }
+    }
+    if manifests.is_empty() {
+        return Err(invalid(
+            &component.path.to_string_lossy(),
+            format!(
+                "No tracked package manifest at component root '{}'.",
+                component.path.display()
+            ),
+        ));
+    }
+    Ok(manifests)
+}
+
 pub(crate) fn dependency_manifest_paths(config: &Config) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
     for component in config.components.values() {

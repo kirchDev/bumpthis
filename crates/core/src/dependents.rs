@@ -6,22 +6,55 @@ pub fn pending_components(
     dependencies: &BTreeMap<String, BTreeSet<String>>,
     direct: &BTreeSet<String>,
 ) -> BTreeSet<String> {
+    pending_releases(dependencies, &BTreeMap::new(), direct).components
+}
+
+pub struct PendingReleases {
+    pub components: BTreeSet<String>,
+    /// Members activated by a peer rather than a commit or dependency.
+    pub linked_peers: BTreeSet<String>,
+}
+
+/// Follow dependency edges and activate each linked group as a unit. Record
+/// how a release was reached so a peer is not reported as a dependency.
+pub fn pending_releases(
+    dependencies: &BTreeMap<String, BTreeSet<String>>,
+    groups: &BTreeMap<String, Vec<String>>,
+    direct: &BTreeSet<String>,
+) -> PendingReleases {
     let mut consumers = BTreeMap::<_, Vec<_>>::new();
     for (consumer, inputs) in dependencies {
         for input in inputs {
             consumers.entry(input).or_default().push(consumer);
         }
     }
-    let mut pending = direct.clone();
+    let mut groups_by_member: BTreeMap<_, _> = groups
+        .values()
+        .flat_map(|group| group.iter().map(move |member| (member, group)))
+        .collect();
+    let mut components = direct.clone();
+    let mut linked_peers = BTreeSet::new();
     let mut queue: VecDeque<_> = direct.iter().collect();
     while let Some(input) = queue.pop_front() {
+        if let Some(group) = groups_by_member.remove(input) {
+            for member in group {
+                groups_by_member.remove(member);
+                if components.insert(member.clone()) {
+                    linked_peers.insert(member.clone());
+                    queue.push_back(member);
+                }
+            }
+        }
         for &consumer in consumers.get(input).into_iter().flatten() {
-            if pending.insert(consumer.clone()) {
+            if components.insert(consumer.clone()) {
                 queue.push_back(consumer);
             }
         }
     }
-    pending
+    PendingReleases {
+        components,
+        linked_peers,
+    }
 }
 
 /// Keep one shortest witness from each direct cause through each immediate
