@@ -22,9 +22,8 @@ pub fn serve(
     output: impl Write,
     next_version: impl Fn(PathBuf, Option<String>) -> Result<Value, Value>,
 ) -> io::Result<()> {
-    serve_tool(input, output, next_tool(), |request| {
-        next_version(request.path, request.component)
-    })
+    let next = |request: NextRequest| next_version(request.path, request.component);
+    serve_tools(input, output, &[next_tool(&next, false)])
 }
 
 /// Serve next_version with explicit maintenance-line selection for detached checkouts.
@@ -33,27 +32,47 @@ pub fn serve_with_lines(
     output: impl Write,
     next_version: impl Fn(NextRequest) -> Result<Value, Value>,
 ) -> io::Result<()> {
-    let mut tool = next_tool();
-    let schema = &mut tool["inputSchema"];
-    schema["properties"]["branch"] =
-        json!({"type":"string","description":"Source branch name for a detached checkout."});
-    schema["properties"]["line"] =
-        json!({"type":"string","description":"Explicit maintenance range such as [1.0.0, 2.0.0)."});
-    schema["not"] = json!({"required":["branch","line"]});
-    serve_tool(input, output, tool, next_version)
+    serve_tools(input, output, &[next_tool(&next_version, true)])
 }
 
-fn serve_tool(
+/// Serve the CLI's read-only prediction and explanation tools together.
+pub fn serve_with_explain(
+    input: impl BufRead,
+    output: impl Write,
+    next_version: impl Fn(NextRequest) -> Result<Value, Value>,
+    explain_bump: impl Fn(PathBuf) -> Result<Value, Value>,
+) -> io::Result<()> {
+    let explain = |request: NextRequest| explain_bump(request.path);
+    let tools = [
+        next_tool(&next_version, true),
+        Tool {
+            definition: tool_definition(
+                "explain_bump",
+                "Explain the bump and deciding commit from local Git history.",
+            ),
+            command: "explain",
+            run: &explain,
+        },
+    ];
+    serve_tools(input, output, &tools)
+}
+
+struct Tool<'a> {
+    definition: Value,
+    command: &'static str,
+    run: &'a dyn Fn(NextRequest) -> Result<Value, Value>,
+}
+
+fn serve_tools(
     mut input: impl BufRead,
     mut output: impl Write,
-    tool: Value,
-    next_version: impl Fn(NextRequest) -> Result<Value, Value>,
+    tools: &[Tool<'_>],
 ) -> io::Result<()> {
     let mut initialized = false;
     let mut line = Vec::new();
     while input.read_until(b'\n', &mut line)? != 0 {
         let reply = match serde_json::from_slice::<Value>(&line) {
-            Ok(message) => handle(&message, &mut initialized, &tool, &next_version),
+            Ok(message) => handle(&message, &mut initialized, tools),
             Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
         };
         if let Some(reply) = reply {
@@ -70,12 +89,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}})
 }
 
-fn handle(
-    message: &Value,
-    initialized: &mut bool,
-    tool: &Value,
-    next_version: &impl Fn(NextRequest) -> Result<Value, Value>,
-) -> Option<Value> {
+fn handle(message: &Value, initialized: &mut bool, tools: &[Tool<'_>]) -> Option<Value> {
     let id = message.get("id");
     if id.is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64())) {
         return Some(error(&Value::Null, -32600, "Invalid request id"));
@@ -122,8 +136,10 @@ fn handle(
         "ping" => json!({}),
         _ if !*initialized => return Some(error(id, -32600, "Initialize the session first")),
         "initialize" => return Some(error(id, -32600, "Session already initialized")),
-        "tools/list" => json!({"tools": [tool]}),
-        "tools/call" => match call(params, tool, next_version) {
+        "tools/list" => {
+            json!({"tools": tools.iter().map(|tool| &tool.definition).collect::<Vec<_>>()})
+        }
+        "tools/call" => match call(params, tools) {
             Ok(result) => result,
             Err(reason) => return Some(error(id, -32602, reason)),
         },
@@ -132,47 +148,67 @@ fn handle(
     Some(json!({"jsonrpc":"2.0", "id":id, "result":result}))
 }
 
-fn next_tool() -> Value {
+fn tool_definition(name: &str, description: &str) -> Value {
     json!({
-        "name":"next_version",
-        "description":"Predict the next release version from local Git history.",
+        "name":name,
+        "description":description,
         "inputSchema":{
             "type":"object", "additionalProperties":false,
             "properties":{
-                "path":{"type":"string","description":"Repository directory, relative to the launch directory or absolute."},
-                "component":{"type":"string","description":"Name of the configured component to inspect."}
+                "path":{"type":"string","description":"Repository directory, relative to the launch directory or absolute."}
             }
         },
         "annotations":{"readOnlyHint":true}
     })
 }
 
-fn call(
-    params: &Value,
-    tool: &Value,
-    next_version: &impl Fn(NextRequest) -> Result<Value, Value>,
-) -> Result<Value, &'static str> {
-    if params["name"] != "next_version" {
-        return Err("Expected tool name next_version");
+fn next_tool(run: &dyn Fn(NextRequest) -> Result<Value, Value>, with_lines: bool) -> Tool<'_> {
+    let mut definition = tool_definition(
+        "next_version",
+        "Predict the next release version from local Git history.",
+    );
+    let schema = &mut definition["inputSchema"];
+    schema["properties"]["component"] =
+        json!({"type":"string","description":"Name of the configured component to inspect."});
+    if with_lines {
+        schema["properties"]["branch"] =
+            json!({"type":"string","description":"Source branch name for a detached checkout."});
+        schema["properties"]["line"] = json!({"type":"string","description":"Explicit maintenance range such as [1.0.0, 2.0.0)."});
+        schema["not"] = json!({"required":["branch","line"]});
     }
+    Tool {
+        definition,
+        command: "next",
+        run,
+    }
+}
+
+fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
+    let name = params["name"].as_str().ok_or("Expected a tool name")?;
+    let tool = tools
+        .iter()
+        .find(|tool| tool.definition["name"] == name)
+        .ok_or("Unknown tool name")?;
     let arguments = &params["arguments"];
     if params.get("arguments").is_some() {
         let args = arguments
             .as_object()
             .ok_or("Expected an object for arguments")?;
-        let properties = tool["inputSchema"]["properties"]
+        let properties = tool.definition["inputSchema"]["properties"]
             .as_object()
-            .expect("next_version declares its argument properties");
+            .expect("tool declares its argument properties");
         for (key, value) in args {
             let message = match properties.get(key) {
                 Some(_) if value.is_string() => continue,
                 Some(_) => format!("Argument {key:?} must be a string."),
                 None => format!("Unknown argument {key:?}."),
             };
-            return Ok(invalid_arguments(properties, message));
+            return Ok(invalid_arguments(tool.command, name, properties, message));
         }
         if args.contains_key("branch") && args.contains_key("line") {
             return Ok(invalid_arguments(
+                tool.command,
+                name,
                 properties,
                 "Supply either branch or line.",
             ));
@@ -180,7 +216,7 @@ fn call(
     }
     let path = arguments["path"].as_str().unwrap_or(".");
     let component = arguments["component"].as_str().map(str::to_owned);
-    Ok(tool_result(next_version(NextRequest {
+    Ok(tool_result((tool.run)(NextRequest {
         path: path.into(),
         component,
         branch: arguments["branch"].as_str().map(str::to_owned),
@@ -189,6 +225,8 @@ fn call(
 }
 
 fn invalid_arguments(
+    command: &str,
+    name: &str,
     properties: &serde_json::Map<String, Value>,
     message: impl Into<String>,
 ) -> Value {
@@ -202,8 +240,8 @@ fn invalid_arguments(
         message,
         format!("The accepted string arguments are {keys}."),
     )
-    .at(Location::Command("next_version".into()));
-    tool_result(Err(failure_document("next", &diagnostic)))
+    .at(Location::Command(name.into()));
+    tool_result(Err(failure_document(command, &diagnostic)))
 }
 
 fn tool_result(outcome: Result<Value, Value>) -> Value {

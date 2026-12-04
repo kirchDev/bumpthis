@@ -82,6 +82,8 @@ For another stdio client, set the command to `bumpthis` and the arguments to `["
 
 Call `next_version` with `{}` to predict the next release in the launch directory. An optional `path` selects another checkout or a subdirectory, using an absolute path or one relative to the launch directory. For a repository with multiple configured components, supply its name, for example `{"path":"../service","component":"api"}`. The result includes the current version, next version, bump kind, and whether a release is pending.
 
+Call `explain_bump` with `{}` or an optional `path` to get the same JSON document as `bumpthis explain --json`. It includes each unreleased commit’s bump and rule, plus the ID of the deciding commit when a release is pending.
+
 ## 🗂️ Layout
 
 | Crate           | Role                                                                    |

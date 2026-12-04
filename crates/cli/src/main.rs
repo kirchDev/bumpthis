@@ -125,7 +125,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("explain", error, cli.json),
         },
-        Some(Command::Mcp) => match bumpthis_mcp::serve_with_lines(
+        Some(Command::Mcp) => match bumpthis_mcp::serve_with_explain(
             std::io::stdin().lock(),
             std::io::stdout().lock(),
             |request| {
@@ -135,6 +135,16 @@ fn main() -> ExitCode {
                     maintenance: repository::LineArgs {
                         branch: request.branch,
                         line: request.line,
+                    },
+                })
+            },
+            |path| {
+                explain::document(repository::RepositoryArgs {
+                    path,
+                    component: None,
+                    maintenance: repository::LineArgs {
+                        branch: None,
+                        line: None,
                     },
                 })
             },

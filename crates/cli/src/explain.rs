@@ -1,6 +1,10 @@
 use bumpthis_core::{Bump, Diagnostic, Rule};
 
-use crate::{prediction::predict, repository::RepositoryArgs};
+use crate::{
+    prediction::{Prediction, predict},
+    repository::RepositoryArgs,
+};
+use serde_json::{Value, json};
 
 fn rule_name(rule: Rule) -> &'static str {
     match rule {
@@ -19,35 +23,63 @@ fn rule_name(rule: Rule) -> &'static str {
     }
 }
 
+fn deciding_commit(prediction: &Prediction) -> Option<&bumpthis_git::Commit> {
+    let bump = prediction.report.bump;
+    if bump == Bump::None {
+        return None;
+    }
+    prediction
+        .state
+        .commits
+        .iter()
+        .zip(&prediction.report.commits)
+        .find(|(_, decision)| decision.bump == bump)
+        .map(|(commit, _)| commit)
+}
+
+fn json_data(prediction: &Prediction) -> Value {
+    let commits: Vec<_> = prediction
+        .state
+        .commits
+        .iter()
+        .zip(&prediction.report.commits)
+        .map(|(commit, decision)| {
+            json!({
+                "id": commit.id,
+                "shortId": commit.short_id,
+                "subject": commit.subject,
+                "bump": decision.bump.to_string(),
+                "rule": rule_name(decision.rule),
+                "conventional": decision.commit.is_ok(),
+            })
+        })
+        .collect();
+    let mut data = prediction.json_summary();
+    data["commits"] = Value::Array(commits);
+    data["decidingCommit"] = json!(deciding_commit(prediction).map(|commit| &commit.id));
+    data
+}
+
+pub fn document(args: RepositoryArgs) -> Result<Value, Value> {
+    predict(args, "explain")
+        .map(|prediction| crate::output::success_document("explain", json_data(&prediction)))
+        .map_err(|error| crate::output::failure_document("explain", &error))
+}
+
 pub fn run(args: RepositoryArgs, json: bool) -> Result<(), Diagnostic> {
     let prediction = predict(args, "explain")?;
-    let mut deciding = None;
-    let mut commits = Vec::new();
+    if json {
+        crate::output::success("explain", json_data(&prediction));
+        return Ok(());
+    }
     for (commit, decision) in prediction
         .state
         .commits
         .iter()
         .zip(&prediction.report.commits)
     {
-        if deciding.is_none()
-            && decision.bump != Bump::None
-            && decision.bump == prediction.report.bump
-        {
-            deciding = Some(commit);
-        }
         let bump = decision.bump;
         let rule = rule_name(decision.rule);
-        if json {
-            commits.push(serde_json::json!({
-                "id": commit.id,
-                "shortId": commit.short_id,
-                "subject": commit.subject,
-                "bump": bump.to_string(),
-                "rule": rule,
-                "conventional": decision.commit.is_ok(),
-            }));
-            continue;
-        }
         let classification = if decision.commit.is_err() && decision.rule != Rule::NonConventional {
             ", non-conventional"
         } else {
@@ -58,14 +90,7 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<(), Diagnostic> {
             commit.short_id, commit.subject
         );
     }
-    if json {
-        let mut data = prediction.json_summary();
-        data["commits"] = serde_json::json!(commits);
-        data["decidingCommit"] = serde_json::json!(deciding.map(|commit| &commit.id));
-        crate::output::success("explain", data);
-        return Ok(());
-    }
-    if let Some(commit) = deciding {
+    if let Some(commit) = deciding_commit(&prediction) {
         println!("Deciding commit: {}  {}", commit.short_id, commit.subject);
     }
     prediction.print_summary();

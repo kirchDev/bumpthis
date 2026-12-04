@@ -159,6 +159,73 @@ fn listed_tool_predicts_from_the_selected_repository_on_each_call() {
 }
 
 #[test]
+fn explain_bump_matches_cli_for_ties_reverts_and_repository_paths() {
+    let launch = Repo::new();
+    launch.commit("chore: base");
+    launch.git(&["tag", "v2.0.0"]);
+    let target = Repo::new();
+    target.commit("chore: base");
+    target.git(&["tag", "v1.0.0"]);
+    target.commit("feat!: removed API");
+    let cancelled = target.git(&["rev-parse", "HEAD"]);
+    target.commit("feat: first surviving feature");
+    let deciding = target.git(&["rev-parse", "HEAD"]);
+    target.commit("feat: second surviving feature");
+    target.commit(&format!("revert: {cancelled}"));
+
+    let mut client = Client::launch(&launch);
+    client.initialize("2025-11-25");
+    let listed = client.request("tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "explain_bump")
+        .expect("explain_bump is listed");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["inputSchema"]["properties"]["path"]["type"], "string");
+
+    for (arguments, args, success, expected_id) in [
+        (json!({}), vec!["--json"], true, Value::Null),
+        (
+            json!({"path":target.0}),
+            vec!["--json", "--path", target.0.to_str().unwrap()],
+            true,
+            json!(deciding),
+        ),
+        (
+            json!({"path":"missing"}),
+            vec!["--json", "--path", "missing"],
+            false,
+            Value::Null,
+        ),
+    ] {
+        let cli = launch.run("explain", &args);
+        assert_eq!(cli.status.success(), success, "{cli:?}");
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"explain_bump", "arguments":arguments}),
+        );
+        let result = &reply["result"];
+        assert_eq!(result["isError"], !success, "{reply}");
+        let doc = &result["structuredContent"];
+        assert_eq!(*doc, serde_json::from_slice::<Value>(&cli.stdout).unwrap());
+        assert_eq!(
+            result["content"],
+            json!([{"type":"text","text":doc.to_string()}])
+        );
+        if success {
+            assert_eq!(doc["data"].get("decidingCommit"), Some(&expected_id));
+        }
+        if !expected_id.is_null() {
+            assert_eq!(doc["data"]["commits"][0]["id"], cancelled);
+            assert_eq!(doc["data"]["commits"][0]["rule"], "cancelled by revert");
+        }
+    }
+    client.disconnect();
+}
+
+#[test]
 fn malformed_messages_are_protocol_errors_and_leave_the_session_usable() {
     let repo = Repo::new();
     let mut client = Client::launch(&repo);
