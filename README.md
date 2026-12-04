@@ -37,6 +37,12 @@ Nothing is published yet. Build from source with the [Rust toolchain](https://ru
 cargo install --git https://github.com/kirchDev/bumpthis --locked bumpthis
 ```
 
+Agents can use the [bumpthis CLI skill](skills/bumpthis/SKILL.md) without MCP. For a source build, install the skill from the same checkout with `pnpm dlx skills add /path/to/bumpthis/skills/bumpthis`. For a tagged release, replace `vX.Y.Z` with the tag matching `bumpthis --version`:
+
+```bash
+pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/vX.Y.Z/skills/bumpthis
+```
+
 ## 🚀 Quick start
 
 To predict a version offline, run this in a checkout with its release history and tags.
