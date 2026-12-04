@@ -6,6 +6,7 @@
 //! build call the same functions and get the same results.
 
 pub mod changelog;
+pub mod pull_request;
 
 mod diagnostic;
 pub use diagnostic::{Diagnostic, Location};
@@ -28,6 +29,7 @@ mod version;
 pub use version::{StableVersion, VersionLine};
 
 mod revert;
+pub mod revert_markers;
 pub use revert::{HistoryEffect, RevertTarget, bump_history};
 
 mod lint;

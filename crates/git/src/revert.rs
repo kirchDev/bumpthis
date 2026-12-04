@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use bumpthis_core::{
-    BumpReport, BumpRules, FooterSeparator, HistoryEffect, RevertTarget, VersionStage,
-    bump_history, parse,
+    BumpReport, BumpRules, HistoryEffect, RevertTarget, VersionStage, bump_history, parse,
+    revert_markers::{RevertMarkers, revert_markers},
 };
 
 use super::{Commit, CommitKind, Error, ReleaseState, git, output_text};
@@ -30,7 +30,7 @@ impl ReleaseState {
         initial: &crate::StableVersion,
         rules: &BumpRules,
     ) -> Result<bumpthis_core::ChangeImpact, Error> {
-        let effect = match markers(message) {
+        let effect = match revert_markers(message) {
             None => HistoryEffect::Ordinary,
             Some(_) if self.last_release.is_none() && self.commits.is_empty() => {
                 HistoryEffect::Revert(RevertTarget::Unresolved)
@@ -83,83 +83,16 @@ impl ReleaseState {
     }
 }
 
-fn object_id(text: &str) -> bool {
-    (4..=64).contains(&text.len()) && text.bytes().all(|c| c.is_ascii_hexdigit())
-}
-
-#[derive(Default)]
-struct Markers {
-    targets: Vec<String>,
-    mainlines: Vec<String>,
-}
-
-// Accept an explicit ID in the revert header, a conventional trailer, or
-// Git's generated body. Never infer a target from the quoted subject.
-fn markers(message: &str) -> Option<Markers> {
-    let mut lines = message.lines();
-    let header = lines.next()?;
-    let mut markers = Markers::default();
-    if let Some(prefix) = header.get(..6)
-        && prefix.eq_ignore_ascii_case("revert")
-        && let Ok(c) = parse(message)
-        && c.kind.eq_ignore_ascii_case("revert")
-    {
-        if object_id(&c.description) {
-            markers.targets.push(c.description.to_ascii_lowercase());
-        }
-        for f in c.footers {
-            if f.separator == FooterSeparator::Colon
-                && object_id(&f.value)
-                && ["Refs", "Reverts"]
-                    .iter()
-                    .any(|name| f.token.eq_ignore_ascii_case(name))
-            {
-                markers.targets.push(f.value.to_ascii_lowercase());
-            }
-        }
-    } else if !(header.ends_with('"')
-        && (header.starts_with("Revert \"") || header.starts_with("Reapply \"")))
-    {
-        return None;
-    }
-    let mut lines = lines.peekable();
-    while let Some(line) = lines.next() {
-        if let Some(rest) = line.strip_prefix("This reverts commit ") {
-            let id = if let Some(id) = rest.strip_suffix(", reversing") {
-                // Git records the selected -m parent on the following line.
-                let parent = lines
-                    .peek()
-                    .and_then(|line| line.strip_prefix("changes made to ")?.strip_suffix('.'));
-                markers
-                    .mainlines
-                    .push(parent.unwrap_or_default().to_ascii_lowercase());
-                id
-            } else {
-                rest.strip_suffix('.').unwrap_or(rest)
-            };
-            markers.targets.push(id.to_ascii_lowercase());
-        }
-    }
-    Some(markers)
-}
-
 fn resolve_target(
     path: &Path,
     revert: Option<&str>,
-    markers: &Markers,
+    markers: &RevertMarkers,
     merges: &HashMap<String, Vec<String>>,
     released: &HashSet<String>,
 ) -> Result<RevertTarget<String>, Error> {
-    let Some(shortest) = markers.targets.iter().min_by_key(|s| s.len()) else {
+    let Some(shortest) = markers.prefix() else {
         return Ok(RevertTarget::Unresolved);
     };
-    if !markers
-        .targets
-        .iter()
-        .all(|s| object_id(s) && s.starts_with(shortest))
-    {
-        return Ok(RevertTarget::Unresolved);
-    }
     // Disambiguate against all objects, even ones outside the release history.
     // If the shortest marker is unique, every longer marker must match that ID.
     let ids = output_text(git(
@@ -170,10 +103,7 @@ fn resolve_target(
     let Some(id) = ids.next() else {
         return Ok(RevertTarget::Unresolved);
     };
-    if ids.next().is_some()
-        || Some(id) == revert
-        || !markers.targets.iter().all(|s| id.starts_with(s))
-    {
+    if ids.next().is_some() || Some(id) == revert || !markers.matches(id) {
         return Ok(RevertTarget::Unresolved);
     }
     if output_text(git(path, &["cat-file", "-t", id])?)?.trim_end() != "commit" {
@@ -227,7 +157,7 @@ pub(super) fn resolve(
 ) -> Result<(), Error> {
     let merges = merge_parents(commits);
     for c in commits {
-        if let Some(markers) = markers(&c.message) {
+        if let Some(markers) = revert_markers(&c.message) {
             c.revert = Some(resolve_target(
                 path,
                 Some(&c.id),

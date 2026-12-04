@@ -30,6 +30,10 @@
     "crates/mcp": {
       "component": "bumpthis-mcp",
       "package-name": "bumpthis-mcp"
+    },
+    "crates/playground": {
+      "component": "bumpthis-playground",
+      "package-name": "bumpthis-playground"
     }
   },
   "plugins": [
@@ -46,7 +50,8 @@
         "bumpthis-core",
         "bumpthis-forge",
         "bumpthis-git",
-        "bumpthis-mcp"
+        "bumpthis-mcp",
+        "bumpthis-playground"
       ]
     }
   ]

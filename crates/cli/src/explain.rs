@@ -6,23 +6,6 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-fn rule_name(rule: Rule) -> &'static str {
-    match rule {
-        Rule::BreakingChange => "breaking change",
-        Rule::BreakingBeforeOne => "breaking change before 1.0.0",
-        Rule::FeatureBeforeOne => "feature before 1.0.0",
-        Rule::Type => "type mapping",
-        Rule::UnmappedType => "unmapped type",
-        Rule::NonConventional => "non-conventional",
-        Rule::IgnoredMerge => "ignored merge",
-        Rule::Cancelled => "cancelled by revert",
-        Rule::RevertInRange => "revert within release range",
-        Rule::RevertReleased => "revert of released change",
-        Rule::RevertNoEffect => "revert has no effect",
-        Rule::UnresolvedRevert => "unresolved revert target",
-    }
-}
-
 fn deciding_commit(prediction: &Prediction) -> Option<&bumpthis_git::Commit> {
     let bump = prediction.report.bump;
     if bump == Bump::None || bump != prediction.bump {
@@ -53,7 +36,7 @@ fn json_data(prediction: &Prediction) -> Value {
                 "shortId": commit.short_id,
                 "subject": commit.subject,
                 "bump": decision.bump.to_string(),
-                "rule": rule_name(decision.rule),
+                "rule": decision.rule.as_str(),
                 "conventional": decision.commit.is_ok(),
             })
         })
@@ -95,7 +78,7 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
         .zip(&prediction.report.commits)
     {
         let bump = decision.bump;
-        let rule = rule_name(decision.rule);
+        let rule = decision.rule.as_str();
         let classification = if decision.commit.is_err() && decision.rule != Rule::NonConventional {
             ", non-conventional"
         } else {

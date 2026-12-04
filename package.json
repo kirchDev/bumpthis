@@ -31,7 +31,7 @@
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",
     "typecheck": "tsc --noEmit",
-    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && pnpm cargo:fmt && pnpm cargo:clippy && pnpm cargo:test && pnpm check:json",
+    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && pnpm cargo:fmt && pnpm cargo:clippy && pnpm cargo:test && pnpm check:json && pnpm check:playground",
     "check:fix": "pnpm lint:fix && pnpm format:fix && pnpm cargo:fmt:fix",
     "check:json": "node --test scripts/json-output.test.ts",
     "check:policy": "node scripts/check-policy-parity.ts",
@@ -42,9 +42,12 @@
     "skills:update": "pnpm dlx skills@latest update -p -y",
     "taze": "taze",
     "taze:w": "taze -w",
-    "prepare": "husky"
+    "prepare": "husky",
+    "build:playground": "cargo build --locked --release --target wasm32-wasip1 -p bumpthis-playground && node scripts/build-playground.mjs",
+    "check:playground": "pnpm build:playground && node --test scripts/playground.test.mjs"
   },
   "devDependencies": {
+    "@bjorn3/browser_wasi_shim": "0.4.2",
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@commitlint/types": "^21.3.0",

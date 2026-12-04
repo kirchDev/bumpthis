@@ -2,6 +2,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::Commit;
+use bumpthis_core::pull_request::{pr_number, pull_request_trailer, squash_suffix};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MergeStrategy {
@@ -38,38 +39,12 @@ pub struct PullRequests {
     introduced_by: HashMap<String, String>,
 }
 
-fn pr_number(text: &str) -> Option<u64> {
-    text.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
-    text.parse().ok().filter(|n| *n > 0)
-}
-
 fn merge_number(commit: &Commit) -> Option<u64> {
     if commit.parents.len() != 2 {
         return None;
     }
     let marker = commit.subject.strip_prefix("Merge pull request #")?;
     pr_number(marker.split_whitespace().next()?)
-}
-
-fn suffix(subject: &str) -> Option<(&str, u64)> {
-    let (title, number) = subject.strip_suffix(')')?.rsplit_once(" (#")?;
-    Some((title, pr_number(number)?))
-}
-
-fn trailer(message: &str) -> Option<u64> {
-    let (_, block) = message.trim_end().rsplit_once("\n\n")?;
-    let mut number = None;
-    for line in block.lines() {
-        let (key, value) = line.split_once(':')?;
-        if key.eq_ignore_ascii_case("Pull-Request") {
-            let value = pr_number(value.trim().strip_prefix('#')?)?;
-            if number.is_some_and(|n| n != value) {
-                return None;
-            }
-            number = Some(value);
-        }
-    }
-    number
 }
 
 impl PullRequests {
@@ -130,7 +105,7 @@ impl PullRequests {
             }
             group.strategy = MergeStrategy::Unknown;
             if let [commit] = members.as_slice() {
-                if let Some((title, n)) = suffix(&commit.subject)
+                if let Some((title, n)) = squash_suffix(&commit.subject)
                     && n == number
                     && commit.parents.len() <= 1
                 {
@@ -192,9 +167,9 @@ pub(super) fn detect(commits: &[Commit], head: Option<&str>) -> PullRequests {
                     strategy: MergeStrategy::Merge,
                 },
             );
-        } else if let Some((_, number)) = suffix(&commit.subject) {
+        } else if let Some((_, number)) = squash_suffix(&commit.subject) {
             pulls.members.insert(id.into(), (number, "subject suffix"));
-        } else if let Some(number) = trailer(&commit.message) {
+        } else if let Some(number) = pull_request_trailer(&commit.message) {
             pulls.members.insert(id.into(), (number, "PR trailer"));
         }
 

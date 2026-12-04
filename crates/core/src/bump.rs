@@ -101,6 +101,25 @@ pub enum Rule {
     UnresolvedRevert,
 }
 
+impl Rule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rule::BreakingChange => "breaking change",
+            Rule::BreakingBeforeOne => "breaking change before 1.0.0",
+            Rule::FeatureBeforeOne => "feature before 1.0.0",
+            Rule::Type => "type mapping",
+            Rule::UnmappedType => "unmapped type",
+            Rule::NonConventional => "non-conventional",
+            Rule::IgnoredMerge => "ignored merge",
+            Rule::Cancelled => "cancelled by revert",
+            Rule::RevertInRange => "revert within release range",
+            Rule::RevertReleased => "revert of released change",
+            Rule::RevertNoEffect => "revert has no effect",
+            Rule::UnresolvedRevert => "unresolved revert target",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitDecision<Id> {
     pub id: Id,
