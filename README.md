@@ -31,7 +31,26 @@ Git tags will be the only release state, so there’s no manifest to maintain. Y
 
 ## 📦 Installation
 
-Nothing is published yet. Build from source with the [Rust toolchain](https://rustup.rs/):
+### Linux release binaries
+
+Each CLI release publishes a static executable for each Linux target. Download assets from `https://github.com/kirchDev/bumpthis/releases/download/<tag>/<asset>` using the exact CLI tag, such as `v1.2.3`.
+
+| Linux architecture | Release asset |
+| :--- | :--- |
+| x86_64 | `bumpthis-x86_64-unknown-linux-musl.tar.gz` |
+| arm64 | `bumpthis-aarch64-unknown-linux-musl.tar.gz` |
+
+Each `bumpthis-<target-triple>.tar.gz` contains only the executable `bumpthis` at its root. The same release provides `SHA256SUMS` with a SHA-256 checksum for every archive. After downloading your archive and `SHA256SUMS` into an empty directory, verify the archive before extracting it. For x86_64, run
+
+```bash
+archive=bumpthis-x86_64-unknown-linux-musl.tar.gz
+awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check --strict - &&
+  tar -xzf "$archive"
+```
+
+### Build from source
+
+With the [Rust toolchain](https://rustup.rs/) installed, run
 
 ```bash
 cargo install --git https://github.com/kirchDev/bumpthis --locked bumpthis

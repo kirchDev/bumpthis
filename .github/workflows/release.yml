@@ -1,7 +1,5 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 
-# A repo that publishes something adds its own job here, gated on
-# `needs.release-please.outputs.release-created`.
 name: Release
 
 on:
@@ -15,6 +13,16 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: kirchDev/workflows/.github/workflows/_release-please.yml@1d7a1746b99aa4e6c717d044f37ea98d3a8f6bfc # v0.18.0
+    uses: kirchDev/workflows/.github/workflows/_release-please.yml@3995195beb58b6c51fd5c03dea29fdf99cad488a # v0.22.0
     secrets:
       BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+
+  binaries:
+    needs: release-please
+    if: needs.release-please.outputs.release-created == 'true'
+    permissions:
+      contents: write
+    uses: kirchDev/workflows/.github/workflows/_publish-rust-binaries.yml@3995195beb58b6c51fd5c03dea29fdf99cad488a # v0.22.0
+    with:
+      tag-name: ${{ needs.release-please.outputs.tag-name }}
+      working-directory: crates/cli
