@@ -96,7 +96,7 @@ impl Package<'_> {
                 if value.starts_with("file:")
                     || value.starts_with("link:")
                     || (workspace.is_some()
-                        && (matches!(spec, "*" | "^" | "~")
+                        && (matches!(spec, "^" | "~")
                             || spec.starts_with("./")
                             || spec.starts_with("../")))
                 {

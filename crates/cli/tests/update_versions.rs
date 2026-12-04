@@ -270,6 +270,52 @@ fn preserves_ordinary_short_constraints_and_versionless_local_links() {
 }
 
 #[test]
+fn stages_only_the_released_package_for_unconstrained_internal_dependencies() {
+    for (manifest, package, consumer) in [
+        (
+            "package.json",
+            r#"{"name":"lib","version":"1.0.0"}"#,
+            r#"{"name":"app","dependencies":{"lib":"*"}}"#,
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname='lib'\nversion='1.0.0'\n",
+            "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nlib = '*'\n",
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+            r#"[project]
+name = "app"
+version = "0.1.0"
+dependencies = ["lib"]
+[project.optional-dependencies]
+cli = ["lib[cli]"]
+legacy = ["lib ; python_version > '3.8'"]
+[tool.uv.sources]
+lib = { workspace = true }
+"#,
+        ),
+    ] {
+        let lib = format!("lib/{manifest}");
+        let app = format!("app/{manifest}");
+        let repo = repository(&[(&lib, package), (&app, consumer)]);
+        let result = repo.run("update-versions", &[&format!("{lib}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), lib);
+        assert_eq!(
+            repo.git(&["show", &format!(":{lib}")]),
+            package.replace("1.0.0", "2.0.0").trim_end()
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(app)).unwrap(), consumer);
+    }
+}
+
+#[test]
 fn selects_cargo_dependencies_by_path_when_a_source_is_explicit() {
     let repo = repository(&[
         ("lib/Cargo.toml", "[package]\nname='lib'\nversion='1.0.0'\n"),

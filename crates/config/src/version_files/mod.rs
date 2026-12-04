@@ -108,6 +108,9 @@ fn requirement(
     new: &StableVersion,
 ) -> Result<()> {
     let requirement = &value[prefix_len..];
+    if requirement == "*" {
+        return Ok(());
+    }
     let old = requirement
         .strip_prefix(['^', '~', '='])
         .unwrap_or(requirement);

@@ -47,9 +47,10 @@ fn requirements(list: &Spanned<DeValue>, versions: &Versions, edit: &mut Editor)
                 .1
                 .trim();
         }
-        if rest
-            .strip_prefix('@')
-            .is_some_and(|s| s.trim().starts_with("file:"))
+        if rest.is_empty()
+            || rest
+                .strip_prefix('@')
+                .is_some_and(|s| s.trim().starts_with("file:"))
         {
             continue;
         }
