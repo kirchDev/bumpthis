@@ -11,6 +11,9 @@ const config: Configuration = {
     const files = filenames.filter((f) => !f.includes('pnpm-lock.yaml'));
     return files.length > 0 ? `pnpm exec oxfmt ${files.join(' ')}` : [];
   },
+  // rustfmt on the staged files only; `cargo fmt` would rewrite the whole
+  // workspace, unstaged files included.
+  '*.rs': (filenames) => `rustfmt --edition 2024 ${filenames.join(' ')}`,
   '*.{js,ts,mjs,cjs}': (filenames) => [
     `pnpm exec oxlint --fix --deny-warnings ${filenames.join(' ')}`,
     `pnpm exec oxfmt ${filenames.join(' ')}`

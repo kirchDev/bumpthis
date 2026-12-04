@@ -1,3 +1,7 @@
 {
-  ".": "0.6.0"
+  "crates/cli": "0.0.0",
+  "crates/config": "0.0.0",
+  "crates/core": "0.0.0",
+  "crates/git": "0.0.0",
+  "crates/mcp": "0.0.0"
 }

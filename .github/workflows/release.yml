@@ -2,7 +2,7 @@
 
 # A repo that publishes something adds its own job here, gated on
 # `needs.release-please.outputs.release-created`.
-name: Release Please
+name: Release
 
 on:
   push:
