@@ -87,6 +87,49 @@ pub fn serve_with_impact(
     lint_title: impl Fn(RepositoryRequest, &str) -> Result<Value, Value>,
     impact_of_change: impl Fn(ImpactRequest) -> Result<Value, Value>,
 ) -> io::Result<()> {
+    serve_tools(
+        input,
+        output,
+        &[
+            next_tool(&next_version, true),
+            explain_tool(&explain_bump),
+            lint_tool(&lint_title),
+            impact_tool(&impact_of_change),
+        ],
+    )
+}
+
+/// Serve the CLI tools including release diagnostics for the selected repository.
+pub fn serve_with_doctor(
+    input: impl BufRead,
+    output: impl Write,
+    next_version: impl Fn(NextRequest) -> Result<Value, Value>,
+    explain_bump: impl Fn(PathBuf) -> Result<Value, Value>,
+    lint_title: impl Fn(RepositoryRequest, &str) -> Result<Value, Value>,
+    impact_of_change: impl Fn(ImpactRequest) -> Result<Value, Value>,
+    doctor: impl Fn(RepositoryRequest) -> Result<Value, Value>,
+) -> io::Result<()> {
+    serve_tools(
+        input,
+        output,
+        &[
+            next_tool(&next_version, true),
+            explain_tool(&explain_bump),
+            lint_tool(&lint_title),
+            impact_tool(&impact_of_change),
+            Tool {
+                definition: tool_definition(
+                    "doctor",
+                    "Diagnose release issues in a local repository and suggest fixes.",
+                ),
+                command: "doctor",
+                run: Handler::Repository(&doctor),
+            },
+        ],
+    )
+}
+
+fn impact_tool(run: &dyn Fn(ImpactRequest) -> Result<Value, Value>) -> Tool<'_> {
     let mut definition = repository_tool_definition(
         "impact_of_change",
         "Predict each affected component's next version before and after a proposed commit.",
@@ -97,20 +140,11 @@ pub fn serve_with_impact(
         json!({"type":"string","description":"Proposed PR title or complete commit message."});
     schema["properties"]["paths"] = json!({"type":"array","items":{"type":"string"},"description":"Changed paths relative to the repository root. Returns every affected component."});
     schema["required"] = json!(["message"]);
-    serve_tools(
-        input,
-        output,
-        &[
-            next_tool(&next_version, true),
-            explain_tool(&explain_bump),
-            lint_tool(&lint_title),
-            Tool {
-                definition,
-                command: "impact",
-                run: Handler::Impact(&impact_of_change),
-            },
-        ],
-    )
+    Tool {
+        definition,
+        command: "impact",
+        run: Handler::Impact(run),
+    }
 }
 
 fn lint_tool(run: &dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>) -> Tool<'_> {
@@ -131,7 +165,7 @@ fn lint_tool(run: &dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>) -> T
 
 enum Handler<'a> {
     Impact(&'a dyn Fn(ImpactRequest) -> Result<Value, Value>),
-    Next(&'a dyn Fn(NextRequest) -> Result<Value, Value>),
+    Repository(&'a dyn Fn(RepositoryRequest) -> Result<Value, Value>),
     Explain(&'a dyn Fn(PathBuf) -> Result<Value, Value>),
     Lint(&'a dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>),
 }
@@ -274,7 +308,7 @@ fn next_tool(run: &dyn Fn(NextRequest) -> Result<Value, Value>, with_lines: bool
             with_lines,
         ),
         command: "next",
-        run: Handler::Next(run),
+        run: Handler::Repository(run),
     }
 }
 
@@ -339,7 +373,7 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
         line: arguments["line"].as_str().map(str::to_owned),
     };
     let outcome = match tool.run {
-        Handler::Next(next) => next(request),
+        Handler::Repository(run) => run(request),
         Handler::Explain(explain) => explain(request.path),
         Handler::Lint(lint) => lint(
             request,

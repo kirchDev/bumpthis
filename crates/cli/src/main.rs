@@ -126,7 +126,7 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("explain", error, cli.json),
         },
-        Some(Command::Mcp) => match bumpthis_mcp::serve_with_impact(
+        Some(Command::Mcp) => match bumpthis_mcp::serve_with_doctor(
             std::io::stdin().lock(),
             std::io::stdout().lock(),
             |request| next::document(request.into()),
@@ -143,6 +143,7 @@ fn main() -> ExitCode {
             },
             |request, title| lint::document(request.into(), title),
             impact::document,
+            |request| doctor::document(request.into()),
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,

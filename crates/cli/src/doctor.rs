@@ -1,3 +1,4 @@
+use serde_json::{Value, json};
 use std::process::ExitCode;
 
 use crate::{lint::print_warning, repository::RepositoryArgs};
@@ -5,6 +6,16 @@ use bumpthis_core::{Bump, Diagnostic, Location, Rule, lint_message};
 use bumpthis_git::{TagFormat, reachable_tags};
 
 pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
+    Ok(inspect(args)?.print(json))
+}
+
+pub fn document(args: RepositoryArgs) -> Result<Value, Value> {
+    inspect(args)
+        .map(|report| report.document())
+        .map_err(|error| crate::output::failure_document("doctor", &error))
+}
+
+fn inspect(args: RepositoryArgs) -> Result<Report, Diagnostic> {
     let mut report = Report::default();
     let preview = match bumpthis_config::load_preview_from(
         &args.path,
@@ -37,7 +48,7 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
                 ).at(Location::Repository(args.path.display().to_string())));
             }
             report.unavailable.push("Tag format, unreleased commit messages and version bump require valid release settings.");
-            return Ok(report.print(json));
+            return Ok(report);
         }
         Err(error) => return Err(error),
     };
@@ -91,7 +102,7 @@ pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
         }
         Err(error) => return Err(error),
     }
-    Ok(report.print(json))
+    Ok(report)
 }
 
 #[derive(Default)]
@@ -139,14 +150,20 @@ impl Report {
         }
     }
 
+    fn document(&self) -> Value {
+        crate::output::success_document(
+            "doctor",
+            json!({
+                "findings": self.findings,
+                "information": self.information,
+                "unavailable": self.unavailable,
+            }),
+        )
+    }
+
     fn print(&self, json: bool) -> ExitCode {
         if json {
-            crate::output::success(
-                "doctor",
-                serde_json::json!({
-                    "findings": self.findings, "information": self.information, "unavailable": self.unavailable,
-                }),
-            );
+            println!("{}", self.document());
         } else {
             for note in &self.information {
                 println!("{note}");

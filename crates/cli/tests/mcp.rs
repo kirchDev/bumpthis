@@ -226,6 +226,47 @@ fn explain_bump_matches_cli_for_ties_reverts_and_repository_paths() {
 }
 
 #[test]
+fn doctor_matches_cli_for_healthy_repositories_findings_and_errors() {
+    let launch = Repo::new();
+    launch.commit("chore: initialize");
+    let target = Repo::new();
+    target.commit("missing header");
+
+    let mut client = Client::launch(&launch);
+    client.initialize("2025-11-25");
+    let listed = client.request("tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "doctor")
+        .expect("doctor is listed");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["inputSchema"]["properties"]["path"]["type"], "string");
+
+    for (path, status) in [(None, 0), (target.0.to_str(), 1), (Some("missing"), 2)] {
+        let mut args = vec!["--json"];
+        let mut arguments = json!({});
+        if let Some(path) = path {
+            args.extend(["--path", path]);
+            arguments["path"] = json!(path);
+        }
+        let cli = launch.run("doctor", &args);
+        assert_eq!(cli.status.code(), Some(status), "{cli:?}");
+        let expected: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        let reply = client.request("tools/call", json!({"name":"doctor","arguments":arguments}));
+        let result = &reply["result"];
+        assert_eq!(result["structuredContent"], expected, "{reply}");
+        assert_eq!(result["isError"], status == 2);
+        assert_eq!(
+            result["content"],
+            json!([{"type":"text","text":expected.to_string()}])
+        );
+    }
+    client.disconnect();
+}
+
+#[test]
 fn malformed_messages_are_protocol_errors_and_leave_the_session_usable() {
     let repo = Repo::new();
     let mut client = Client::launch(&repo);

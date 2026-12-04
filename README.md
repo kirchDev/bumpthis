@@ -88,6 +88,8 @@ Call `explain_bump` with `{}` or an optional `path` to get the same JSON documen
 
 Call `lint_title` with a PR title or full commit message in the required `title` string. Optionally supply `path`, `component`, and either `branch` or `line` to select the version context. The tool returns the same document as `bumpthis lint --json`, including the prospective bump. An invalid title is a successful tool call (`isError: false`) with `valid: false`, diagnostics, and a suggested correction.
 
+Call `doctor` with `{}` to inspect the launch directory or pass `{"path":"../service"}` to inspect another checkout. It returns the same findings, suggested fixes, and unavailable checks as `bumpthis doctor --json`.
+
 ## 🗂️ Layout
 
 | Crate           | Role                                                                    |
