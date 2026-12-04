@@ -4,7 +4,7 @@ mod summaries;
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{
     BitbucketCloud, BitbucketToken, Branch, Capability, Error, GitHub, GitLab, GitLabToken, Gitea,
-    GiteaToken, ObjectId, PullRequest, ReleasePulls, Repository, Token,
+    GiteaToken, ObjectId, PullRequest, ReleasePulls, ReleaseSnapshot, Repository, Token,
 };
 use std::{path::PathBuf, thread, time::Duration};
 
@@ -24,6 +24,12 @@ pub struct Args {
     write: bool,
     #[command(flatten)]
     connection: Connection,
+    #[command(flatten)]
+    plan: PlanArgs,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct PlanArgs {
     /// Freeze a reviewed changelog --summarize output in this PR. Repeat for named components.
     #[arg(long, value_name = "[COMPONENT=]FILE")]
     accept_summary: Vec<String>,
@@ -163,15 +169,27 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Pass --write to manage the release pull request.",
         ));
     }
+    reconcile(args.connection, args.plan, json, None)
+}
+
+type ConfirmPull =
+    fn(&ReleaseSnapshot, Option<&PullRequest>, &plan::Plan) -> Result<bool, Diagnostic>;
+
+pub(crate) fn reconcile(
+    connection: Connection,
+    args: PlanArgs,
+    json: bool,
+    confirm: Option<ConfirmPull>,
+) -> Result<(), Diagnostic> {
     let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
-    let base = Branch::new(&args.connection.target).map_err(forge_error)?;
+    let base = Branch::new(&connection.target).map_err(forge_error)?;
     if base.as_str().starts_with("bumpthis/release/") {
         return Err(forge_error(Error::Invalid(
             "Choose a target outside the managed branch namespace",
         )));
     }
     let head = Branch::new(&format!("bumpthis/release/{}", base.as_str())).map_err(forge_error)?;
-    let client = args.connection.client().map_err(forge_error)?;
+    let client = connection.client().map_err(forge_error)?;
     client
         .require(&[
             Capability::ManagedBranch,
@@ -207,13 +225,18 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
                 "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
             )));
         }
-        let edits = plan::edits(
-            &snapshot,
-            base.as_str(),
-            &date,
-            &args.workspace_owner,
-            &summaries,
-        )?;
+        let plan = plan::Plan::load(&snapshot, base.as_str(), &date)?;
+        if let Some(confirm) = confirm {
+            if !confirm(&snapshot, pull.as_ref(), &plan)? {
+                return Ok(());
+            }
+            // The PR, target, managed head or version tags may change while the prompt is open.
+            match observe(snapshot.previous.as_ref())? {
+                PullObservation::Current(current) if current == pull => (),
+                _ => continue,
+            }
+        }
+        let edits = plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?;
         let (state, number, expected) = if edits.is_empty() {
             if !snapshot
                 .current(&remote, snapshot.previous.as_ref())

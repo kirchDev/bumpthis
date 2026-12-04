@@ -14,6 +14,7 @@ mod release;
 mod release_pr;
 mod repository;
 mod summary;
+mod tui;
 mod update_versions;
 
 use bumpthis_core::{Diagnostic, Location};
@@ -36,6 +37,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Review pending releases and confirm the next release step interactively.
+    Tui(tui::Args),
     /// Tag and publish the verified merge of a managed release pull request.
     Release(release::Args),
     /// Open, refresh or close the managed release pull request.
@@ -113,6 +116,10 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
+        Some(Command::Tui(args)) => match tui::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("tui", error, cli.json),
+        },
         Some(Command::Release(args)) => match release::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("release", error, cli.json),

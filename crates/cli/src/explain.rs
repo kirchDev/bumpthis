@@ -6,7 +6,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-fn deciding_commit(prediction: &Prediction) -> Option<&bumpthis_git::Commit> {
+pub(super) fn deciding_commit(prediction: &Prediction) -> Option<&bumpthis_git::Commit> {
     let bump = prediction.report.bump;
     if bump == Bump::None || bump != prediction.bump {
         return None;

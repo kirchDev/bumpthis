@@ -1,4 +1,4 @@
-use crate::prediction::{BuildArgs, component_predictions};
+use crate::prediction::{BuildArgs, Prediction, component_predictions};
 use bumpthis_config::{Config, version_files};
 use bumpthis_core::{Diagnostic, UtcDate};
 use bumpthis_forge::ReleaseSnapshot;
@@ -73,25 +73,52 @@ pub(crate) fn destinations(config: &Config) -> Result<BTreeMap<String, String>, 
     Ok(files)
 }
 
+pub(crate) struct Plan {
+    config: Config,
+    pub predictions: BTreeMap<String, Prediction>,
+}
+
+impl Plan {
+    pub(super) fn load(
+        snapshot: &ReleaseSnapshot,
+        branch: &str,
+        date: &str,
+    ) -> Result<Self, Diagnostic> {
+        let root = snapshot.path();
+        let target = snapshot.target.as_str();
+        let config = bumpthis_config::load_at_revision(root, target)?;
+        let line = config.branch_line(branch)?;
+        let build = BuildArgs {
+            date: Some(date.parse::<UtcDate>().map_err(|why| {
+                Diagnostic::new("release.invalid_date", why, "Supply --date YYYY-MM-DD.")
+            })?),
+            prerelease: None,
+        };
+        let (predictions, _) = component_predictions(root, &config, line, None, &build)?;
+        for prediction in predictions.values() {
+            prediction.check_line(line)?;
+        }
+        Ok(Self {
+            config,
+            predictions,
+        })
+    }
+}
+
 pub(super) fn edits(
     snapshot: &ReleaseSnapshot,
-    branch: &str,
+    plan: Plan,
     date: &str,
     owners: &[String],
     summaries: &super::summaries::Summaries,
 ) -> Result<BTreeMap<String, String>, Diagnostic> {
     let root = snapshot.path();
     let target = snapshot.target.as_str();
-    let config = bumpthis_config::load_at_revision(root, target)?;
+    let Plan {
+        config,
+        predictions,
+    } = plan;
     let files = destinations(&config)?;
-    let line = config.branch_line(branch)?;
-    let build = BuildArgs {
-        date: Some(date.parse::<UtcDate>().map_err(|why| {
-            Diagnostic::new("release.invalid_date", why, "Supply --date YYYY-MM-DD.")
-        })?),
-        prerelease: None,
-    };
-    let (predictions, _) = component_predictions(root, &config, line, None, &build)?;
     let accepted = summaries.for_pending(
         &predictions
             .iter()
@@ -102,7 +129,6 @@ pub(super) fn edits(
     let mut versions = BTreeMap::new();
     let mut notes = BTreeMap::<&str, Vec<String>>::new();
     for (name, prediction) in predictions {
-        prediction.check_line(line)?;
         let Some(ref version) = prediction.version else {
             continue;
         };

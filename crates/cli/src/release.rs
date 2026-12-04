@@ -6,7 +6,7 @@ use crate::{
 };
 use bumpthis_config::{Config, version_files};
 use bumpthis_core::{Diagnostic, UtcDate};
-use bumpthis_forge::{Branch, Capability, IntegratedRelease, Tag};
+use bumpthis_forge::{Branch, Capability, IntegratedRelease, ObjectId, ReleasePulls, Tag};
 use bumpthis_git::{RootFile, StableVersion, TagFormat, manifest_sources, read_root_files};
 use std::{collections::BTreeMap, path::Path};
 
@@ -191,35 +191,66 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     }
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
-    client
-        .require(&[
-            Capability::PullRequestMetadata,
-            Capability::ReleaseLookup,
-            Capability::ReleaseCreate,
-        ])
-        .map_err(forge_error)?;
-    let pull = client.merged_pull(args.pr, &base).map_err(forge_error)?;
-    let repo = client
-        .git_remote()
-        .map_err(forge_error)?
-        .integrated_release(&base, &pull)
-        .map_err(forge_error)?;
-    let Publications { releases, packages } = publications(&repo)?;
-    let mut tags = Vec::new();
-    for (tag, body) in &releases {
-        client
-            .publish_release(tag, &repo.commit, body)
-            .map_err(forge_error)?;
-        tags.push(tag.as_str());
-    }
-    registry::publish(&repo, &packages)?;
+    let release = VerifiedRelease::load(client.as_ref(), &base, args.pr)?;
+    let tags = release.publish_forge(client.as_ref())?;
+    registry::publish(&release.repo, &release.packages)?;
+    let commit = release.repo.commit.as_str();
     if json {
         crate::output::success(
             "release",
-            serde_json::json!({"number":args.pr,"commit":repo.commit.as_str(),"tags":tags}),
+            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags}),
         );
     } else {
-        println!("Released {} at {}.", tags.join(", "), repo.commit.as_str());
+        println!("Released {} at {commit}.", tags.join(", "));
     }
     Ok(())
+}
+
+pub(crate) struct VerifiedRelease {
+    pub repo: IntegratedRelease,
+    head: ObjectId,
+    pub releases: Vec<(Tag, String)>,
+    packages: Vec<registry::Package>,
+}
+
+impl VerifiedRelease {
+    pub fn load(client: &dyn ReleasePulls, base: &Branch, number: u64) -> Result<Self, Diagnostic> {
+        client
+            .require(&[
+                Capability::PullRequestMetadata,
+                Capability::ReleaseLookup,
+                Capability::ReleaseCreate,
+            ])
+            .map_err(forge_error)?;
+        let pull = client.merged_pull(number, base).map_err(forge_error)?;
+        let repo = client
+            .git_remote()
+            .map_err(forge_error)?
+            .integrated_release(base, &pull)
+            .map_err(forge_error)?;
+        let Publications { releases, packages } = publications(&repo)?;
+        Ok(Self {
+            repo,
+            head: pull.head,
+            releases,
+            packages,
+        })
+    }
+
+    pub fn same_forge_release(&self, other: &Self) -> bool {
+        self.repo.commit == other.repo.commit
+            && self.head == other.head
+            && self.releases == other.releases
+    }
+
+    pub fn publish_forge(&self, client: &dyn ReleasePulls) -> Result<Vec<&str>, Diagnostic> {
+        let mut tags = Vec::new();
+        for (tag, body) in &self.releases {
+            client
+                .publish_release(tag, &self.repo.commit, body)
+                .map_err(forge_error)?;
+            tags.push(tag.as_str());
+        }
+        Ok(tags)
+    }
 }
