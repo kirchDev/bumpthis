@@ -1,10 +1,11 @@
 //! Reconstruct automatic merge trees in a disposable object database. The
 //! original repository supplies objects read-only, even for an octopus merge.
 
-use super::{Commit, CommitKind, Error, GitOutput, capture, file_error, git, output_text};
+use super::{
+    Commit, CommitKind, Error, GitOutput, capture, file_error, git, local_git, output_text,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Scratch(PathBuf);
@@ -36,26 +37,11 @@ impl Scratch {
     }
 
     fn git(&self, args: &[&str]) -> Result<GitOutput<'_>, Error> {
-        let mut command = Command::new("git");
-        // Repository selection and merge behavior must not come from the
-        // caller's checkout, custom merge drivers, global config or hooks.
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(key);
-            }
-        }
         capture(
             &self.0,
-            command
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env(
-                    "GIT_CONFIG_GLOBAL",
-                    if cfg!(windows) { "NUL" } else { "/dev/null" },
-                )
+            local_git()
                 .env("GIT_ATTR_NOSYSTEM", "1")
                 .args([
-                    "--no-replace-objects",
-                    "--no-lazy-fetch",
                     "-c",
                     "user.name=bumpthis",
                     "-c",

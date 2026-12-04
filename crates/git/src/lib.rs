@@ -40,19 +40,29 @@ fn capture<'a>(path: &'a Path, command: &mut Command) -> Result<GitOutput<'a>, E
     })
 }
 
+/// Start a local Git reader without inheriting credentials, user configuration
+/// or transport settings. Both repository reads and scratch merges use it.
+fn local_git() -> Command {
+    let mut command = Command::new("git");
+    command.env_clear();
+    for key in ["PATH", "SystemRoot"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .args(["--no-replace-objects", "--no-lazy-fetch"]);
+    command
+}
+
 fn git<'a>(path: &'a Path, args: &[&str]) -> Result<GitOutput<'a>, Error> {
-    capture(
-        path,
-        Command::new("git")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .args([
-                "--no-replace-objects",
-                "--no-optional-locks",
-                "--no-lazy-fetch",
-            ])
-            .args(args),
-    )
+    capture(path, local_git().arg("--no-optional-locks").args(args))
 }
 
 fn output_bytes(result: GitOutput<'_>) -> Result<Vec<u8>, Error> {

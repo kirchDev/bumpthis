@@ -12,7 +12,7 @@
 ---
 
 > [!IMPORTANT]
-> **Status:** The Rust workspace exists and `bumpthis --version` works today. Prediction, explanation and changelog previews come first. Publishing follows with release pull requests, Git tags and releases.
+> **Status:** The CLI can predict the next version locally. Run `bumpthis --help` to see the commands available in your build. Publishing follows with release pull requests, Git tags and releases.
 
 ## 🤔 Why
 
@@ -39,11 +39,13 @@ cargo install --git https://github.com/kirchDev/bumpthis --locked bumpthis
 
 ## 🚀 Quick start
 
+To predict a version offline, run this in a checkout with its release history and tags.
+
 ```bash
-bumpthis --version
+bumpthis next
 ```
 
-That is the one command that works today. The commands of the first version:
+The first version includes the following commands as they land.
 
 | Command               | Answers                                                     |
 | :-------------------- | :---------------------------------------------------------- |
@@ -62,7 +64,7 @@ All planned for the first version:
 - **🔍 Explains every bump** — each version points back to the commit or PR and the rule that caused it.
 - **🩺 Diagnoses silence** — `doctor` answers "why is nothing released?" and says what to do; every error message carries a fix.
 - **🏷️ Git tags are the only state** — no manifest and no state file, so a local run and a CI run give the same result.
-- **✈️ Offline, no token** — `next`, `explain`, `changelog` and `lint` read the local repository and nothing else.
+- **✈️ Offline, no token** — `next`, `explain`, `changelog` and `lint` work with the local checkout and its optional bumpthis configuration. They make no network requests and read no forge tokens or credentials. A CI job can run them with an empty environment. Fetch the history and tags you want to inspect before going offline.
 - **↩️ Reverts cancel out** — a revert removes the entry it reverts; when nothing is left, there is no bump and no entry.
 - **🤖 Built for agents** — `--json` on every command with a versioned schema, and an MCP server with read-only tools.
 
@@ -100,6 +102,8 @@ PRs welcome — branch off `dev` and open the PR against `dev`. Conventional Com
 
 > [!TIP]
 > Run `pnpm check:fix` before pushing, then `pnpm check` — it is the gate CI runs, `cargo fmt`, `cargo clippy` and `cargo test` included.
+
+On Linux, the offline CLI tests use `strace` to deny socket creation in the command and its subprocesses.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
