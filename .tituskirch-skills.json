@@ -41,7 +41,7 @@
       "convention": "plain"
     },
     "labels": {
-      "exclude": ["stack:*", "autorelease:*", "dependencies"]
+      "exclude": ["autorelease:*", "dependencies"]
     },
     "github": {
       "template": null
