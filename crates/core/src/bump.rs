@@ -1,0 +1,125 @@
+use std::collections::BTreeMap;
+
+use crate::{Commit, NonConventional};
+
+/// Ordered by release impact, so ties never depend on input order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Bump {
+    #[default]
+    None,
+    Patch,
+    Minor,
+    Major,
+}
+
+/// The current version's position relative to 1.0.0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionStage {
+    BelowOne,
+    OneAndAbove,
+}
+
+#[derive(Clone, Debug)]
+pub struct BumpRules {
+    types: BTreeMap<String, Bump>,
+    pub breaking: Bump,
+    /// Select minor for any breaking change below 1.0.0.
+    pub breaking_as_minor_before_one: bool,
+    /// Select patch for a non-breaking feat below 1.0.0.
+    pub feature_as_patch_before_one: bool,
+}
+
+impl Default for BumpRules {
+    fn default() -> Self {
+        Self {
+            breaking: Bump::Major,
+            breaking_as_minor_before_one: true,
+            feature_as_patch_before_one: false,
+            types: [
+                ("feat", Bump::Minor),
+                ("fix", Bump::Patch),
+                ("perf", Bump::Patch),
+            ]
+            .map(|(kind, bump)| (kind.to_owned(), bump))
+            .into(),
+        }
+    }
+}
+
+impl BumpRules {
+    /// Add or replace the case-insensitive mapping for a commit type.
+    pub fn set_type_bump(&mut self, kind: &str, bump: Bump) {
+        self.types.insert(kind.to_lowercase(), bump);
+    }
+
+    fn classify(&self, commit: &Commit, stage: VersionStage) -> (Bump, Rule) {
+        let below_one = stage == VersionStage::BelowOne;
+        if commit.breaking {
+            return if below_one && self.breaking_as_minor_before_one {
+                (Bump::Minor, Rule::BreakingBeforeOne)
+            } else {
+                (self.breaking, Rule::BreakingChange)
+            };
+        }
+        let kind = commit.kind.to_lowercase();
+        if below_one && self.feature_as_patch_before_one && kind == "feat" {
+            return (Bump::Patch, Rule::FeatureBeforeOne);
+        }
+        match self.types.get(&kind) {
+            Some(&bump) => (bump, Rule::Type),
+            None => (Bump::None, Rule::UnmappedType),
+        }
+    }
+}
+
+/// The rule that selected a commit's bump, including a decision to skip it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    BreakingChange,
+    BreakingBeforeOne,
+    FeatureBeforeOne,
+    Type,
+    UnmappedType,
+    NonConventional,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDecision<Id> {
+    pub id: Id,
+    pub commit: Result<Commit, NonConventional>,
+    pub bump: Bump,
+    pub rule: Rule,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BumpReport<Id> {
+    pub bump: Bump,
+    /// All input commits, in their original order.
+    pub commits: Vec<CommitDecision<Id>>,
+}
+
+/// Derive the highest release impact while retaining the evidence for each decision.
+pub fn bump<Id>(
+    commits: impl IntoIterator<Item = (Id, Result<Commit, NonConventional>)>,
+    stage: VersionStage,
+    rules: &BumpRules,
+) -> BumpReport<Id> {
+    let mut report = BumpReport {
+        bump: Bump::None,
+        commits: Vec::new(),
+    };
+    for (id, commit) in commits {
+        let (bump, rule) = match &commit {
+            Err(_) => (Bump::None, Rule::NonConventional),
+            Ok(c) => rules.classify(c, stage),
+        };
+        report.bump = report.bump.max(bump);
+        report.commits.push(CommitDecision {
+            id,
+            commit,
+            bump,
+            rule,
+        });
+    }
+    report
+}
