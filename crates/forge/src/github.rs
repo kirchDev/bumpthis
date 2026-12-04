@@ -230,3 +230,46 @@ impl Forge for GitHub {
         self.api.pull(number)
     }
 }
+
+impl GitHub {
+    /// Resolve an unambiguous merged PR in this repository. A full page may
+    /// hide another association, so it cannot establish a unique identity.
+    pub fn merged_pull_for_commit(&self, id: &ObjectId) -> Result<Option<(u64, String)>, Error> {
+        #[derive(Deserialize)]
+        struct Association {
+            number: u64,
+            title: String,
+            merged_at: Option<String>,
+            base: Base,
+        }
+        #[derive(Deserialize)]
+        struct Base {
+            repo: Repo,
+        }
+        #[derive(Deserialize)]
+        struct Repo {
+            full_name: String,
+        }
+
+        let pulls: Vec<Association> = self.api.request(
+            "GET",
+            &format!("/commits/{}/pulls?per_page=100", id.as_str()),
+            None,
+        )?;
+        if pulls.len() == 100 {
+            return Ok(None);
+        }
+        let mut merged = pulls.into_iter().filter(|pr| {
+            pr.merged_at.is_some()
+                && pr
+                    .base
+                    .repo
+                    .full_name
+                    .eq_ignore_ascii_case(self.repository.project())
+        });
+        Ok(match (merged.next(), merged.next()) {
+            (Some(pr), None) => Some((pr.number, pr.title)),
+            _ => None,
+        })
+    }
+}

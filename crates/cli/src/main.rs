@@ -7,6 +7,7 @@ mod explain;
 mod impact;
 mod lint;
 mod next;
+mod notes;
 mod output;
 mod prediction;
 mod repository;
@@ -39,11 +40,11 @@ enum Command {
     /// Predict the next release version and bump kind.
     Next(prediction::ForecastArgs),
     /// Preview the pending release notes as Markdown.
-    Changelog(prediction::ForecastArgs),
+    Changelog(notes::Args),
     /// List current and predicted versions for all components.
     Components(components::Args),
     /// Show how each unreleased commit contributes to the next version.
-    Explain(prediction::ForecastArgs),
+    Explain(notes::Args),
     /// Check a PR title or commit message and report its prospective bump.
     Lint(lint::Args),
     /// Diagnose release tags, history, configuration and unreleased commits.

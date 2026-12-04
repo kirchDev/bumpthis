@@ -1,7 +1,7 @@
 //! Markdown release notes derived from the same commit decisions as the version forecast.
 
 use serde::Serialize;
-use std::fmt::Write;
+use std::{collections::HashMap, fmt::Write};
 
 use crate::{Bump, BumpReport, Commit};
 
@@ -42,6 +42,8 @@ impl From<Section> for &'static str {
 #[derive(Serialize)]
 pub struct ChangelogEntry<'a, Id> {
     pub id: &'a Id,
+    #[serde(rename = "pullRequest", skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<u64>,
     section: Section,
     pub scope: Option<&'a str>,
     pub subject: &'a str,
@@ -58,6 +60,16 @@ pub fn render_changelog<'a, Id>(
     version: Option<&str>,
     report: &'a BumpReport<Id>,
 ) -> Changelog<'a, Id> {
+    render_grouped_changelog(version, report, |_| None)
+}
+
+/// Use the highest surviving member to select each PR's section. Its title
+/// changes presentation only. Unassociated decisions remain individual entries.
+pub fn render_grouped_changelog<'a, Id>(
+    version: Option<&str>,
+    report: &'a BumpReport<Id>,
+    membership: impl Fn(&Id) -> Option<(u64, Option<&'a str>)>,
+) -> Changelog<'a, Id> {
     let Some(version) = version else {
         return Changelog {
             markdown: "No release pending.\n".into(),
@@ -65,6 +77,7 @@ pub fn render_changelog<'a, Id>(
         };
     };
     let mut entries = Vec::new();
+    let mut groups = HashMap::<u64, (usize, Bump)>::new();
     for decision in report.release_commits().filter(|c| c.bump != Bump::None) {
         let (section, scope, subject) = match &decision.commit {
             Ok(commit) => (
@@ -79,12 +92,26 @@ pub fn render_changelog<'a, Id>(
                 raw.message.lines().next().unwrap_or_default(),
             ),
         };
-        entries.push(ChangelogEntry {
+        let pull = membership(&decision.id);
+        let title = pull.and_then(|(_, title)| title);
+        let entry = ChangelogEntry {
             id: &decision.id,
             section,
-            scope,
-            subject,
-        });
+            pull_request: pull.map(|(number, _)| number),
+            scope: if title.is_some() { None } else { scope },
+            subject: title.unwrap_or(subject),
+        };
+        if let Some((number, _)) = pull {
+            if let Some((index, highest)) = groups.get_mut(&number) {
+                if decision.bump > *highest {
+                    entries[*index] = entry;
+                    *highest = decision.bump;
+                }
+                continue;
+            }
+            groups.insert(number, (entries.len(), decision.bump));
+        }
+        entries.push(entry);
     }
     entries.sort_by_key(|entry| entry.section);
     let mut markdown = format!("# {version}\n");

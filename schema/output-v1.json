@@ -288,6 +288,7 @@
             "required": ["id", "section", "scope", "subject"],
             "properties": {
               "id": { "type": "string" },
+              "pullRequest": { "type": "integer", "minimum": 1 },
               "section": {
                 "enum": [
                   "Breaking changes",
@@ -351,6 +352,9 @@
               "shortId": {
                 "type": "string"
               },
+              "pullRequest": { "type": ["integer", "null"], "minimum": 1 },
+              "strategy": { "enum": ["merge", "squash", "rebase", "unknown"] },
+              "evidence": { "type": "string" },
               "subject": {
                 "type": "string"
               },

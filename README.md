@@ -70,7 +70,8 @@ All planned for the first version:
 - **🔍 Explains every bump** — each version points back to the commit or PR and the rule that caused it.
 - **🩺 Diagnoses silence** — `doctor` answers "why is nothing released?" and says what to do; every error message carries a fix.
 - **🏷️ Git tags are the only state** — no manifest and no state file, so a local run and a CI run give the same result.
-- **✈️ Offline, no token** — `next`, `explain`, `changelog` and `lint` work with the local checkout and its optional bumpthis configuration. They make no network requests and read no forge tokens or credentials. A CI job can run them with an empty environment. Fetch the history and tags you want to inspect before going offline.
+- **✈️ Offline, no token** — `next`, `explain`, `changelog` and `lint` work with the local checkout and its optional bumpthis configuration. By default they make no network requests and read no forge tokens or credentials. A CI job can run them with an empty environment. Fetch the history and tags you want to inspect before going offline.
+- **One release note per identified PR** — `explain` shows how each commit was attributed. Merge ancestry, a `(#123)` subject suffix or a `Pull-Request: #123` trailer can establish identity offline. Pass `--github` to `explain` or `changelog` to look up merged PRs and titles for a github.com checkout with `GITHUB_TOKEN` or `GH_TOKEN`. The highest surviving commit bump determines the version in either mode.
 - **↩️ Reverts cancel out** — a revert removes the entry it reverts; when nothing is left, there is no bump and no entry.
 - **🤖 Built for agents** — `--json` on every command with a versioned schema, and an MCP server with read-only tools.
 

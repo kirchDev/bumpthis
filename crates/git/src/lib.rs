@@ -6,6 +6,8 @@ pub use edit::{manifest_sources, stage_edits};
 mod files;
 mod merges;
 mod paths;
+mod pull_requests;
+pub use pull_requests::{MergeStrategy, PullRequests};
 mod revert;
 mod tag;
 
@@ -157,6 +159,7 @@ pub struct Commit {
 
 #[derive(Debug)]
 pub struct ReleaseState {
+    pub pull_requests: PullRequests,
     /// Target commit and its UTC committer date, before filtering by component.
     pub target: Option<BuildTarget>,
     /// Versions and peeled commit IDs in the reachable tag namespace.
@@ -617,7 +620,12 @@ fn read_range(
         .collect();
     let mut commits = ordered_range(pending);
     revert::resolve(path, &mut commits, &released)?;
+    let pull_requests = pull_requests::detect(
+        &commits,
+        history.target.as_ref().map(|head| head.id.as_str()),
+    );
     Ok(ReleaseState {
+        pull_requests,
         last_release: tags.last,
         target: history.target.clone(),
         version_tags: tags.reachable,

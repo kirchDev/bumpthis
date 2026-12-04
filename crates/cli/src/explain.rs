@@ -44,7 +44,11 @@ fn json_data(prediction: &Prediction) -> Value {
         .iter()
         .zip(&prediction.report.commits)
         .map(|(commit, decision)| {
+            let (number, strategy, evidence) = prediction.state.pull_requests.attribution(commit);
             json!({
+                "pullRequest": number,
+                "strategy": strategy.as_str(),
+                "evidence": evidence,
                 "id": commit.id,
                 "shortId": commit.short_id,
                 "subject": commit.subject,
@@ -75,8 +79,8 @@ pub fn document(args: ForecastArgs) -> Result<Value, Value> {
         .map_err(|error| crate::output::failure_document("explain", &error))
 }
 
-pub fn run(args: ForecastArgs, json: bool) -> Result<(), Diagnostic> {
-    let prediction = predict(args, "explain")?;
+pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
+    let prediction = args.predict("explain")?;
     if json {
         crate::output::success("explain", json_data(&prediction));
         return Ok(());
@@ -100,6 +104,15 @@ pub fn run(args: ForecastArgs, json: bool) -> Result<(), Diagnostic> {
         println!(
             "{}  {}  {bump} ({rule}{classification})",
             commit.short_id, commit.subject
+        );
+    }
+    for commit in &prediction.state.commits {
+        let (number, strategy, evidence) = prediction.state.pull_requests.attribution(commit);
+        let source = number.map_or_else(|| "strategy".into(), |n| format!("PR #{n}"));
+        println!(
+            "{}  {source}: {} ({evidence})",
+            commit.short_id,
+            strategy.as_str()
         );
     }
     if let Some(commit) = deciding_commit(&prediction) {

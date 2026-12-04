@@ -11,6 +11,7 @@ name = "bumpthis"
 path = "src/main.rs"
 
 [dependencies]
+bumpthis-forge = { path = "../forge", version = "0.0.0" }
 bumpthis-mcp = { path = "../mcp", version = "0.0.0" }
 bumpthis-config = { path = "../config", version = "0.0.0" }
 bumpthis-git = { path = "../git", version = "0.0.0" }
