@@ -16,6 +16,7 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 - **A path dependency between members also carries `version`** (`{ path = "../core", version = "…" }`); release-please bumps only that form.
 - **A new crate goes into `release-please-config.json`** (`packages` and the `linked-versions` components) and into `.release-please-manifest.json` at the current shared version. All crates share one version; `bumpthis` is tagged `v1.2.3`, the others `<crate>-v1.2.3`.
 - **Never bump a version or edit a `CHANGELOG.md` by hand** — release-please owns both.
+- **A publishing job goes into `.github/workflows/release.yml`**, beside the release-please call and gated on `needs.release-please.outputs.release-created`.
 - **The toolchain is pinned in `rust-toolchain.toml`**; raise it there, not in CI. Edition 2024.
 
 ## Meta layer
