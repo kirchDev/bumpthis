@@ -12,13 +12,13 @@
 ---
 
 > [!IMPORTANT]
-> **Status:** The Rust workspace exists and `bumpthis --version` works today. Prediction, explanation and changelog previews are the first milestone. Publishing follows with release pull requests, Git tags and releases.
+> **Status:** The Rust workspace exists and `bumpthis --version` works today. Prediction, explanation and changelog previews come first. Publishing follows with release pull requests, Git tags and releases.
 
 ## 🤔 Why
 
-bumpthis aims to automate the full release workflow familiar to users of release-please and semantic-release, including monorepos. From Conventional Commits it will calculate the next version, write the changelog, open a release pull request, then tag and publish the release.
+bumpthis will cover the release workflow of release-please and semantic-release, including monorepos. From Conventional Commits it will calculate the next version, write the changelog, open a release pull request, then tag and publish the release.
 
-Before publishing, you’ll be able to ask what will ship and why:
+bumpthis will also add features those tools leave out. Before publishing, you’ll be able to ask what will ship and why.
 
 ```bash
 bumpthis next      # 1.4.0 (minor)
