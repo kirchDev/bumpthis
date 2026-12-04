@@ -7,6 +7,13 @@ from pathlib import Path
 from urllib.parse import unquote
 
 root = Path(__file__).resolve().parent.parent
+if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("https://crates.io/"):
+    assert sys.argv[sys.argv.index("--url") + 1] == "https://crates.io/api/v1/crates/fixture-crate/0.1.0"
+    record = root / "crate-record"
+    print(record.read_text() if record.exists() else "{}")
+    print(200 if record.exists() else 404, end="")
+    sys.exit(0)
+
 method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
 path = unquote(url.removeprefix("https://api.github.com/repos/org/repo"))

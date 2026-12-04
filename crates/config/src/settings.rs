@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub publish: BTreeMap<String, Registry>,
     pub changelog_files: BTreeMap<String, String>,
     pub changelog_aggregation: Option<ChangelogAggregation>,
     pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
@@ -36,6 +37,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            publish: BTreeMap::new(),
             changelog_files: BTreeMap::new(),
             changelog_aggregation: None,
             unmapped: Vec::new(),
@@ -53,6 +55,13 @@ impl Default for Config {
             components: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Registry {
+    CratesIo,
+    Npm,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +89,7 @@ pub enum ChangelogAggregation {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    publish: BTreeMap<String, Registry>,
     changelog_files: BTreeMap<String, String>,
     changelog_aggregation: Option<ChangelogAggregation>,
     linked_groups: BTreeMap<String, Vec<String>>,
@@ -131,6 +141,7 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
 impl Settings {
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
         let mut config = Config {
+            publish: self.publish,
             changelog_files: self.changelog_files,
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,
@@ -226,6 +237,17 @@ impl Settings {
                     rules: component.rules,
                 },
             );
+        }
+        for name in config.publish.keys() {
+            if !(config.components.contains_key(name)
+                || name == "." && config.components.is_empty())
+            {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("publish: unknown component '{name}'."),
+                    "Choose a configured component, or . for a repository-wide release.",
+                ));
+            }
         }
         TagFormat::validate_namespaces(&formats)?;
         config.validate_linked_groups()?;

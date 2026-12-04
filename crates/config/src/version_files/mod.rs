@@ -142,6 +142,14 @@ enum Document<'s> {
     Python(DeTable<'s>),
 }
 
+/// Read the package identity from a verified component manifest.
+pub fn package_name(path: &str, source: &str) -> std::result::Result<String, Diagnostic> {
+    Document::parse(path.rsplit('/').next().unwrap(), source)
+        .and_then(|doc| doc.name())
+        .map_err(|why| invalid(path, why))?
+        .ok_or_else(|| invalid(path, "Expected a package name."))
+}
+
 impl<'s> Document<'s> {
     fn parse(name: &str, source: &'s str) -> Result<Self> {
         match name {

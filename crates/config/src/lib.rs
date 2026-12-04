@@ -14,7 +14,7 @@ use std::{
 use bumpthis_core::{Diagnostic, Location};
 use bumpthis_git::{RootFile, head_commit, read_root_files, worktree_root};
 use settings::Settings;
-pub use settings::{Component, Config, LintTypePolicy};
+pub use settings::{Component, Config, LintTypePolicy, Registry};
 
 const NAMES: [&str; 3] = ["bumpthis.toml", "bumpthis.yaml", "bumpthis.json"];
 
@@ -202,10 +202,7 @@ pub fn load_at_revision(root: &Path, revision: &str) -> Result<Config, Diagnosti
     }
     let mut config = parse(&files)?;
     if config.bump_dependents {
-        config.dependencies = version_files::dependency_graph(
-            &config,
-            &dependency_files(root, Some(&commit), &config)?.1,
-        )?;
+        config.dependencies = dependencies_at_revision(root, &commit, &config)?;
     }
     config.import_notice(None)?;
     Ok(config)
@@ -224,6 +221,15 @@ fn revision_files(
     } else {
         Ok(foreign::sources(files))
     }
+}
+
+/// Resolve internal manifest dependencies from one committed revision.
+pub fn dependencies_at_revision(
+    root: &Path,
+    revision: &str,
+    config: &Config,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Diagnostic> {
+    version_files::dependency_graph(config, &dependency_files(root, Some(revision), config)?.1)
 }
 
 fn dependency_files(

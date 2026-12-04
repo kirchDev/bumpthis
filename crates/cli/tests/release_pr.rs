@@ -137,29 +137,44 @@ exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
     }
 
     fn merged_group(method: MergeMethod) -> (Repo, std::ffi::OsString, Value) {
+        merged_packages(method, "")
+    }
+
+    fn merged_packages(method: MergeMethod, settings: &str) -> (Repo, std::ffi::OsString, Value) {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("bumpthis.toml"),
-            r#"changelog-aggregation = "by-component"
+            format!(
+                r#"{settings}
+changelog-aggregation = "by-component"
 [changelog-files]
 cli = "NEWS.md"
 lib = "NEWS.md"
 [linked-groups]
 suite = ["cli", "lib"]
 [components.cli]
-tag-template = "v{version}"
+tag-template = "v{{version}}"
 [components.lib]
-"#,
+"#
+            ),
         )
         .unwrap();
         fs::write(repo.0.join("NEWS.md"), "Older notes\n").unwrap();
         for name in ["cli", "lib"] {
             fs::create_dir(repo.0.join(name)).unwrap();
-            fs::write(
-                repo.0.join(name).join("package.json"),
-                json!({"name":name,"version":"0.0.0"}).to_string(),
-            )
-            .unwrap();
+            let mut manifest = json!({"name": name, "version": "0.0.0"});
+            if name == "cli" && !settings.is_empty() {
+                manifest["dependencies"] = json!({"lib":"0.0.0"});
+            }
+            if settings.contains("npm") {
+                manifest["publishConfig"] = json!({"registry":"https://registry.invalid/"});
+            }
+            fs::write(repo.0.join(name).join("package.json"), manifest.to_string()).unwrap();
+        }
+        if settings.contains("crates-io") {
+            fs::write(repo.0.join("lib/Cargo.toml"), "[package]\nname = 'fixture-crate'\nversion = '0.0.0'\nedition = '2024'\nlicense = 'MIT'\ndescription = 'local fixture'\n").unwrap();
+            fs::create_dir(repo.0.join("lib/src")).unwrap();
+            fs::write(repo.0.join("lib/src/lib.rs"), "pub const VALUE: u8 = 44;\n").unwrap();
         }
         repo.git(&["add", "."]);
         repo.commit("chore: configure");
@@ -229,6 +244,77 @@ tag-template = "v{version}"
             .env("GITHUB_TOKEN", "fixture")
             .output()
             .unwrap()
+    }
+
+    #[test]
+    fn registry_recovery_publishes_dependencies_first_and_preserves_tags() {
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::FastForward,
+            "publish = { cli = 'npm', lib = 'npm' }",
+        );
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(repo.0.join("fail-cli"), "").unwrap();
+        let first = publish(&repo, &path);
+        assert!(!first.status.success());
+        assert_eq!(fs::read_to_string(repo.0.join("uploads")).unwrap(), "lib\n");
+        let tag = repo.git(&["rev-parse", "v0.1.0"]);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        fs::remove_file(repo.0.join("fail-cli")).unwrap();
+        for _ in 0..2 {
+            let again = publish(&repo, &path);
+            assert!(again.status.success(), "{again:?}");
+            assert_eq!(
+                fs::read_to_string(repo.0.join("uploads")).unwrap(),
+                "lib\ncli\n"
+            );
+            assert_eq!(repo.git(&["rev-parse", "v0.1.0"]), tag);
+            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+            assert_eq!(
+                repo.git(&["rev-parse", "v0.1.0^{commit}"]),
+                pull["merge_commit_sha"]
+            );
+        }
+        for record in [
+            r#"{"name":"lib","version":"0.1.0","dist":{"integrity":"different"}}"#,
+            "{}",
+        ] {
+            fs::write(repo.0.join("npm-lib"), record).unwrap();
+            assert!(!publish(&repo, &path).status.success());
+            assert_eq!(
+                fs::read_to_string(repo.0.join("uploads")).unwrap(),
+                "lib\ncli\n"
+            );
+        }
+    }
+
+    #[test]
+    fn crates_io_compares_the_release_archive_before_retrying() {
+        let (repo, path, _) =
+            merged_packages(MergeMethod::Squash, "publish = { lib = 'crates-io' }");
+        executable(&repo, "cargo", include_str!("fixtures/registry-cargo.py"));
+        executable(&repo, "npm", "#!/bin/sh\nexit 99\n");
+        for _ in 0..2 {
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+        }
+        let uploads = repo.0.join("crate-uploads");
+        assert_eq!(
+            fs::read_to_string(&uploads).unwrap(),
+            "fixture-crate-0.1.0.crate\n"
+        );
+        for content in [
+            "{}",
+            r#"{"version":{"crate":"fixture-crate","num":"0.1.0","checksum":"other"}}"#,
+        ] {
+            fs::write(repo.0.join("crate-record"), content).unwrap();
+            let out = publish(&repo, &path);
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("release.registry"));
+            assert_eq!(
+                fs::read_to_string(&uploads).unwrap(),
+                "fixture-crate-0.1.0.crate\n"
+            );
+        }
     }
 
     #[test]

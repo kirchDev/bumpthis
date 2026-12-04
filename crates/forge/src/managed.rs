@@ -191,6 +191,12 @@ pub struct IntegratedRelease {
 }
 
 impl IntegratedRelease {
+    /// Materialize only the verified integration in this private repository for packaging.
+    pub fn checkout(&self) -> Result<(), Error> {
+        checked(git(self.path()).args(["checkout", "--detach", self.commit.as_str()]))?;
+        Ok(())
+    }
+
     pub fn path(&self) -> &Path {
         &self.dir.0
     }

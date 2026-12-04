@@ -1,3 +1,5 @@
+mod registry;
+
 use crate::{
     prediction::linked::release_plan,
     release_pr::{Connection, forge_error, plan::destinations},
@@ -116,7 +118,12 @@ fn sections(
     Ok(sections)
 }
 
-fn publications(snapshot: &IntegratedRelease) -> Result<Vec<(Tag, String)>, Diagnostic> {
+struct Publications {
+    releases: Vec<(Tag, String)>,
+    packages: Vec<registry::Package>,
+}
+
+fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic> {
     let root = snapshot.path();
     // Discovery and tag formats come from the release PR's original base.
     let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
@@ -131,6 +138,7 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Vec<(Tag, String)>, Diag
         .collect();
     let mut targets = BTreeMap::new();
     let mut releases = Vec::new();
+    let mut packages = BTreeMap::new();
     for (name, section) in sections {
         let component = config.components.get(&name);
         let tag = match linked.remove(&name) {
@@ -142,7 +150,23 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Vec<(Tag, String)>, Diag
             }
         };
         let dir = component.map_or(Path::new("."), |c| c.path.as_path());
-        for manifest in version_files::package_manifests(root, snapshot.commit.as_str(), dir)? {
+        let manifests = version_files::package_manifests(root, snapshot.commit.as_str(), dir)?;
+        if let Some(&registry) = config.publish.get(&name) {
+            let filename = match registry {
+                bumpthis_config::Registry::CratesIo => "Cargo.toml",
+                bumpthis_config::Registry::Npm => "package.json",
+            };
+            let manifest = manifests
+                .iter()
+                .find(|file| Path::new(file).ends_with(filename))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "Published component '{name}' requires a {filename} package."
+                    ))
+                })?;
+            packages.insert(name, (manifest.clone(), section.version.clone(), registry));
+        }
+        for manifest in manifests {
             targets.insert(manifest, section.version.clone());
         }
         releases.push((Tag::new(&tag).map_err(forge_error)?, section.markdown));
@@ -153,7 +177,8 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Vec<(Tag, String)>, Diag
         .collect();
     let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
     version_files::verify_versions(&sources, &targets)?;
-    Ok(releases)
+    let packages = registry::plan(snapshot, &config, packages, &sources)?;
+    Ok(Publications { releases, packages })
 }
 
 pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
@@ -179,7 +204,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         .map_err(forge_error)?
         .integrated_release(&base, &pull)
         .map_err(forge_error)?;
-    let releases = publications(&repo)?;
+    let Publications { releases, packages } = publications(&repo)?;
     let mut tags = Vec::new();
     for (tag, body) in &releases {
         client
@@ -187,6 +212,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             .map_err(forge_error)?;
         tags.push(tag.as_str());
     }
+    registry::publish(&repo, &packages)?;
     if json {
         crate::output::success(
             "release",
