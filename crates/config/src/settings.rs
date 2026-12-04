@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
     pub changelog_files: BTreeMap<String, String>,
     pub changelog_aggregation: Option<ChangelogAggregation>,
@@ -37,6 +38,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
             changelog_files: BTreeMap::new(),
             changelog_aggregation: None,
@@ -55,6 +57,14 @@ impl Default for Config {
             components: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotificationService {
+    Slack,
+    Matrix,
+    Discord,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -89,6 +99,7 @@ pub enum ChangelogAggregation {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    notifications: BTreeMap<String, NotificationService>,
     publish: BTreeMap<String, Registry>,
     changelog_files: BTreeMap<String, String>,
     changelog_aggregation: Option<ChangelogAggregation>,
@@ -141,6 +152,7 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
 impl Settings {
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
         let mut config = Config {
+            notifications: self.notifications,
             publish: self.publish,
             changelog_files: self.changelog_files,
             changelog_aggregation: self.changelog_aggregation,

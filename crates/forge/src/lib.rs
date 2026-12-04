@@ -64,7 +64,7 @@ mod managed;
 mod push;
 pub use managed::{GitRemote, IntegratedRelease, ReleaseSnapshot};
 mod publication;
-pub use publication::MergedPull;
+pub use publication::{ConfirmedRelease, MergedPull, PublicationMode};
 mod refs;
 mod repo_api;
 mod repository;
@@ -162,6 +162,8 @@ pub enum Capability {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
+    /// Web page for the release notes, when supplied by the forge.
+    pub notes_url: Option<String>,
     /// Numeric release ID when the forge exposes one. GitLab addresses releases by tag.
     pub id: Option<u64>,
     pub tag: Tag,
@@ -248,11 +250,22 @@ pub trait ReleasePulls: Forge {
     }
     fn publish_version(
         &self,
+        tag: &Tag,
+        target: &ObjectId,
+        body: &str,
+        prerelease: bool,
+    ) -> Result<(), Error> {
+        self.reconcile_version(tag, target, body, prerelease, PublicationMode::Publish)
+            .map(|_| ())
+    }
+    fn reconcile_version(
+        &self,
         _tag: &Tag,
         _target: &ObjectId,
         _body: &str,
         _prerelease: bool,
-    ) -> Result<(), Error> {
+        _mode: PublicationMode,
+    ) -> Result<ConfirmedRelease, Error> {
         Err(Error::Unsupported(Capability::ReleaseCreate))
     }
     /// Confirm publication without creating a missing tag or release.

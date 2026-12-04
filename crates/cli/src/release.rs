@@ -1,3 +1,4 @@
+mod notifications;
 pub(crate) mod promotion;
 mod registry;
 
@@ -7,7 +8,9 @@ use crate::{
 };
 use bumpthis_config::{Config, version_files};
 use bumpthis_core::{Diagnostic, ReleaseVersion, UtcDate};
-use bumpthis_forge::{Branch, Capability, IntegratedRelease, ObjectId, ReleasePulls, Tag};
+use bumpthis_forge::{
+    Branch, Capability, IntegratedRelease, ObjectId, PublicationMode, ReleasePulls, Tag,
+};
 use bumpthis_git::{RootFile, TagFormat, manifest_sources, read_root_files};
 use std::{collections::BTreeMap, path::Path};
 
@@ -21,6 +24,9 @@ pub struct Args {
     /// Confirm publication of a promotion from this merged candidate PR.
     #[arg(long, value_name = "CANDIDATE_PR")]
     promote: Option<u64>,
+    /// Resend notifications only to these configured targets. Repeat to select more.
+    #[arg(long, value_name = "TARGET")]
+    resend: Vec<String>,
     /// Allow annotated tag and forge release creation.
     #[arg(long)]
     write: bool,
@@ -142,6 +148,7 @@ struct Publication {
 }
 
 struct Publications {
+    notifications: notifications::Targets,
     releases: Vec<Publication>,
     packages: Vec<registry::Package>,
 }
@@ -208,7 +215,11 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
     let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
     version_files::verify_versions(&sources, &targets)?;
     let packages = registry::plan(snapshot, &config, packages, &sources)?;
-    Ok(Publications { releases, packages })
+    Ok(Publications {
+        releases,
+        packages,
+        notifications: config.notifications,
+    })
 }
 
 pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
@@ -222,13 +233,23 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
     let release = VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote)?;
-    let tags = release.publish_forge(client.as_ref())?;
-    registry::publish(&release.repo, &release.packages)?;
+    let notifications = release.publish_forge(client.as_ref(), &args.resend)?;
+    if !json {
+        notifications.print();
+    }
+    if args.resend.is_empty() {
+        registry::publish(&release.repo, &release.packages).inspect_err(|_| {
+            if json {
+                notifications.print();
+            }
+        })?;
+    }
+    let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
     let commit = release.repo.commit.as_str();
     if json {
         crate::output::success(
             "release",
-            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags}),
+            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags,"notifications":notifications}),
         );
     } else {
         println!("Released {} at {commit}.", tags.join(", "));
@@ -237,6 +258,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
 }
 
 pub(crate) struct VerifiedRelease {
+    pub notifications: notifications::Targets,
     pub repo: IntegratedRelease,
     head: ObjectId,
     releases: Vec<Publication>,
@@ -251,11 +273,7 @@ impl VerifiedRelease {
         promote: Option<u64>,
     ) -> Result<Self, Diagnostic> {
         client
-            .require(&[
-                Capability::PullRequestMetadata,
-                Capability::ReleaseLookup,
-                Capability::ReleaseCreate,
-            ])
+            .require(&[Capability::PullRequestMetadata, Capability::ReleaseLookup])
             .map_err(forge_error)?;
         let pull = client.merged_pull(number, base).map_err(forge_error)?;
         let repo = client
@@ -263,11 +281,16 @@ impl VerifiedRelease {
             .map_err(forge_error)?
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
-        let Publications { releases, packages } = publications(&repo)?;
+        let Publications {
+            releases,
+            packages,
+            notifications,
+        } = publications(&repo)?;
         promotion::verify(client, base, &repo, promote, &releases[0].section.date)?;
         Ok(Self {
             repo,
             head: pull.head,
+            notifications,
             releases,
             packages,
         })
@@ -283,19 +306,45 @@ impl VerifiedRelease {
             && self.releases == other.releases
     }
 
-    pub fn publish_forge(&self, client: &dyn ReleasePulls) -> Result<Vec<&str>, Diagnostic> {
-        let mut tags = Vec::new();
+    pub fn publish_forge(
+        &self,
+        client: &dyn ReleasePulls,
+        resend: &[String],
+    ) -> Result<notifications::Report, Diagnostic> {
+        let mode = if resend.is_empty() {
+            PublicationMode::Publish
+        } else {
+            for name in resend {
+                if !self.notifications.contains_key(name) {
+                    return Err(Diagnostic::new(
+                        "release.notification_target",
+                        format!("Unknown notification target '{name}'."),
+                        "Choose a target from the release configuration.",
+                    ));
+                }
+            }
+            eprintln!(
+                "Resending may duplicate messages if an earlier delivery had an unknown outcome."
+            );
+            PublicationMode::VerifyOnly
+        };
+        let mut records = Vec::new();
         for Publication { tag, section, .. } in &self.releases {
-            client
-                .publish_version(
+            let record = client
+                .reconcile_version(
                     tag,
                     &self.repo.commit,
                     &section.markdown,
                     section.version.candidate_base().is_some(),
+                    mode,
                 )
                 .map_err(forge_error)?;
-            tags.push(tag.as_str());
+            records.push((tag, record));
         }
-        Ok(tags)
+        Ok(notifications::dispatch(
+            &self.notifications,
+            &records,
+            resend,
+        ))
     }
 }

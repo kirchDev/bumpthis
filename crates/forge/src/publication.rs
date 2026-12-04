@@ -53,20 +53,39 @@ pub(super) trait Publisher: Forge {
     fn create_annotated_tag(&self, tag: &Tag, target: &ObjectId) -> Result<(), Error>;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PublicationMode {
+    Publish,
+    VerifyOnly,
+}
+
+pub struct ConfirmedRelease {
+    pub notes_url: Option<String>,
+    /// Only the publisher whose create request succeeded owns automatic notifications.
+    pub created: bool,
+}
+
 pub(super) fn publish<F: Publisher>(
     forge: &F,
     tag: &Tag,
     target: &ObjectId,
     body: &str,
     prerelease: bool,
-) -> Result<(), Error> {
-    forge.require(&[Capability::ReleaseLookup, Capability::ReleaseCreate])?;
-    let exists = forge
+    mode: PublicationMode,
+) -> Result<ConfirmedRelease, Error> {
+    let capabilities: &[_] = match mode {
+        PublicationMode::Publish => &[Capability::ReleaseLookup, Capability::ReleaseCreate],
+        PublicationMode::VerifyOnly => &[Capability::ReleaseLookup],
+    };
+    forge.require(capabilities)?;
+    let existing = forge
         .published_record(tag, target, prerelease)?
         .map(|release| compatible(release, tag, body))
-        .transpose()?
-        .is_some();
+        .transpose()?;
     if !forge.tag_at(tag, target)? {
+        if mode == PublicationMode::VerifyOnly {
+            return Err(Error::Invalid("Release tag is missing"));
+        }
         let created = forge.create_annotated_tag(tag, target);
         if !forge.tag_at(tag, target)? {
             return Err(created
@@ -74,27 +93,38 @@ pub(super) fn publish<F: Publisher>(
                 .unwrap_or(Error::Invalid("Created tag is missing")));
         }
     }
-    if !exists {
-        let created = forge.create_release(tag, target, body, prerelease);
-        // A conflict or lost response can mean a concurrent publisher succeeded.
-        match forge.published_record(tag, target, prerelease)? {
-            Some(release) => compatible(release, tag, body)?,
-            None => {
-                return Err(created
-                    .err()
-                    .unwrap_or(Error::Invalid("Created release is missing")));
-            }
-        }
-        if !forge.tag_at(tag, target)? {
-            return Err(Error::Invalid("Published release tag is missing"));
-        }
+    if let Some(record) = existing {
+        return Ok(ConfirmedRelease {
+            notes_url: record.notes_url,
+            created: false,
+        });
     }
-    Ok(())
+    if mode == PublicationMode::VerifyOnly {
+        return Err(Error::Invalid("Expected a published forge release"));
+    }
+    let created = forge.create_release(tag, target, body, prerelease);
+    let succeeded = created.is_ok();
+    // A conflict or lost response can mean a concurrent publisher succeeded.
+    let record = forge
+        .published_record(tag, target, prerelease)?
+        .ok_or_else(|| {
+            created
+                .err()
+                .unwrap_or(Error::Invalid("Created release is missing"))
+        })?;
+    let record = compatible(record, tag, body)?;
+    if !forge.tag_at(tag, target)? {
+        return Err(Error::Invalid("Published release tag is missing"));
+    }
+    Ok(ConfirmedRelease {
+        notes_url: record.notes_url,
+        created: succeeded,
+    })
 }
 
-fn compatible(release: Release, tag: &Tag, body: &str) -> Result<(), Error> {
+fn compatible(release: Release, tag: &Tag, body: &str) -> Result<Release, Error> {
     if release.tag == *tag && release.name == tag.as_str() && release.body == body {
-        Ok(())
+        Ok(release)
     } else {
         Err(Error::Invalid(
             "Existing forge release differs from the merged release notes or name",

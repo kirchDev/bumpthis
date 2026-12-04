@@ -393,7 +393,15 @@ struct RepositoryTag {
 }
 
 #[derive(Deserialize)]
+struct ReleaseLinks {
+    #[serde(rename = "self")]
+    page: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct GitLabRelease {
+    #[serde(rename = "_links")]
+    links: Option<ReleaseLinks>,
     tag_name: String,
     name: String,
     description: Option<String>,
@@ -406,6 +414,7 @@ impl GitLabRelease {
             return Err(Error::InvalidResponse);
         }
         Ok(Release {
+            notes_url: self.links.and_then(|links| links.page),
             id: None,
             tag: tag.clone(),
             name: self.name,
@@ -442,14 +451,15 @@ impl crate::ReleasePulls for GitLab {
             .unwrap_or_else(|| mr.sha.clone());
         crate::MergedPull::verified(mr.metadata()?, number, base, Some(integrated))
     }
-    fn publish_version(
+    fn reconcile_version(
         &self,
         tag: &Tag,
         target: &ObjectId,
         body: &str,
         prerelease: bool,
-    ) -> Result<(), Error> {
-        crate::publication::publish(self, tag, target, body, prerelease)
+        mode: crate::PublicationMode,
+    ) -> Result<crate::ConfirmedRelease, Error> {
+        crate::publication::publish(self, tag, target, body, prerelease, mode)
     }
     fn verify_candidate(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
         crate::publication::verify_candidate(self, tag, target, body)

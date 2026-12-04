@@ -135,6 +135,7 @@ impl Rest {
 
 #[derive(Deserialize)]
 struct ReleaseResponse {
+    html_url: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
@@ -152,6 +153,7 @@ impl ReleaseResponse {
             return Err(Error::InvalidResponse);
         }
         Ok(Release {
+            notes_url: self.html_url,
             id: Some(self.id),
             tag,
             name: self.name.unwrap_or_default(),

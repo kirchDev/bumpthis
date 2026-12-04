@@ -46,7 +46,13 @@
             "properties": {
               "number": { "type": "integer" },
               "commit": { "type": "string" },
-              "tags": { "type": "array", "items": { "type": "string" } }
+              "tags": { "type": "array", "items": { "type": "string" } },
+              "notifications": {
+                "type": "object",
+                "additionalProperties": {
+                  "enum": ["sent", "failed", "unknown", "skipped"]
+                }
+              }
             }
           }
         }

@@ -220,10 +220,120 @@ tag-template = "v{{version}}"
                 "org/repo",
             ])
             .args(extra)
+            .env("BUMPTHIS_NOTIFY_TEAM_URL", "https://slack.invalid/fixture")
+            .env(
+                "BUMPTHIS_NOTIFY_ROOM_URL",
+                "https://matrix.invalid/_matrix/client/v3/rooms/%21room%3Ahost/send/m.room.message",
+            )
+            .env("BUMPTHIS_NOTIFY_ROOM_TOKEN", "matrix-fixture")
+            .env(
+                "BUMPTHIS_NOTIFY_CHAT_URL",
+                "https://discord.invalid/fixture",
+            )
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
             .output()
             .unwrap()
+    }
+
+    fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {
+        fs::rename(repo.0.join("bin/curl"), repo.0.join("bin/forge-curl")).unwrap();
+        executable(repo, "curl", include_str!("fixtures/notification-curl.py"));
+        for (service, status) in services {
+            fs::write(repo.0.join(format!("{service}-status")), status.to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn reports_each_service_outcome_even_when_delivery_fails() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "notifications = { team = 'slack', room = 'matrix', chat = 'discord' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200), ("matrix", 0), ("discord", 429)]);
+        let out = publish_with(&repo, &path, "17", &["--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            result["data"]["notifications"],
+            json!({"team":"sent","room":"unknown","chat":"failed"})
+        );
+        for (service, key) in [
+            ("slack", "text"),
+            ("matrix", "body"),
+            ("discord", "content"),
+        ] {
+            let sent = fs::read_to_string(repo.0.join(format!("{service}-messages"))).unwrap();
+            assert_eq!(sent.lines().count(), 1);
+            let payload: Value = serde_json::from_str(&sent).unwrap();
+            let text = payload[key].as_str().unwrap();
+            assert!(text.contains("https://github.com/org/repo/releases/tag/v0.1.0"));
+            assert!(!text.contains("registry"));
+        }
+    }
+
+    #[test]
+    fn announces_a_confirmed_release_once_to_the_configured_target() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::FastForward,
+            "notifications = { team = 'slack' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200)]);
+        let log = repo.0.join("slack-messages");
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        assert!(!publish(&repo, &path).status.success());
+        assert!(!log.exists());
+        fs::remove_file(repo.0.join("interrupt")).unwrap();
+        let out = publish_with(&repo, &path, "17", &["--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["data"]["notifications"]["team"], "sent");
+        let sent = fs::read_to_string(&log).unwrap();
+        assert_eq!(sent.lines().count(), 1);
+        let message: Value = serde_json::from_str(&sent).unwrap();
+        for tag in ["v0.1.0", "lib-v0.1.0"] {
+            assert!(
+                message["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("https://github.com/org/repo/releases/tag/{tag}"))
+            );
+        }
+        assert!(publish(&repo, &path).status.success());
+        assert_eq!(fs::read_to_string(&log).unwrap(), sent);
+    }
+
+    #[test]
+    fn resend_verifies_without_publishing_and_only_attempts_selected_targets() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::MergeCommit,
+            "notifications = { team = 'slack', room = 'matrix' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200), ("matrix", 0)]);
+        let resend = |names: &[&str]| {
+            let mut args = vec!["--json"];
+            for name in names {
+                args.extend(["--resend", name]);
+            }
+            publish_with(&repo, &path, "17", &args)
+        };
+        assert!(!resend(&["room"]).status.success());
+        assert!(!repo.0.join("writes").exists());
+        assert!(!repo.0.join("matrix-messages").exists());
+        assert!(publish(&repo, &path).status.success());
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        assert!(!resend(&["room", "missing"]).status.success());
+        fs::write(repo.0.join("matrix-status"), "200").unwrap();
+        let out = resend(&["room", "room"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("duplicate"));
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["data"]["notifications"], json!({"room":"sent"}));
+        for (service, count) in [("slack", 1), ("matrix", 2)] {
+            let messages = fs::read_to_string(repo.0.join(format!("{service}-messages"))).unwrap();
+            assert_eq!(messages.lines().count(), count, "{service}");
+        }
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
     }
 
     #[test]

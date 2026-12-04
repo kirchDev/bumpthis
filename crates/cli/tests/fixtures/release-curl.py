@@ -70,7 +70,7 @@ if path.startswith("/releases/tags/"):
 if path == "/releases" and method == "POST":
     if (root / "interrupt").exists():
         respond({}, 503)
-    record = {"id": 1, **payload}
+    record = {"id": 1, "html_url": f"https://github.com/org/repo/releases/tag/{payload['tag_name']}", **payload}
     (root / ("release-" + payload["tag_name"])).write_text(json.dumps(record))
     respond(record, 422 if (root / "conflict").exists() else 201)
 respond({}, 500)

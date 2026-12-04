@@ -138,12 +138,16 @@ fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> 
                 display(tag.as_str())
             );
         }
+        for name in release.notifications.keys() {
+            println!("  Notify {}", display(name));
+        }
         if answer("Publish these tags and releases?")? != "yes" {
             return Ok(());
         }
         let current = read()?;
         if current.same_forge_release(&release) {
-            let tags = current.publish_forge(client.as_ref())?;
+            current.publish_forge(client.as_ref(), &[])?.print();
+            let tags: Vec<_> = current.tags().map(|tag| tag.as_str()).collect();
             println!(
                 "Released {} at {}.",
                 tags.join(", "),

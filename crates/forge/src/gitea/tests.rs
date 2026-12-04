@@ -291,6 +291,7 @@ fn creates_or_reuses_releases_only_at_the_requested_commit() {
             assert_eq!(
                 result.unwrap(),
                 [Applied::Release(Release {
+                    notes_url: None,
                     id: Some(81),
                     tag: Tag::new("pkg/v1").unwrap(),
                     name: "Version 1".into(),

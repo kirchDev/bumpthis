@@ -283,14 +283,15 @@ impl crate::ReleasePulls for GitHub {
         self.api
             .merged_pull(number, self.repository.project(), base)
     }
-    fn publish_version(
+    fn reconcile_version(
         &self,
         tag: &Tag,
         target: &ObjectId,
         body: &str,
         prerelease: bool,
-    ) -> Result<(), Error> {
-        crate::publication::publish(self, tag, target, body, prerelease)
+        mode: crate::PublicationMode,
+    ) -> Result<crate::ConfirmedRelease, Error> {
+        crate::publication::publish(self, tag, target, body, prerelease, mode)
     }
     fn verify_candidate(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
         crate::publication::verify_candidate(self, tag, target, body)
