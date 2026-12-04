@@ -89,14 +89,40 @@ fn standalone_reports_the_prospective_bump_from_argument_or_stdin() {
 
 #[test]
 fn rejects_invalid_messages_with_a_reason_and_parseable_example() {
+    use bumpthis_core::{Bump, BumpRules, VersionStage};
+
     let dir = Directory::new();
-    for (message, reason) in [
-        ("", "header"),
-        ("add search", ": "),
-        ("fix:   ", "description"),
-        ("fix(): search", "scope"),
-        ("bad type: search", "type"),
-        ("feat: search\nbody", "blank line"),
+    for (message, reason, corrected, bump) in [
+        ("feat(api)!:search", ": ", "feat(api)!: search", Bump::Major),
+        ("feat:search", ": ", "feat: search", Bump::Minor),
+        (
+            "feat(api: search",
+            "scope",
+            "feat(api): search",
+            Bump::Minor,
+        ),
+        (
+            "feat: search\nbody",
+            "blank line",
+            "feat: search\n\nbody",
+            Bump::Minor,
+        ),
+        ("", "header", "fix: describe the change", Bump::Patch),
+        ("add search", ": ", "fix: add search", Bump::Patch),
+        (
+            "feat(api)!:   ",
+            "description",
+            "feat(api)!: describe the change",
+            Bump::Major,
+        ),
+        ("docs()!: search", "scope", "docs!: search", Bump::Major),
+        ("bad type: search", "type", "fix: search", Bump::Patch),
+        (
+            "CuStOm(ui:menu):search:query\r\n\r\nBREAKING CHANGE: remove v1\r\n",
+            ": ",
+            "CuStOm(ui:menu): search:query\r\n\r\nBREAKING CHANGE: remove v1\r\n",
+            Bump::Major,
+        ),
     ] {
         let out = dir.run(&["lint", "--json"], message);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
@@ -115,7 +141,15 @@ fn rejects_invalid_messages_with_a_reason_and_parseable_example() {
             .unwrap()
             .strip_prefix("Example: ")
             .unwrap();
-        assert!(bumpthis_core::parse(example).is_ok(), "{example}");
+        assert_eq!(example, corrected, "{message:?}");
+        let commit = bumpthis_core::parse(example).unwrap();
+        assert_eq!(
+            BumpRules::default()
+                .classify(&commit, VersionStage::OneAndAbove)
+                .0,
+            bump,
+            "{example}"
+        );
     }
 }
 

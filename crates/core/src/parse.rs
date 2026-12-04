@@ -57,6 +57,13 @@ pub fn parse(message: &str) -> Result<Commit, NonConventional> {
     })
 }
 
+pub(crate) fn valid_type(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+}
+
 /// Parse with a specific explanation for an invalid message.
 pub(crate) fn parse_checked(message: &str) -> Result<Commit, &'static str> {
     let mut lines = message.lines();
@@ -82,11 +89,7 @@ pub(crate) fn parse_checked(message: &str) -> Result<Commit, &'static str> {
         }
         None => (prefix, None),
     };
-    if kind.is_empty()
-        || !kind
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-    {
+    if !valid_type(kind) {
         return Err("Use a nonempty type containing letters, numbers, hyphens or underscores.");
     }
     let mut body = Vec::new();
