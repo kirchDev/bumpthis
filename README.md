@@ -2,7 +2,7 @@
 
 # 🧰 bumpthis
 
-**Know your next release before you cut it — the version, the reason, the notes**
+**Releases that explain themselves: the version, the reason, the notes, the release**
 
 [![Status: early development](https://img.shields.io/badge/status-early%20development-f59e0b?style=flat-square)](https://github.com/kirchDev/bumpthis/issues)
 [![License: MIT](https://img.shields.io/github/license/kirchDev/bumpthis?style=flat-square&color=10b981)](LICENSE)
@@ -12,18 +12,22 @@
 ---
 
 > [!IMPORTANT]
-> **bumpthis is at the very beginning.** The Cargo workspace exists and `bumpthis --version` runs, but no command below is implemented yet. Everything in this README describes the planned first version, tracked as [issues](https://github.com/kirchDev/bumpthis/issues).
+> **Status:** The Rust workspace exists and `bumpthis --version` works today. Prediction, explanation and changelog previews are the first milestone. Publishing follows with release pull requests, Git tags and releases.
+
+## 🤔 Why
+
+bumpthis aims to automate the full release workflow familiar to users of release-please and semantic-release, including monorepos. From Conventional Commits it will calculate the next version, write the changelog, open a release pull request, then tag and publish the release.
+
+Before publishing, you’ll be able to ask what will ship and why:
 
 ```bash
 bumpthis next      # 1.4.0 (minor)
 bumpthis explain   # which commit triggers which bump, and by which rule
 ```
 
-That's it — once the first version ships: one command tells you which version comes next, and the second tells you why.
+The CLI will trace each bump to the commit and rule that triggered it, and explain why a component has nothing to release. It will detect how each pull request was merged and cancel out a reverted change in both the version calculation and the notes.
 
-## 🤔 Why
-
-"Which version comes next?", "why is nothing being released?" and "what would this PR title trigger?" are hard to answer before a release tool has already acted. bumpthis (bump this) answers them up front, from your Conventional Commits and Git tags, locally and without a token — for people at the terminal and for agents over MCP.
+Git tags will be the only release state, so there’s no manifest to maintain. You’ll be able to preview a release locally and offline, with a token needed only for publishing. Agents will get the same answers through the CLI’s versioned `--json` schema or the MCP server.
 
 ## 📦 Installation
 
@@ -86,7 +90,7 @@ The Node package at the root is only the meta layer — lint, format, commit hoo
 
 ## 🗺️ Roadmap
 
-What comes first and what comes later is tracked as [issues](https://github.com/kirchDev/bumpthis/issues): `priority: high` and `priority: medium` make up the first version, `priority: low` comes later.
+Prediction and explanation come first, including local changelog previews. Publishing comes second, starting with release pull requests and continuing through tags and releases. Follow progress and priorities in the [issue tracker](https://github.com/kirchDev/bumpthis/issues).
 
 ## 🤝 Contributing
 
