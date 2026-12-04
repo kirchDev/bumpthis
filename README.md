@@ -88,6 +88,8 @@ Call `impact_of_change` with a proposed PR title or full commit `message`. For e
 
 Call `explain_bump` with `{}` or an optional `path` to get the same JSON document as `bumpthis explain --json`. It includes each unreleased commit’s bump and rule, plus the ID of the deciding commit when a release is pending.
 
+Call `preview_changelog` with `{}` for the launch directory or pass `{"path":"../service"}` for another checkout. As in `bumpthis changelog --json`, `data.markdown` holds the rendered release notes and `data.entries` lists the changes in the same order. The list is empty when no release is pending.
+
 Call `lint_title` with a PR title or full commit message in the required `title` string. Optionally supply `path`, `component`, and either `branch` or `line` to select the version context. The tool returns the same document as `bumpthis lint --json`, including the prospective bump. An invalid title is a successful tool call (`isError: false`) with `valid: false`, diagnostics, and a suggested correction.
 
 Call `doctor` with `{}` to inspect the launch directory or pass `{"path":"../service"}` to inspect another checkout. It returns the same findings, suggested fixes, and unavailable checks as `bumpthis doctor --json`.

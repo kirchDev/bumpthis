@@ -146,6 +146,18 @@ pub fn list_components_tool(run: &dyn Fn(PathBuf) -> Result<Value, Value>) -> To
     }
 }
 
+/// Register a preview of the pending release notes for an optional repository path.
+pub fn preview_changelog_tool(run: &dyn Fn(RepositoryRequest) -> Result<Value, Value>) -> Tool<'_> {
+    Tool {
+        definition: tool_definition(
+            "preview_changelog",
+            "Preview the pending release notes as Markdown and ordered changelog entries.",
+        ),
+        command: "changelog",
+        run: Handler::Repository(run),
+    }
+}
+
 /// Register a hypothetical change preview.
 pub fn impact_tool(run: &dyn Fn(ImpactRequest) -> Result<Value, Value>) -> Tool<'_> {
     let mut definition = repository_tool_definition(

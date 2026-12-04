@@ -153,6 +153,9 @@ fn main() -> ExitCode {
                 bumpthis_mcp::impact_tool(&impact::document),
                 bumpthis_mcp::doctor_tool(&|request| doctor::document(request.into())),
                 bumpthis_mcp::list_components_tool(&components::document),
+                bumpthis_mcp::preview_changelog_tool(&|request| {
+                    changelog::document(request.into())
+                }),
             ],
         ) {
             Ok(()) => ExitCode::SUCCESS,

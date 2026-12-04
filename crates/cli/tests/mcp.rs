@@ -76,6 +76,59 @@ impl Client {
 }
 
 #[test]
+fn preview_changelog_matches_cli_for_pending_and_quiet_repositories() {
+    let launch = Repo::new();
+    launch.commit("chore: base");
+    launch.git(&["tag", "v1.0.0"]);
+    let target = Repo::new();
+    target.commit("fix(api): reject empty input");
+    target.commit("feat: add search");
+
+    let mut client = Client::launch(&launch);
+    client.initialize("2025-11-25");
+    let listed = client.request("tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "preview_changelog")
+        .expect("preview_changelog is listed");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["inputSchema"]["properties"]["path"]["type"], "string");
+
+    for (arguments, repo, entries) in [
+        (json!({}), &launch, 0),
+        (json!({"path": target.0}), &target, 2),
+    ] {
+        let cli = repo.run("changelog", &["--json"]);
+        let plain = repo.run("changelog", &[]);
+        assert!(cli.status.success() && plain.status.success());
+        let expected: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"preview_changelog","arguments":arguments}),
+        );
+        let result = &reply["result"];
+        assert_eq!(result["isError"], false, "{reply}");
+        let document = &result["structuredContent"];
+        assert_eq!(*document, expected);
+        assert_eq!(
+            document["data"]["entries"].as_array().unwrap().len(),
+            entries
+        );
+        assert_eq!(
+            document["data"]["markdown"],
+            String::from_utf8(plain.stdout).unwrap()
+        );
+        assert_eq!(
+            result["content"],
+            json!([{"type":"text","text":expected.to_string()}])
+        );
+    }
+    client.disconnect();
+}
+
+#[test]
 fn handshake_negotiates_tools_and_eof_stops_the_server() {
     let repo = Repo::new();
     for (requested, expected) in [("2025-06-18", "2025-06-18"), ("future", "2025-11-25")] {
