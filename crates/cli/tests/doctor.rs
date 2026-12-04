@@ -27,6 +27,36 @@ fn first_quiet_and_pending_releases_are_healthy() {
 }
 
 #[test]
+fn git_generated_merges_and_reverts_are_healthy() {
+    for (case, commands) in [
+        (
+            "merge",
+            vec![
+                vec!["switch", "-"],
+                vec!["merge", "--no-ff", "--no-edit", "topic"],
+            ],
+        ),
+        ("revert", vec![vec!["revert", "--no-edit", "HEAD"]]),
+    ] {
+        let repo = Repo::new();
+        repo.commit("chore: initialize");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.git(&["switch", "-c", "topic"]);
+        std::fs::write(repo.0.join("search"), "enabled").unwrap();
+        repo.git(&["add", "search"]);
+        repo.commit("feat: add search");
+        for command in commands {
+            repo.git(&command);
+        }
+
+        let out = repo.run("doctor", &[]);
+        assert_eq!(out.status.code(), Some(0), "{case}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("All clear."));
+        assert!(out.stderr.is_empty(), "{case}: {out:?}");
+    }
+}
+
+#[test]
 fn reports_each_pending_message_problem_with_its_fix() {
     let repo = Repo::new();
     repo.commit("already shipped");

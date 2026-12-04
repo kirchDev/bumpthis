@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use crate::{lint::print_warning, repository::RepositoryArgs};
-use bumpthis_core::{Bump, Diagnostic, Location, lint_message};
+use bumpthis_core::{Bump, Diagnostic, Location, Rule, lint_message};
 use bumpthis_git::{TagFormat, reachable_tags};
 
 pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
@@ -108,7 +108,8 @@ impl Report {
             let mut diagnostic = match lint_message(&commit.message) {
                 Ok((_, None)) => continue,
                 Ok((_, Some(warning))) => warning,
-                Err(error) => error,
+                Err(error) if decision.rule == Rule::NonConventional => error,
+                Err(_) => continue,
             };
             diagnostic
                 .message
