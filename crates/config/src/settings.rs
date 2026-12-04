@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub verification: Verification,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
     pub changelog_files: BTreeMap<String, String>,
@@ -38,6 +39,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            verification: Verification::default(),
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
             changelog_files: BTreeMap::new(),
@@ -57,6 +59,13 @@ impl Default for Config {
             components: BTreeMap::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Verification {
+    pub sign_tags: bool,
+    pub artifacts: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -99,6 +108,7 @@ pub enum ChangelogAggregation {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    verification: Verification,
     notifications: BTreeMap<String, NotificationService>,
     publish: BTreeMap<String, Registry>,
     changelog_files: BTreeMap<String, String>,
@@ -165,6 +175,7 @@ impl Settings {
             }
         }
         let mut config = Config {
+            verification: self.verification,
             notifications: self.notifications,
             publish: self.publish,
             changelog_files: self.changelog_files,
@@ -262,6 +273,29 @@ impl Settings {
                     rules: component.rules,
                 },
             );
+        }
+        for (component, names) in &config.verification.artifacts {
+            let mut assets = BTreeSet::new();
+            if !(config.components.contains_key(component)
+                || component == "." && config.components.is_empty())
+                || names.is_empty()
+                || names.iter().any(|name| {
+                    !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        || name.ends_with('.')
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                        || ["", ".spdx.json", ".intoto.json", ".sigstore.json"]
+                            .iter()
+                            .any(|suffix| !assets.insert(format!("{name}{suffix}")))
+                })
+            {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("Invalid verification.artifacts entry for '{component}'."),
+                    "Choose a release component and distinct artifact filenames without paths or overlapping evidence names.",
+                ));
+            }
         }
         for name in config.publish.keys() {
             if !(config.components.contains_key(name)

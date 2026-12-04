@@ -56,6 +56,8 @@ pub(super) trait Publisher: Forge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PublicationMode {
     Publish,
+    /// A signed tag has already been created and verified through Git.
+    PublishTagged,
     VerifyOnly,
 }
 
@@ -74,7 +76,9 @@ pub(super) fn publish<F: Publisher>(
     mode: PublicationMode,
 ) -> Result<ConfirmedRelease, Error> {
     let capabilities: &[_] = match mode {
-        PublicationMode::Publish => &[Capability::ReleaseLookup, Capability::ReleaseCreate],
+        PublicationMode::Publish | PublicationMode::PublishTagged => {
+            &[Capability::ReleaseLookup, Capability::ReleaseCreate]
+        }
         PublicationMode::VerifyOnly => &[Capability::ReleaseLookup],
     };
     forge.require(capabilities)?;
@@ -83,7 +87,7 @@ pub(super) fn publish<F: Publisher>(
         .map(|release| compatible(release, tag, body))
         .transpose()?;
     if !forge.tag_at(tag, target)? {
-        if mode == PublicationMode::VerifyOnly {
+        if mode != PublicationMode::Publish {
             return Err(Error::Invalid("Release tag is missing"));
         }
         let created = forge.create_annotated_tag(tag, target);

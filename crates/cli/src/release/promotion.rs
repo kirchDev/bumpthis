@@ -37,16 +37,32 @@ pub(crate) fn plan(
     let paths = destinations(&config)?;
     let mut versions = BTreeMap::new();
     let mut notes = BTreeMap::<&str, Vec<String>>::new();
-    for publication in publications(&repo)?.releases {
+    let candidate = publications(&repo)?;
+    for publication in candidate.releases {
+        if candidate.verification.sign_tags
+            || candidate
+                .verification
+                .artifacts
+                .contains_key(&publication.name)
+        {
+            super::verification::reconcile(
+                client,
+                &repo,
+                &publication,
+                &candidate.verification,
+                bumpthis_forge::PublicationMode::VerifyOnly,
+            )?;
+        } else {
+            client
+                .verify_candidate(&publication.tag, parent, &publication.section.markdown)
+                .map_err(forge_error)?;
+        }
         let name = &publication.name;
         let section = publication.section;
         let stable = section
             .version
             .candidate_base()
             .ok_or_else(|| invalid("The selected release is not a numbered candidate."))?;
-        client
-            .verify_candidate(&publication.tag, parent, &section.markdown)
-            .map_err(forge_error)?;
         let (_, entries) = section
             .markdown
             .split_once('\n')

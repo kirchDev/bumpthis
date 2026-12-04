@@ -9,6 +9,8 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+mod tag;
+
 pub struct GitRemote<'a> {
     url: String,
     username: String,

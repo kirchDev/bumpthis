@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit, parse_qs
 
 root = Path(__file__).resolve().parent.parent
 if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("https://crates.io/"):
@@ -16,6 +16,27 @@ if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("htt
 
 method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
+if "--output" in sys.argv:
+    parts = urlsplit(url)
+    if method == "POST":
+        assert parts.hostname == "uploads.github.com"
+        release_id = parts.path.split("/")[-2]
+        name = parse_qs(parts.query)["name"][0]
+        dest = root / ("assets-" + release_id) / name
+        dest.parent.mkdir(exist_ok=True)
+        if dest.exists():
+            print("422", end="")
+        else:
+            src = Path(sys.argv[sys.argv.index("--data-binary") + 1][1:])
+            dest.write_bytes(src.read_bytes())
+            print("201", end="")
+    else:
+        assert parts.hostname == "api.github.com"
+        asset_id = int(parts.path.split("/")[-1])
+        assets = sorted((root / ("assets-" + str(asset_id // 1000))).iterdir())
+        Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(assets[asset_id % 1000].read_bytes())
+        print("200", end="")
+    sys.exit(0)
 path = unquote(url.removeprefix("https://api.github.com/repos/org/repo"))
 payload = {}
 for line in sys.stdin:
@@ -64,13 +85,31 @@ if path.startswith("/git/tags/"):
 if path == "/git/refs" and method == "POST":
     git("update-ref", payload["ref"], payload["sha"], "0" * 40)
     respond({}, 422 if (root / "conflict").exists() else 201)
+if path.startswith("/releases?"):
+    records = [json.loads(p.read_text()) for p in root.glob("release-*") if p.is_file()]
+    respond(records if path.endswith("page=1") else [])
+if path.startswith("/releases/") and "/assets?" in path:
+    release_id = int(path.split("/")[2])
+    directory = root / f"assets-{release_id}"
+    assets = sorted(directory.iterdir()) if directory.exists() and path.endswith("page=1") else []
+    respond([{"id": release_id * 1000 + i, "name": item.name} for i, item in enumerate(assets)])
+if path.startswith("/releases/") and path.split("/")[-1].isdigit():
+    for record_path in root.glob("release-*"):
+        record = json.loads(record_path.read_text())
+        if record["id"] == int(path.split("/")[-1]):
+            if method == "PATCH":
+                record.update(payload)
+                record_path.write_text(json.dumps(record))
+            respond(record)
+    respond({}, 404)
 if path.startswith("/releases/tags/"):
     record = root / ("release-" + path.split("/")[-1])
     respond(json.loads(record.read_text()) if record.exists() else {}, 200 if record.exists() else 404)
 if path == "/releases" and method == "POST":
     if (root / "interrupt").exists():
         respond({}, 503)
-    record = {"id": 1, "html_url": f"https://github.com/org/repo/releases/tag/{payload['tag_name']}", **payload}
+    release_id = len(list(root.glob("release-*"))) + 1
+    record = {"id": release_id, "upload_url": f"https://uploads.github.com/repos/org/repo/releases/{release_id}/assets{{?name,label}}", "html_url": f"https://github.com/org/repo/releases/tag/{payload['tag_name']}", **payload}
     (root / ("release-" + payload["tag_name"])).write_text(json.dumps(record))
     if (root / "lost-create-response").exists():
         respond({}, 503)

@@ -56,6 +56,8 @@
 //! from `GET /user` and makes a non-forced Git push to the repository's HTTPS
 //! clone URL. The token must permit those operations.
 mod bitbucket;
+mod drafts;
+pub use drafts::{DraftRelease, Drafts};
 mod gitea;
 mod github;
 mod gitlab;
@@ -158,6 +160,7 @@ pub enum Capability {
     ReleaseLookup,
     ReleaseCreate,
     TagCreate,
+    DraftAssets,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +243,10 @@ pub trait Forge {
 
 /// Operations needed to reconcile a release PR identified by same-project head and base.
 pub trait ReleasePulls: Forge {
+    fn drafts(&self) -> Result<Drafts<'_>, Error> {
+        Err(Error::Unsupported(Capability::DraftAssets))
+    }
+
     /// Identify the managed PR and its exact integrated commit using forge metadata.
     fn merged_pull(&self, _number: u64, _base: &Branch) -> Result<MergedPull, Error> {
         Err(Error::Unsupported(Capability::ReleaseCreate))

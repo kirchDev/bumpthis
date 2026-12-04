@@ -172,7 +172,7 @@ impl Forge for GitHub {
         }
 
         let access: Access = self.api.request("GET", "", None)?;
-        let mut available = vec![Capability::ReleaseLookup];
+        let mut available = vec![Capability::ReleaseLookup, Capability::DraftAssets];
         let pulls = access.has_pull_requests != Some(false);
         if pulls {
             available.push(Capability::PullRequestMetadata);
@@ -279,6 +279,15 @@ impl GitHub {
 }
 
 impl crate::ReleasePulls for GitHub {
+    fn drafts(&self) -> Result<crate::Drafts<'_>, Error> {
+        Ok(crate::Drafts::new(
+            &self.api,
+            self,
+            crate::drafts::Provider::GitHub,
+            &self.repository,
+        ))
+    }
+
     fn merged_pull(&self, number: u64, base: &Branch) -> Result<crate::MergedPull, Error> {
         self.api
             .merged_pull(number, self.repository.project(), base)

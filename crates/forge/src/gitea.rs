@@ -87,7 +87,7 @@ impl Project {
             }
         }
         if self.has_releases {
-            available.push(Capability::ReleaseLookup);
+            available.extend([Capability::ReleaseLookup, Capability::DraftAssets]);
             if write {
                 available.push(Capability::ReleaseCreate);
             }
@@ -252,6 +252,15 @@ impl Forge for Gitea {
 }
 
 impl crate::ReleasePulls for Gitea {
+    fn drafts(&self) -> Result<crate::Drafts<'_>, Error> {
+        Ok(crate::Drafts::new(
+            &self.api,
+            self,
+            crate::drafts::Provider::Gitea,
+            &self.repository,
+        ))
+    }
+
     fn merged_pull(&self, number: u64, base: &Branch) -> Result<crate::MergedPull, Error> {
         self.api
             .merged_pull(number, self.repository.project(), base)

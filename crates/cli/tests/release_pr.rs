@@ -220,6 +220,15 @@ tag-template = "v{{version}}"
                 "org/repo",
             ])
             .args(extra)
+            .env("GNUPGHOME", repo.0.join("gnupg"))
+            .env(
+                "BUMPTHIS_OPENPGP_FINGERPRINT",
+                fs::read_to_string(repo.0.join("fingerprint")).unwrap_or_default(),
+            )
+            .env("BUMPTHIS_SIGSTORE_ISSUER", "https://issuer.invalid")
+            .env("BUMPTHIS_SIGSTORE_IDENTITY", "fixture@example.invalid")
+            .env("BUMPTHIS_BUILDER_ID", "https://builder.invalid/fixture")
+            .env("BUMPTHIS_ARTIFACT_DIR", repo.0.join("artifacts"))
             .env("BUMPTHIS_NOTIFY_TEAM_URL", "https://slack.invalid/fixture")
             .env(
                 "BUMPTHIS_NOTIFY_ROOM_URL",
@@ -234,6 +243,142 @@ tag-template = "v{{version}}"
             .env("GITHUB_TOKEN", "fixture")
             .output()
             .unwrap()
+    }
+
+    #[test]
+    fn signs_and_checks_existing_tags_with_the_selected_key() {
+        let (repo, path, pull) =
+            merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
+        let home = repo.0.join("gnupg");
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+        let gpg = |args: &[&str]| {
+            let out = Command::new("gpg")
+                .env("GNUPGHOME", &home)
+                .args(["--batch", "--passphrase", ""])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        gpg(&[
+            "--quick-generate-key",
+            "Fixture <fixture@example.invalid>",
+            "ed25519",
+            "sign",
+            "0",
+        ]);
+        let keys = gpg(&["--with-colons", "--list-secret-keys"]);
+        let fingerprint = keys
+            .lines()
+            .find(|line| line.starts_with("fpr:"))
+            .unwrap()
+            .split(':')
+            .nth(9)
+            .unwrap();
+        for (key, ok) in [
+            ("", false),
+            (fingerprint, true),
+            (fingerprint, true),
+            ("1111111111111111111111111111111111111111", false),
+        ] {
+            fs::write(repo.0.join("fingerprint"), key).unwrap();
+            let out = publish(&repo, &path);
+            assert_eq!(out.status.success(), ok, "{out:?}");
+            if key.is_empty() {
+                assert!(repo.git(&["tag", "--list"]).is_empty());
+            }
+        }
+        for tag in ["v0.1.0", "lib-v0.1.0"] {
+            repo.git_with_env(
+                &["verify-tag", tag],
+                &[("GNUPGHOME", home.to_str().unwrap())],
+            );
+            fs::write(repo.0.join("fingerprint"), fingerprint).unwrap();
+            repo.git(&["tag", "-f", tag, pull["merge_commit_sha"].as_str().unwrap()]);
+            assert!(!publish(&repo, &path).status.success());
+        }
+    }
+
+    #[test]
+    fn draft_waits_for_verified_artifacts_and_reuses_uploaded_evidence() {
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::Squash,
+            r#"verification = { artifacts = { cli = ["app.bin"] } }
+notifications = { team = "slack" }"#,
+        );
+        notification_fixtures(&repo, &[("slack", 204)]);
+        let artifacts = repo.0.join("artifacts");
+        fs::create_dir(&artifacts).unwrap();
+        fs::write(artifacts.join("app.bin"), b"abc").unwrap();
+        let sbom = json!({
+            "spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","dataLicense":"CC0-1.0",
+            "name":"app","documentNamespace":"https://example.invalid/sbom/1",
+            "creationInfo":{"created":"2026-01-01T00:00:00Z","creators":["Tool: fixture"]},
+            "files":[{"SPDXID":"SPDXRef-file","fileName":"app.bin","checksums":[{"algorithm":"SHA256","checksumValue":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}]
+        });
+        fs::write(artifacts.join("app.bin.spdx.json"), sbom.to_string()).unwrap();
+        executable(&repo, "cosign", include_str!("fixtures/cosign.py"));
+        let record = repo.0.join("release-v0.1.0");
+        let draft = || {
+            serde_json::from_slice::<Value>(&fs::read(&record).unwrap()).unwrap()["draft"].clone()
+        };
+        fs::write(repo.0.join("reject-cert"), "").unwrap();
+        assert!(!publish(&repo, &path).status.success());
+        assert_eq!(draft(), true);
+        assert!(!repo.0.join("slack-messages").exists());
+        fs::remove_file(repo.0.join("reject-cert")).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(draft(), false);
+        let stored = repo.0.join("assets-1");
+        let statement: Value =
+            serde_json::from_slice(&fs::read(stored.join("app.bin.intoto.json")).unwrap()).unwrap();
+        assert_eq!(
+            statement["subject"][0]["digest"]["sha256"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            statement["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"],
+            pull["merge_commit_sha"]
+        );
+        assert_eq!(
+            statement["predicate"]["runDetails"]["builder"]["id"],
+            "https://builder.invalid/fixture"
+        );
+        assert_eq!(
+            fs::read(stored.join("app.bin.spdx.json")).unwrap(),
+            sbom.to_string().as_bytes()
+        );
+        let again = publish(&repo, &path);
+        assert!(again.status.success(), "{again:?}");
+        fs::rename(&artifacts, repo.0.join("inputs-offline")).unwrap();
+        let prior_writes = fs::read(repo.0.join("writes")).unwrap();
+        let resend = publish_with(&repo, &path, "17", &["--resend", "team"]);
+        assert!(resend.status.success(), "{resend:?}");
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), prior_writes);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("slack-messages"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        fs::rename(repo.0.join("inputs-offline"), &artifacts).unwrap();
+        for name in [
+            "app.bin",
+            "app.bin.spdx.json",
+            "app.bin.intoto.json",
+            "app.bin.sigstore.json",
+        ] {
+            let asset = stored.join(name);
+            let original = fs::read(&asset).unwrap();
+            fs::write(&asset, "changed").unwrap();
+            assert!(!publish(&repo, &path).status.success(), "{name}");
+            assert_eq!(fs::read(&asset).unwrap(), b"changed");
+            fs::write(asset, original).unwrap();
+        }
     }
 
     fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {

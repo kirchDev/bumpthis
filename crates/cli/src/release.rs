@@ -1,6 +1,7 @@
 mod notifications;
 pub(crate) mod promotion;
 mod registry;
+mod verification;
 
 use crate::{
     prediction::linked::release_plan,
@@ -148,6 +149,7 @@ struct Publication {
 }
 
 struct Publications {
+    verification: bumpthis_config::Verification,
     notifications: notifications::Targets,
     releases: Vec<Publication>,
     packages: Vec<registry::Package>,
@@ -216,6 +218,7 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
     version_files::verify_versions(&sources, &targets)?;
     let packages = registry::plan(snapshot, &config, packages, &sources)?;
     Ok(Publications {
+        verification: config.verification,
         releases,
         packages,
         notifications: config.notifications,
@@ -259,6 +262,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
 }
 
 pub(crate) struct VerifiedRelease {
+    verification: bumpthis_config::Verification,
     pub notifications: notifications::Targets,
     resend: Vec<String>,
     pub repo: IntegratedRelease,
@@ -289,6 +293,7 @@ impl VerifiedRelease {
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
         let Publications {
+            verification,
             releases,
             packages,
             notifications,
@@ -297,6 +302,7 @@ impl VerifiedRelease {
         Ok(Self {
             repo,
             head: pull.head,
+            verification,
             notifications,
             resend,
             releases,
@@ -335,18 +341,20 @@ impl VerifiedRelease {
             );
             PublicationMode::VerifyOnly
         };
-        let mut records = Vec::new();
-        for Publication { tag, section, .. } in &self.releases {
-            let record = client
-                .reconcile_version(
-                    tag,
-                    &self.repo.commit,
-                    &section.markdown,
-                    section.version.candidate_base().is_some(),
-                    mode,
-                )
+        if self
+            .releases
+            .iter()
+            .any(|p| self.verification.artifacts.contains_key(&p.name))
+        {
+            client
+                .require(&[Capability::DraftAssets])
                 .map_err(forge_error)?;
-            records.push((tag, record));
+        }
+        let mut records = Vec::new();
+        for publication in &self.releases {
+            let record =
+                verification::reconcile(client, &self.repo, publication, &self.verification, mode)?;
+            records.push((&publication.tag, record));
         }
         Ok(notifications::dispatch(
             &self.notifications,
