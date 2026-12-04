@@ -23,7 +23,7 @@ pub(super) struct Package<'a> {
 }
 
 // Reject ambiguous dependency declarations instead of letting the last key win.
-fn dependencies<'de, D: Deserializer<'de>>(
+pub(super) fn dependencies<'de, D: Deserializer<'de>>(
     input: D,
 ) -> std::result::Result<BTreeMap<String, &'de RawValue>, D::Error> {
     struct Dependencies;

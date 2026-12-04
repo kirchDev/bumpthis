@@ -144,73 +144,90 @@ fn member_paths(
 ) -> Result<BTreeSet<String>, Diagnostic> {
     let mut paths = BTreeSet::new();
     for (name, file) in roots {
-        let text = source(name, file)?;
-        let (patterns, manifest) = match name.as_str() {
-            "Cargo.toml" => {
-                let w = toml::from_str::<Cargo>(text)
-                    .map_err(|e| invalid(name, e))?
-                    .workspace;
-                let mut patterns = w.members;
-                patterns.extend(w.exclude.into_iter().map(|p| format!("!{p}")));
-                (patterns, "Cargo.toml")
-            }
-            "package.json" => {
-                let patterns = match serde_json::from_str::<Npm>(text)
-                    .map_err(|e| invalid(name, e))?
-                    .workspaces
-                {
-                    Some(NpmWorkspaces::List(p)) => p,
-                    Some(NpmWorkspaces::Object(w)) => w.packages,
-                    None => continue,
-                };
-                (patterns, "package.json")
-            }
-            "pnpm-workspace.yaml" => (
-                serde_yaml_ng::from_str::<Packages>(text)
-                    .map_err(|e| invalid(name, e))?
-                    .packages,
-                "package.json",
-            ),
-            _ => continue,
-        };
-        let patterns = if manifest == "package.json" {
-            npm_patterns(patterns, name)?
-        } else {
-            patterns
-        };
-        let mut specs = Vec::new();
-        let mut has_member = false;
-        for pattern in patterns {
-            let (magic, dir) = match pattern.strip_prefix('!') {
-                Some(exclude) => ("top,glob,exclude", exclude),
-                None => ("top,glob", pattern.as_str()),
-            };
-            let dir = dir.trim_start_matches("./").trim_end_matches('/');
-            if dir.is_empty() || dir == "." {
-                continue;
-            }
-            if Path::new(dir)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            {
-                return Err(invalid(
-                    name,
-                    format!("Expected a repository-relative workspace pattern, found '{dir}'."),
-                ));
-            }
-            has_member |= magic == "top,glob";
-            for filename in [manifest, "pyproject.toml"] {
-                specs.push(format!(":({magic}){dir}/{filename}"));
-            }
-        }
-        if has_member {
-            if manifest == "package.json" {
-                specs.push(":(top,glob,exclude)**/node_modules/**".into());
-            }
-            paths.extend(bumpthis_git::workspace_paths(root, commit, &specs)?);
+        if let Some(members) = declared_members(root, commit, "", name, source(name, file)?)? {
+            paths.extend(members);
         }
     }
     Ok(paths)
+}
+
+/// Resolve declared workspace members against Git's file list in this snapshot.
+pub(crate) fn declared_members(
+    root: &Path,
+    commit: Option<&str>,
+    prefix: &str,
+    name: &str,
+    text: &str,
+) -> Result<Option<BTreeSet<String>>, Diagnostic> {
+    let (patterns, manifest) = match name {
+        "Cargo.toml" => {
+            let w = toml::from_str::<Cargo>(text)
+                .map_err(|e| invalid(name, e))?
+                .workspace;
+            let mut patterns = w.members;
+            patterns.extend(w.exclude.into_iter().map(|p| format!("!{p}")));
+            (patterns, "Cargo.toml")
+        }
+        "package.json" => {
+            let patterns = match serde_json::from_str::<Npm>(text)
+                .map_err(|e| invalid(name, e))?
+                .workspaces
+            {
+                Some(NpmWorkspaces::List(p)) => p,
+                Some(NpmWorkspaces::Object(w)) => w.packages,
+                None => return Ok(None),
+            };
+            (patterns, "package.json")
+        }
+        "pnpm-workspace.yaml" => (
+            serde_yaml_ng::from_str::<Packages>(text)
+                .map_err(|e| invalid(name, e))?
+                .packages,
+            "package.json",
+        ),
+        _ => return Ok(None),
+    };
+    let patterns = if manifest == "package.json" {
+        npm_patterns(patterns, name)?
+    } else {
+        patterns
+    };
+    let mut specs = Vec::new();
+    let mut has_member = false;
+    for pattern in patterns {
+        let (magic, dir) = match pattern.strip_prefix('!') {
+            Some(exclude) => ("top,glob,exclude", exclude),
+            None => ("top,glob", pattern.as_str()),
+        };
+        let dir = dir.trim_start_matches("./").trim_end_matches('/');
+        if dir.is_empty() || dir == "." {
+            continue;
+        }
+        if Path::new(dir)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(invalid(
+                name,
+                format!("Expected a repository-relative workspace pattern, found '{dir}'."),
+            ));
+        }
+        has_member |= magic == "top,glob";
+        for filename in [manifest, "pyproject.toml"] {
+            specs.push(format!(":({magic}){prefix}{dir}/{filename}"));
+        }
+    }
+    if has_member {
+        if manifest == "package.json" {
+            specs.push(":(top,glob,exclude)**/node_modules/**".into());
+        }
+        return Ok(Some(
+            bumpthis_git::workspace_paths(root, commit, &specs)?
+                .into_iter()
+                .collect(),
+        ));
+    }
+    Ok(Some(BTreeSet::new()))
 }
 
 /// Read member contents only after the workspace declarations select their paths.

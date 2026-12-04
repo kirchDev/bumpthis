@@ -358,3 +358,287 @@ fn a_release_preserves_unrelated_unstaged_files() {
         "working draft"
     );
 }
+
+#[test]
+fn updates_local_cargo_identities_and_disambiguated_edges() {
+    for version in ["1.0.0", "1.1.0"] {
+        let lock = format!(
+            "version = 4\n\n[[package]]\nname = 'app'\nversion = '0.1.0'\ndependencies = ['lib {version}', 'lib 3.0.0']\n\n[[package]]\nname = 'lib'\nversion = '{version}'\n\n[[package]]\nname = 'lib'\nversion = '3.0.0'\nsource = 'registry+example'\nchecksum = 'abc'\n"
+        );
+        let manifest = format!("[package]\nname='lib'\nversion='{version}'\n");
+        let repo = repository(&[
+            ("Cargo.toml", "[workspace]\nmembers=['lib','app']\n"),
+            ("lib/Cargo.toml", &manifest),
+            ("app/Cargo.toml", "[package]\nname='app'\nversion='0.1.0'\n"),
+            ("Cargo.lock", &lock),
+        ]);
+        let output = repo.run("update-versions", &["lib/Cargo.toml=2.0.0"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            repo.git(&["show", ":Cargo.lock"]),
+            lock.replace(version, "2.0.0").trim_end()
+        );
+    }
+}
+
+#[test]
+fn npm_v3_changes_manifest_entries_and_preserves_registry_packages_and_links() {
+    for group in [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ] {
+        let root = format!(
+            r#"{{"name":"app","workspaces":["lib"],"version":"4.0.0","{group}":{{"lib":"^1.0.0"}}}}"#
+        );
+        let lock = format!(
+            r#"{{"name":"app","lockfileVersion":3,"version":"4.0.0","packages":{{"":{root},"lib":{{"version":"1.0.0"}},"node_modules/lib":{{"resolved":"lib","link":true}},"node_modules/x/node_modules/lib":{{"version":"1.0.0","resolved":"registry","integrity":"abc"}}}}}}"#
+        );
+        let repo = repository(&[
+            ("package.json", &root),
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("package-lock.json", &lock),
+        ]);
+        let result = repo.run(
+            "update-versions",
+            &["package.json=4.1.0", "lib/package.json=2.0.0"],
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = lock
+            .replace("4.0.0", "4.1.0")
+            .replace("^1.0.0", "^2.0.0")
+            .replace(r#""lib":{"version":"1.0.0""#, r#""lib":{"version":"2.0.0""#);
+        assert_eq!(repo.git(&["show", ":package-lock.json"]), expected);
+    }
+}
+
+#[test]
+fn pnpm_v9_updates_local_importers_and_injected_package_metadata() {
+    for (group, reference) in [
+        ("dependencies", "link:../lib"),
+        ("devDependencies", "file:lib"),
+    ] {
+        let app = format!(r#"{{"name":"app","{group}":{{"lib":"workspace:^1.0.0"}}}}"#);
+        let lock = format!(
+            "lockfileVersion: '9.0'\nimporters:\n  lib: {{}}\n  app:\n    {group}:\n      lib:\n        specifier: 'workspace:^1.0.0' # pin\n        version: {reference}\npackages:\n  lib@file:lib:\n    resolution: {{directory: lib, type: directory}}\n    version: 1.0.0\n  lib@1.0.0:\n    resolution: {{integrity: sha512-external}}\nsnapshots:\n  lib@file:lib: {{}}\n  lib@1.0.0: {{}}\n"
+        );
+        let repo = repository(&[
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("app/package.json", &app),
+            ("pnpm-lock.yaml", &lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = lock
+            .replace("workspace:^1.0.0", "workspace:^2.0.0")
+            .replace("version: 1.0.0", "version: 2.0.0");
+        assert_eq!(repo.git(&["show", ":pnpm-lock.yaml"]), expected.trim_end());
+    }
+}
+
+#[test]
+fn rejects_governing_unsupported_or_stale_locks_before_staging_any_file() {
+    for (manifest, package, lock, content, format) in [
+        (
+            "Cargo.toml",
+            "[package]\nname='app'\nversion='1.0.0'\n",
+            "Cargo.lock",
+            "version = 3\n",
+            "3",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname='app'\nversion='1.0.0'\n",
+            "Cargo.lock",
+            "version = 4\n[[package]]\nname='app'\nversion='8.0.0'\n",
+            "4",
+        ),
+        (
+            "package.json",
+            r#"{"name":"app","version":"1.0.0"}"#,
+            "package-lock.json",
+            r#"{"lockfileVersion":3,"packages":{}}"#,
+            "3",
+        ),
+        (
+            "package.json",
+            r#"{"name":"app","version":"1.0.0"}"#,
+            "pnpm-lock.yaml",
+            "lockfileVersion: '6.0'\n",
+            "6.0",
+        ),
+        (
+            "package.json",
+            r#"{"name":"app","version":"1.0.0"}"#,
+            "yarn.lock",
+            "# yarn lockfile v1\n",
+            "1",
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname='app'\nversion='1.0.0'\n",
+            "uv.lock",
+            "version = 1\n",
+            "1",
+        ),
+    ] {
+        let repo = repository(&[(manifest, package), (lock, content)]);
+        let output = repo.run("update-versions", &[&format!("{manifest}=2.0.0")]);
+        assert!(!output.status.success(), "{lock}");
+        let message = String::from_utf8_lossy(&output.stderr);
+        for part in [lock, &format!("format version {format}"), manifest] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn rejects_stale_local_references_without_touching_manifests() {
+    for (file, lock) in [
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\nimporters:\n  lib: {}\n  app:\n    dependencies:\n      lib: {specifier: ^1.0.0, version: 'link:../other'}\n",
+        ),
+        (
+            "package-lock.json",
+            r#"{"lockfileVersion":3,"packages":{"app":{"dependencies":{"lib":"^1.0.0"}},"lib":{"version":"1.0.0"},"node_modules/lib":{"link":true,"resolved":"other"}}}"#,
+        ),
+    ] {
+        let repo = repository(&[
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("app/package.json", r#"{"dependencies":{"lib":"^1.0.0"}}"#),
+            (file, lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+        assert!(!result.status.success(), "{file}");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn ignores_locks_of_other_workspaces() {
+    for (manifest, root, package, lock, bad) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers=['packages/*']\nexclude=['packages/standalone']\n",
+            "[package]\nname='app'\nversion='1.0.0'\n",
+            "Cargo.lock",
+            "version = 3",
+        ),
+        (
+            "package.json",
+            r#"{"workspaces":["packages/*","!packages/standalone"]}"#,
+            r#"{"name":"app","version":"1.0.0"}"#,
+            "yarn.lock",
+            "# yarn lockfile v1",
+        ),
+    ] {
+        let path = format!("packages/standalone/{manifest}");
+        let repo = repository(&[(manifest, root), (&path, package), (lock, bad)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), path);
+    }
+}
+
+#[test]
+fn updates_independent_cargo_consumer_locks_for_path_dependencies() {
+    for spec in ["path='../lib'", "path='../lib',version='1.0.0'"] {
+        let lock = "version = 4\n[[package]]\nname='app'\nversion='0.1.0'\ndependencies=['lib']\n[[package]]\nname='lib'\nversion='1.0.0'\n";
+        let app =
+            format!("[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nlib={{{spec}}}\n");
+        let repo = repository(&[
+            ("lib/Cargo.toml", "[package]\nname='lib'\nversion='1.0.0'\n"),
+            ("app/Cargo.toml", &app),
+            ("app/Cargo.lock", lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/Cargo.toml=2.0.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            repo.git(&["show", ":app/Cargo.lock"]),
+            lock.replace("version='1.0.0'", "version='2.0.0'")
+                .trim_end()
+        );
+    }
+}
+
+#[test]
+fn rejects_dangling_and_ambiguous_cargo_lock_edges() {
+    for edge in ["lib 8.0.0", "lib", "lib 3.0.0 (registry+wrong)"] {
+        let lock = format!(
+            "version = 4\n[[package]]\nname='app'\nversion='1.0.0'\ndependencies=['{edge}']\n[[package]]\nname='lib'\nversion='1.0.0'\n[[package]]\nname='lib'\nversion='3.0.0'\nsource='registry+example'\n"
+        );
+        let repo = repository(&[
+            ("Cargo.toml", "[workspace]\nmembers=['lib']"),
+            ("lib/Cargo.toml", "[package]\nname='lib'\nversion='1.0.0'"),
+            ("Cargo.lock", &lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/Cargo.toml=2.0.0"]);
+        assert!(!result.status.success(), "{edge}");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn pnpm_uses_the_installed_dependency_when_a_peer_has_the_same_name() {
+    for peer in ["^1.0.0", "^1"] {
+        let app = format!(
+            r#"{{"devDependencies":{{"lib":"^1.0.0"}},"peerDependencies":{{"lib":"{peer}"}}}}"#
+        );
+        let lock = "lockfileVersion: '9.0'\nimporters:\n  lib: {}\n  app:\n    devDependencies:\n      lib: {specifier: ^1.0.0, version: 'link:../lib'}\n";
+        let repo = repository(&[
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("app/package.json", &app),
+            ("pnpm-lock.yaml", lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=12.10.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            repo.git(&["show", ":pnpm-lock.yaml"]),
+            lock.replace("^1.0.0", "^12.10.0").trim_end()
+        );
+    }
+}
+
+#[test]
+fn rejects_shared_pnpm_scalars_that_would_change_external_data() {
+    for other in ["resolution", "settings"] {
+        let lock = format!(
+            "lockfileVersion: '9.0'\n{other}: &shared '^1.0.0'\nimporters:\n  lib: {{}}\n  app:\n    dependencies:\n      lib: {{specifier: *shared, version: 'link:../lib'}}\n"
+        );
+        let repo = repository(&[
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("app/package.json", r#"{"dependencies":{"lib":"^1.0.0"}}"#),
+            ("pnpm-lock.yaml", &lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=12.10.0"]);
+        assert!(!result.status.success());
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}

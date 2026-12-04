@@ -1,5 +1,7 @@
 //! Compute a complete release edit from the committed manifest contents.
 mod cargo;
+mod lockfiles;
+pub use lockfiles::plan_lockfiles;
 mod npm;
 mod python;
 

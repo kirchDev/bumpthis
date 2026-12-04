@@ -47,8 +47,16 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         .keys()
         .filter_map(|path| path.rsplit('/').next())
         .collect();
-    let sources = manifest_sources(&root, &head, &formats)?;
-    let edits = bumpthis_config::version_files::plan(&sources, &versions, &args.workspace_owner)?;
+    let mut sources = manifest_sources(&root, &head, &formats)?;
+    let mut edits =
+        bumpthis_config::version_files::plan(&sources, &versions, &args.workspace_owner)?;
+    bumpthis_config::version_files::plan_lockfiles(
+        &root,
+        &head,
+        &versions,
+        &mut sources,
+        &mut edits,
+    )?;
     stage_edits(&root, &head, &sources, &edits)?;
     let files: Vec<_> = edits.keys().collect();
     if json {

@@ -6,48 +6,65 @@ pub(super) fn dependencies(
     versions: &Versions,
     edit: &mut Editor,
 ) -> Result<()> {
-    groups(path, root, versions, edit)?;
-    if let Some(workspace) = root.get("workspace") {
-        groups(path, table(workspace)?, versions, edit)?;
+    for deps in dependency_groups(root)? {
+        edit_dependencies(path, deps, versions, edit)?;
     }
-    if let Some(targets) = root.get("target") {
-        for target in table(targets)?.values() {
-            groups(path, table(target)?, versions, edit)?;
+    if let Some(workspace) = root.get("workspace") {
+        for deps in dependency_groups(table(workspace)?)? {
+            edit_dependencies(path, deps, versions, edit)?;
         }
     }
     Ok(())
 }
 
-fn groups(path: &str, root: &DeTable, versions: &Versions, edit: &mut Editor) -> Result<()> {
-    for group in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        let Some(deps) = root.get(group) else {
-            continue;
-        };
-        for (key, spec) in table(deps)? {
-            let mut name = key.get_ref().as_ref();
-            let version = if let Some(detail) = spec.get_ref().as_table() {
-                if let Some(alias) = detail.get("package") {
-                    name = string(alias)?;
-                }
-                if detail.contains_key("git") || detail.contains_key("registry") {
-                    continue;
-                }
-                if let Some(location) = detail.get("path")
-                    && let Some(target) = versions.get(name)
-                    && relative_manifest(path, string(location)?).as_deref() != Some(target.path)
-                {
-                    continue;
-                }
-                let Some(version) = detail.get("version") else {
-                    continue;
-                };
-                version
-            } else {
-                spec
-            };
-            if let Some(new) = versions.get(name) {
-                requirement(edit, version.span(), string(version)?, 0, new.version)?;
+pub(super) fn dependency_groups<'a, 's>(root: &'a DeTable<'s>) -> Result<Vec<&'a DeTable<'s>>> {
+    let mut sections = vec![root];
+    if let Some(targets) = root.get("target") {
+        for target in table(targets)?.values() {
+            sections.push(table(target)?);
+        }
+    }
+    let mut groups = Vec::new();
+    for section in sections {
+        for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(deps) = section.get(key) {
+                groups.push(table(deps)?);
             }
+        }
+    }
+    Ok(groups)
+}
+
+fn edit_dependencies(
+    path: &str,
+    deps: &DeTable,
+    versions: &Versions,
+    edit: &mut Editor,
+) -> Result<()> {
+    for (key, spec) in deps {
+        let mut name = key.get_ref().as_ref();
+        let version = if let Some(detail) = spec.get_ref().as_table() {
+            if let Some(alias) = detail.get("package") {
+                name = string(alias)?;
+            }
+            if detail.contains_key("git") || detail.contains_key("registry") {
+                continue;
+            }
+            if let Some(location) = detail.get("path")
+                && let Some(target) = versions.get(name)
+                && relative_manifest(path, string(location)?).as_deref() != Some(target.path)
+            {
+                continue;
+            }
+            let Some(version) = detail.get("version") else {
+                continue;
+            };
+            version
+        } else {
+            spec
+        };
+        if let Some(new) = versions.get(name) {
+            requirement(edit, version.span(), string(version)?, 0, new.version)?;
         }
     }
     Ok(())
@@ -63,7 +80,7 @@ pub(super) fn inherits(root: &DeTable) -> bool {
 
 type Workspaces<'a> = std::collections::BTreeMap<&'a str, &'a DeTable<'a>>;
 
-fn relative_manifest(manifest: &str, directory: &str) -> Option<String> {
+pub(super) fn relative_manifest(manifest: &str, directory: &str) -> Option<String> {
     use std::path::{Component, Path};
     let mut dir = Path::new(manifest).parent()?.to_path_buf();
     for part in Path::new(directory).components() {
@@ -81,7 +98,7 @@ fn relative_manifest(manifest: &str, directory: &str) -> Option<String> {
     )
 }
 
-fn owner(path: &str, root: &DeTable, manifests: &Workspaces) -> Result<String> {
+pub(super) fn owner(path: &str, root: &DeTable, manifests: &Workspaces) -> Result<String> {
     use std::path::Path;
     let parent = Path::new(path).parent().unwrap();
     // An explicit package.workspace can name a non-ancestor workspace.
