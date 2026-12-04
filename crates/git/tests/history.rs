@@ -31,7 +31,14 @@ impl Repository {
 }
 
 fn git(path: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    // Hooks export repository paths that override current_dir, including the index.
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    let output = command
         .current_dir(path)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -91,6 +98,33 @@ fn selects_the_highest_reachable_stable_release() {
                 .map(|commit| commit.message.trim_end())
                 .collect::<Vec<_>>(),
             messages
+        );
+    }
+}
+
+#[test]
+fn history_fixtures_ignore_the_callers_git_environment() {
+    let caller = Repository::new();
+    let head = caller.commit("caller");
+    for (variable, path) in [
+        ("GIT_DIR", caller.0.join(".git")),
+        ("GIT_INDEX_FILE", caller.0.join("hook-index")),
+    ] {
+        // Only the child inherits the hook environment, so parallel tests stay independent.
+        let output = Command::new(std::env::current_exe().unwrap())
+            .current_dir(&caller.0)
+            .env(variable, path)
+            .args(["--exact", "selects_the_highest_reachable_stable_release"])
+            .output()
+            .unwrap();
+        assert_eq!(caller.git(&["rev-parse", "HEAD"]), head, "{variable}");
+        assert!(caller.git(&["tag", "--list"]).is_empty(), "{variable}");
+        assert!(!caller.0.join("hook-index").exists(), "{variable}");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{variable}: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }
