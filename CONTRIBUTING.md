@@ -26,6 +26,10 @@ Husky lints and formats staged files on commit; if a hook fails, fix it and comm
 
 Agent guidance lives in [`AGENTS.md`](AGENTS.md). Claude Code (v2.1.277+) loads it only while no `CLAUDE.md` or `CLAUDE.local.md` sits in or above the working directory — don't add a `CLAUDE.md`.
 
+## Releases
+
+release-please cuts releases from `main` once the promotion PR has carried `dev` there; your `feat:` and `fix:` commits decide the version. Don't bump a version or edit a `CHANGELOG.md` yourself.
+
 ## License
 
 By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE).
