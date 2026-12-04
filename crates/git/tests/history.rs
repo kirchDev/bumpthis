@@ -69,6 +69,52 @@ impl Drop for Repository {
 }
 
 #[test]
+fn attributes_stored_messages_and_footers_to_their_git_ids() {
+    use bumpthis_core::{Bump, BumpRules, Rule, VersionStage, bump, parse};
+
+    let cases = [
+        (
+            "fix: correct minor typos in code\n\nReviewed-by: Z\n\nRefs #133",
+            Bump::Patch,
+            Rule::Type,
+            Some(vec![("Reviewed-by", "Z"), ("Refs", "133")]),
+        ),
+        (
+            "feat: allow extending config\n\nBREAKING-CHANGE: extends now selects a profile",
+            Bump::Major,
+            Rule::BreakingChange,
+            Some(vec![("BREAKING-CHANGE", "extends now selects a profile")]),
+        ),
+        (
+            "Merge feature branch",
+            Bump::None,
+            Rule::NonConventional,
+            None,
+        ),
+    ];
+    let repo = Repository::new();
+    let ids: Vec<_> = cases.iter().map(|(msg, ..)| repo.commit(msg)).collect();
+    let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+    let commits = state.commits.iter().map(|c| (&c.id, parse(&c.message)));
+    let report = bump(commits, VersionStage::OneAndAbove, &BumpRules::default());
+    assert_eq!(report.bump, Bump::Major);
+    assert_eq!(report.commits.len(), cases.len());
+    for ((decision, id), (msg, impact, rule, footers)) in report.commits.iter().zip(&ids).zip(cases)
+    {
+        assert_eq!(decision.id, id, "{msg}");
+        assert_eq!((decision.bump, decision.rule), (impact, rule), "{msg}");
+        let parsed = decision.commit.as_ref().ok().map(|commit| {
+            commit
+                .footers
+                .iter()
+                .map(|f| (f.token.as_str(), f.value.as_str()))
+                .collect()
+        });
+        assert_eq!(parsed, footers, "{msg}");
+    }
+}
+
+#[test]
 fn selects_the_highest_reachable_stable_release() {
     for (tags, expected, messages) in [
         (vec![], "0.0.0", vec!["fix: first", "feat: second"]),

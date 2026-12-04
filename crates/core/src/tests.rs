@@ -54,15 +54,39 @@ fn parses_headers_and_reports_non_conventional_messages() {
 
 #[test]
 fn separates_free_form_body_and_ordered_multiline_footers() {
+    let racing_body = "Introduce a request id and a reference to latest request. Dismiss\n\
+                       incoming responses other than from latest request.\n\n\
+                       Remove timeouts which were used to mitigate the racing issue but are\n\
+                       obsolete now.";
     for (message, body, trailers, breaking) in [
         (
-            "fix: correct minor typos in code\n\nSee the issue for details\non typos fixed.\n\nReviewed-by: Z\nRefs #133",
-            Some("See the issue for details\non typos fixed."),
+            "fix: x\n\nReviewed-by: Z\n\nRefs #133\n\n",
+            None,
             vec![("Reviewed-by", "Z"), ("Refs", "133")],
             false,
         ),
         (
-            "feat: allow extending config\n\nBREAKING CHANGE: extends now selects a profile",
+            "fix: correct minor typos in code\n\nSee the issue for details\n\non typos fixed.\n\nReviewed-by: Z\nRefs #133",
+            Some("See the issue for details\n\non typos fixed."),
+            vec![("Reviewed-by", "Z"), ("Refs", "133")],
+            false,
+        ),
+        (
+            &format!(
+                "fix: prevent racing of requests\n\n{racing_body}\n\nReviewed-by: Z\nRefs: #123"
+            ),
+            Some(racing_body),
+            vec![("Reviewed-by", "Z"), ("Refs", "#123")],
+            false,
+        ),
+        (
+            "revert: let us never again speak of the noodle incident\n\nRefs: 676104e, a215868",
+            None,
+            vec![("Refs", "676104e, a215868")],
+            false,
+        ),
+        (
+            "feat: allow extending config\n\nBREAKING CHANGE: extends now selects a profile\n\n",
             None,
             vec![("BREAKING CHANGE", "extends now selects a profile")],
             true,
@@ -90,13 +114,13 @@ fn separates_free_form_body_and_ordered_multiline_footers() {
         ),
     ] {
         let commit = parse(message).unwrap();
-        assert_eq!(commit.body.as_deref(), body);
+        assert_eq!(commit.body.as_deref(), body, "{message}");
         let got: Vec<_> = commit
             .footers
             .iter()
             .map(|f| (f.token.as_str(), f.value.as_str()))
             .collect();
-        assert_eq!(got, trailers);
+        assert_eq!(got, trailers, "{message}");
         assert_eq!(commit.breaking, breaking);
     }
 }

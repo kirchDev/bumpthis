@@ -98,6 +98,11 @@ fn parse_message(message: &str) -> Option<Commit> {
         }
         paragraph_start = line.trim().is_empty();
     }
+    for footer in &mut footers {
+        footer
+            .value
+            .truncate(footer.value.trim_end_matches('\n').len());
+    }
     let body = body.join("\n");
     let body = body.trim_matches('\n');
     let breaking = breaking

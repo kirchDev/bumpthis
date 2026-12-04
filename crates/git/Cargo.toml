@@ -6,5 +6,8 @@ license = "MIT"
 edition.workspace = true
 repository.workspace = true
 
+[dev-dependencies]
+bumpthis-core = { path = "../core", version = "0.0.0" }
+
 [lints]
 workspace = true
