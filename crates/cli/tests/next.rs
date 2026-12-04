@@ -1,62 +1,7 @@
-use std::{
-    fs,
-    path::PathBuf,
-    process::{Command, Output},
-    sync::atomic::{AtomicUsize, Ordering},
-};
+mod support;
 
-struct Repo(PathBuf);
-
-impl Repo {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "bumpthis-next-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        let repo = Self(path);
-        repo.git(&["init", "-q", "--template="]);
-        repo
-    }
-
-    fn git(&self, args: &[&str]) {
-        let out = Command::new("git")
-            .current_dir(&self.0)
-            .env("GIT_CONFIG_GLOBAL", self.0.join("empty.gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args([
-                "-c",
-                "user.name=Tester",
-                "-c",
-                "user.email=test@example.invalid",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-    }
-
-    fn commit(&self, message: &str) {
-        self.git(&["commit", "-qm", message, "--allow-empty"]);
-    }
-
-    fn next(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
-            .current_dir(&self.0)
-            .arg("next")
-            .args(args)
-            .output()
-            .unwrap()
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::fs;
+use support::Repo;
 
 #[test]
 fn predicts_the_version_from_commits_after_the_release_tag() {
@@ -75,7 +20,7 @@ fn predicts_the_version_from_commits_after_the_release_tag() {
         repo.commit("feat!: previously released");
         repo.git(&["tag", tag]);
         repo.commit(message);
-        let out = repo.next(&[]);
+        let out = repo.run("next", &[]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), expected);
         assert!(out.stderr.is_empty());
@@ -98,7 +43,7 @@ fn path_reads_the_working_config_and_announces_local_overrides() {
             "initial-version = '3.2.1'\n[type-bumps]\ndocs = 'patch'",
         )
         .unwrap();
-        let out = caller.next(&["--path", nested.to_str().unwrap()]);
+        let out = caller.run("next", &["--path", nested.to_str().unwrap()]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), expected);
         assert!(
@@ -140,7 +85,7 @@ fn selects_a_component_and_uses_its_tag_and_history() {
             repo.git(&["add", "."]);
             repo.commit(message);
         }
-        let out = repo.next(&args);
+        let out = repo.run("next", &args);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), expected);
     }
@@ -155,7 +100,7 @@ fn invalid_component_selection_points_to_components() {
     ] {
         let repo = Repo::new();
         fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
-        let out = repo.next(&args);
+        let out = repo.run("next", &args);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert!(out.stdout.is_empty());
         assert!(
@@ -176,7 +121,7 @@ fn empty_and_fully_reverted_histories_have_no_pending_release() {
             repo.commit("feat: introduce feature");
             repo.git(&["revert", "--no-edit", "HEAD"]);
         }
-        let out = repo.next(&[]);
+        let out = repo.run("next", &[]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         assert_eq!(out.stdout, b"No release pending.\n");
     }
@@ -190,13 +135,13 @@ fn execution_failures_preserve_the_diagnostic_and_exit_two() {
         (vec![], "config.invalid_document"),
         (vec!["--path", "missing"], "git.cannot_run"),
     ] {
-        let out = repo.next(&args);
+        let out = repo.run("next", &args);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8(out.stderr).unwrap().contains(code));
         let mut args = args;
         args.push("--json");
-        let out = repo.next(&args);
+        let out = repo.run("next", &args);
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert!(out.stderr.is_empty());
         let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();

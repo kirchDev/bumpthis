@@ -123,6 +123,8 @@ pub enum CommitKind {
 pub struct Commit {
     pub kind: CommitKind,
     pub id: String,
+    pub short_id: String,
+    pub subject: String,
     pub message: String,
     pub parents: Vec<String>,
     pub revert: Option<bumpthis_core::RevertTarget<String>>,
@@ -231,7 +233,7 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
             "--no-decorate",
             "--no-patch",
             "--encoding=UTF-8",
-            "--format=%H%x00%P%x00%B",
+            "--format=%H%x00%h%x00%P%x00%s%x00%B",
             head.trim_end(),
             "--",
         ],
@@ -241,9 +243,15 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
     let mut fields = text.split_terminator('\0');
     let mut graph = HashMap::new();
     while let Some(id) = fields.next() {
+        let short_id = fields
+            .next()
+            .ok_or_else(|| invalid_object("missing abbreviated Git id", id))?;
         let parents = fields
             .next()
             .ok_or_else(|| invalid_object("missing Git parents", id))?;
+        let subject = fields
+            .next()
+            .ok_or_else(|| invalid_object("missing Git subject", id))?;
         let message = fields
             .next()
             .ok_or_else(|| invalid_object("missing Git commit message", id))?;
@@ -252,6 +260,8 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
             Commit {
                 kind: CommitKind::Ordinary,
                 id: id.to_owned(),
+                short_id: short_id.to_owned(),
+                subject: subject.to_owned(),
                 revert: None,
                 parents: parents.split_whitespace().map(str::to_owned).collect(),
                 message: message.to_owned(),

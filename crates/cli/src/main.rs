@@ -1,6 +1,8 @@
 //! The `bumpthis` command-line interface.
 
+mod explain;
 mod next;
+mod prediction;
 
 use bumpthis_core::{Diagnostic, Location};
 use clap::{Parser, Subcommand, error::ContextKind};
@@ -20,7 +22,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Predict the next release version and bump kind.
-    Next(next::Args),
+    Next(prediction::Args),
+    /// Show how each unreleased commit contributes to the next version.
+    Explain(prediction::Args),
 }
 
 fn failure(command: &str, diagnostic: Diagnostic, json: bool) -> ExitCode {
@@ -69,6 +73,10 @@ fn main() -> ExitCode {
         Some(Command::Next(args)) => match next::run(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("next", error, cli.json),
+        },
+        Some(Command::Explain(args)) => match explain::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("explain", error, cli.json),
         },
         None => ExitCode::SUCCESS,
     }
