@@ -11,6 +11,9 @@ pub use diagnostic::{Diagnostic, Location};
 mod bump;
 pub use bump::{Bump, BumpReport, BumpRules, CommitDecision, Rule, VersionStage, bump};
 
+mod revert;
+pub use revert::{HistoryEffect, RevertTarget, bump_history};
+
 mod parse;
 pub use parse::{Commit, Footer, FooterSeparator, NonConventional, parse};
 

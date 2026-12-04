@@ -427,3 +427,141 @@ fn repository_access_errors_identify_the_directory_and_next_command() {
         );
     }
 }
+
+#[test]
+fn revert_pairs_cancel_before_computing_the_bump_and_notes() {
+    use bumpthis_core::{Bump, BumpRules, VersionStage};
+    for default_message in [false, true] {
+        let repo = Repository::new();
+        repo.commit("chore: base");
+        fs::write(repo.0.join("feature"), "on").unwrap();
+        repo.git(&["add", "feature"]);
+        let original = repo.commit("feat: ship feature");
+        if default_message {
+            repo.git(&["revert", "--no-edit", &original]);
+        } else {
+            repo.commit(&format!(
+                "revert: withdraw feature\n\nRefs: {}",
+                &original[..9]
+            ));
+        }
+        let revert = repo.git(&["rev-parse", "HEAD"]);
+        let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+        let report = state.bump(VersionStage::OneAndAbove, &BumpRules::default());
+        assert_eq!(report.bump, Bump::None);
+        assert_eq!(report.commits[2].revert_target.as_ref(), Some(&original));
+        assert_eq!(report.commits[1].cancelled_by.as_ref(), Some(&revert));
+        assert_eq!(report.release_commits().count(), 1); // only the base chore
+    }
+}
+
+#[test]
+fn revert_chains_undo_only_active_effects_in_history_order() {
+    use Bump::{Minor, None, Patch};
+    use bumpthis_core::{Bump, BumpRules, Rule, VersionStage};
+
+    // Each number indexes a previous commit, with the original feature at 0.
+    for (released, targets, impact, entry, last_rule) in [
+        (false, vec![0, 1], Minor, Some(0), Rule::RevertInRange),
+        (false, vec![0, 0], None, Option::None, Rule::RevertNoEffect),
+        (
+            false,
+            vec![0, 1, 2],
+            None,
+            Option::None,
+            Rule::RevertInRange,
+        ),
+        (
+            false,
+            vec![0, 0, 2],
+            None,
+            Option::None,
+            Rule::RevertNoEffect,
+        ),
+        (
+            false,
+            vec![0, 1, 0, 1],
+            None,
+            Option::None,
+            Rule::RevertNoEffect,
+        ),
+        (true, vec![0], Patch, Some(1), Rule::RevertReleased),
+        (true, vec![0, 0], Patch, Some(1), Rule::RevertNoEffect),
+        (true, vec![0, 1], None, Option::None, Rule::RevertInRange),
+        (true, vec![0, 1, 2], Patch, Some(1), Rule::RevertInRange),
+        (true, vec![0, 1, 0], Patch, Some(3), Rule::RevertReleased),
+    ] {
+        let repo = Repository::new();
+        let mut ids = vec![repo.commit("feat: start")];
+        if released {
+            repo.git(&["tag", "v1.0.0"]);
+        }
+        for &target in &targets {
+            ids.push(repo.commit(&format!("revert: {}", ids[target])));
+        }
+        let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+        let report = state.bump(VersionStage::OneAndAbove, &BumpRules::default());
+        assert_eq!(report.bump, impact, "{targets:?}");
+        assert_eq!(
+            report.release_commits().map(|c| &c.id).collect::<Vec<_>>(),
+            entry.map(|i| &ids[i]).into_iter().collect::<Vec<_>>(),
+            "{targets:?}"
+        );
+        let last = report.commits.last().unwrap();
+        assert_eq!(last.rule, last_rule, "{targets:?}");
+        assert_eq!(
+            last.revert_target.as_ref(),
+            Some(&ids[*targets.last().unwrap()])
+        );
+    }
+}
+
+#[test]
+fn revert_requires_one_explicit_reachable_object() {
+    use bumpthis_core::{Bump, BumpRules, Rule, VersionStage};
+
+    let repo = Repository::new();
+    let tree = repo.git(&["write-tree"]);
+    // These two commit objects share a four-digit prefix. Only the first is
+    // reachable, so searching the unreleased range alone would mispair it.
+    let [original, unreachable] = [357, 422].map(|n| {
+        let data = format!("tree {tree}\nauthor A <a@b> 1000000000 +0000\ncommitter A <a@b> 1000000000 +0000\n\nfeat: {n}\n");
+        fs::write(repo.0.join("object"), data).unwrap();
+        repo.git(&["hash-object", "-w", "-t", "commit", "object"])
+    });
+    assert_eq!(original[..4], unreachable[..4]);
+    repo.git(&["switch", "--detach", &original]);
+    let other = repo.commit("fix: keep this change");
+    for message in [
+        "revert!: no evidence".to_owned(),
+        format!("revert: {}", &original[..4]),
+        format!("revert: {unreachable}"),
+        format!("revert: {tree}"),
+        "revert: deadbeef".to_owned(),
+        format!("revert: rollback\n\nRefs: {original}, {other}"),
+        format!("revert: title mentions {original} in passing"),
+    ] {
+        repo.commit(&message);
+        let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+        let report = state.bump(VersionStage::OneAndAbove, &BumpRules::default());
+        let last = report.commits.last().unwrap();
+        assert_eq!(
+            (last.rule, last.bump),
+            (Rule::UnresolvedRevert, Bump::None),
+            "{message}"
+        );
+        assert_eq!(report.bump, Bump::Minor);
+    }
+    // Both markers identify the same object. The unrelated fix still counts.
+    repo.commit(&format!(
+        "revert: {}\n\nThis reverts commit {original}.",
+        &original[..10]
+    ));
+    let state = read_release_state(&repo.0, &TagFormat::default()).unwrap();
+    let report = state.bump(VersionStage::OneAndAbove, &BumpRules::default());
+    assert_eq!(report.bump, Bump::Patch);
+    assert_eq!(
+        report.release_commits().map(|c| &c.id).collect::<Vec<_>>(),
+        [&other]
+    );
+}

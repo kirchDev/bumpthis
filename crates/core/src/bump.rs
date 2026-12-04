@@ -81,6 +81,12 @@ pub enum Rule {
     Type,
     UnmappedType,
     NonConventional,
+    IgnoredMerge,
+    Cancelled,
+    RevertInRange,
+    RevertReleased,
+    RevertNoEffect,
+    UnresolvedRevert,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +95,10 @@ pub struct CommitDecision<Id> {
     pub commit: Result<Commit, NonConventional>,
     pub bump: Bump,
     pub rule: Rule,
+    /// Full ID of the resolved target, including an ineffectual revert's target.
+    pub revert_target: Option<Id>,
+    /// Direct revert that removed this contribution from the pending release.
+    pub cancelled_by: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +106,22 @@ pub struct BumpReport<Id> {
     pub bump: Bump,
     /// All input commits, in their original order.
     pub commits: Vec<CommitDecision<Id>>,
+}
+
+impl<Id> BumpReport<Id> {
+    /// Surviving entries, before any presentation-specific type filter.
+    pub fn release_commits(&self) -> impl Iterator<Item = &CommitDecision<Id>> {
+        self.commits.iter().filter(|c| {
+            !matches!(
+                c.rule,
+                Rule::IgnoredMerge
+                    | Rule::Cancelled
+                    | Rule::RevertInRange
+                    | Rule::RevertNoEffect
+                    | Rule::UnresolvedRevert
+            )
+        })
+    }
 }
 
 /// Derive the highest release impact while retaining the evidence for each decision.
@@ -119,6 +145,8 @@ pub fn bump<Id>(
             commit,
             bump,
             rule,
+            revert_target: None,
+            cancelled_by: None,
         });
     }
     report

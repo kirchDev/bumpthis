@@ -2,6 +2,7 @@
 
 mod files;
 mod merges;
+mod revert;
 mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;
@@ -114,6 +115,7 @@ pub struct Commit {
     pub id: String,
     pub message: String,
     pub parents: Vec<String>,
+    pub revert: Option<bumpthis_core::RevertTarget<String>>,
 }
 
 #[derive(Debug)]
@@ -200,6 +202,7 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
             Commit {
                 kind: CommitKind::Ordinary,
                 id: id.to_owned(),
+                revert: None,
                 parents: parents.split_whitespace().map(str::to_owned).collect(),
                 message: message.to_owned(),
             },
@@ -389,6 +392,7 @@ pub fn read_release_state(path: &Path, format: &TagFormat) -> Result<ReleaseStat
     graph.retain(|id, _| !released.contains(id));
     let mut commits = ordered_range(graph);
     merges::classify(path, &mut commits)?;
+    revert::resolve(path, &mut commits, &released)?;
     Ok(ReleaseState {
         last_release,
         commits,
