@@ -52,24 +52,31 @@ pub struct NonConventional {
 
 /// Parse a complete commit message. Type and scope retain their original case.
 pub fn parse(message: &str) -> Result<Commit, NonConventional> {
-    parse_message(message).ok_or_else(|| NonConventional {
+    parse_checked(message).map_err(|_| NonConventional {
         message: message.to_owned(),
     })
 }
 
-fn parse_message(message: &str) -> Option<Commit> {
+/// Parse with a specific explanation for an invalid message.
+pub(crate) fn parse_checked(message: &str) -> Result<Commit, &'static str> {
     let mut lines = message.lines();
-    let (prefix, description) = lines.next()?.split_once(": ")?;
-    if description.trim().is_empty() || lines.next().is_some_and(|line| !line.trim().is_empty()) {
-        return None;
+    let header = lines.next().ok_or("The commit header is empty.")?;
+    let (prefix, description) = header
+        .split_once(": ")
+        .ok_or("Separate the type from the description with ': '.")?;
+    if description.trim().is_empty() {
+        return Err("The header needs a nonempty description.");
+    }
+    if lines.next().is_some_and(|line| !line.trim().is_empty()) {
+        return Err("Separate the header and body with a blank line.");
     }
     let breaking = prefix.ends_with('!');
     let prefix = prefix.strip_suffix('!').unwrap_or(prefix);
     let (kind, scope) = match prefix.split_once('(') {
         Some((kind, scope)) => {
-            let scope = scope.strip_suffix(')')?;
+            let scope = scope.strip_suffix(')').ok_or("Close the scope with ')'.")?;
             if scope.trim().is_empty() || scope.contains(['(', ')']) {
-                return None;
+                return Err("Use a nonempty scope without nested parentheses.");
             }
             (kind, Some(scope.to_owned()))
         }
@@ -80,7 +87,7 @@ fn parse_message(message: &str) -> Option<Commit> {
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
     {
-        return None;
+        return Err("Use a nonempty type containing letters, numbers, hyphens or underscores.");
     }
     let mut body = Vec::new();
     let mut footers = Vec::<Footer>::new();
@@ -111,7 +118,7 @@ fn parse_message(message: &str) -> Option<Commit> {
                 && f.separator == FooterSeparator::Colon
                 && !f.value.trim().is_empty()
         });
-    Some(Commit {
+    Ok(Commit {
         kind: kind.to_owned(),
         scope,
         breaking,

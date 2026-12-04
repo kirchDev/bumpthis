@@ -111,11 +111,21 @@ fn parse(files: &BTreeMap<String, RootFile>) -> Result<Config, Diagnostic> {
 
 /// Load the repository-root working copy from any directory in the work tree.
 pub fn load_preview(directory: &Path) -> Result<Preview, Diagnostic> {
-    let root = worktree_root(directory)?;
-    let files = working_files(&root)?;
+    preview_at_root(&worktree_root(directory)?)
+}
+
+/// A standalone message has no repository settings. Discovery and config errors still propagate.
+pub fn discover_preview(directory: &Path) -> Result<Option<Preview>, Diagnostic> {
+    bumpthis_git::discover_worktree(directory)?
+        .map(|root| preview_at_root(&root))
+        .transpose()
+}
+
+fn preview_at_root(root: &Path) -> Result<Preview, Diagnostic> {
+    let files = working_files(root)?;
     let config = parse(&files)?;
-    let committed = match head_commit(&root)? {
-        Some(id) => read_root_files(&root, &id, &NAMES)?,
+    let committed = match head_commit(root)? {
+        Some(id) => read_root_files(root, &id, &NAMES)?,
         None => BTreeMap::new(),
     };
     Ok(Preview {

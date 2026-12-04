@@ -1,6 +1,6 @@
 use bumpthis_core::{Bump, Diagnostic, Rule};
 
-use crate::prediction::{Args, bump_name, predict};
+use crate::{prediction::predict, repository::RepositoryArgs};
 
 fn rule_name(rule: Rule) -> &'static str {
     match rule {
@@ -19,7 +19,7 @@ fn rule_name(rule: Rule) -> &'static str {
     }
 }
 
-pub fn run(args: Args) -> Result<(), Diagnostic> {
+pub fn run(args: RepositoryArgs) -> Result<(), Diagnostic> {
     let prediction = predict(args, "explain")?;
     let mut deciding = None;
     for (commit, decision) in prediction
@@ -34,7 +34,7 @@ pub fn run(args: Args) -> Result<(), Diagnostic> {
         {
             deciding = Some(commit);
         }
-        let bump = bump_name(decision.bump);
+        let bump = decision.bump;
         let rule = rule_name(decision.rule);
         let classification = if decision.commit.is_err() && decision.rule != Rule::NonConventional {
             ", non-conventional"

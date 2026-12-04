@@ -12,6 +12,17 @@ pub enum Bump {
     Major,
 }
 
+impl std::fmt::Display for Bump {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "none",
+            Self::Patch => "patch",
+            Self::Minor => "minor",
+            Self::Major => "major",
+        })
+    }
+}
+
 /// The current version's position relative to 1.0.0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VersionStage {
@@ -52,7 +63,8 @@ impl BumpRules {
         self.types.insert(kind.to_lowercase(), bump);
     }
 
-    fn classify(&self, commit: &Commit, stage: VersionStage) -> (Bump, Rule) {
+    /// Classify a single prospective commit using the same rules as a release.
+    pub fn classify(&self, commit: &Commit, stage: VersionStage) -> (Bump, Rule) {
         let below_one = stage == VersionStage::BelowOne;
         if commit.breaking {
             return if below_one && self.breaking_as_minor_before_one {

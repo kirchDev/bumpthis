@@ -7,7 +7,7 @@ mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;
 use bumpthis_core::Location;
-pub use files::{RootFile, read_root_files, worktree_root};
+pub use files::{RootFile, discover_worktree, read_root_files, worktree_root};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -443,12 +443,27 @@ fn ordered_range(mut graph: HashMap<String, Commit>) -> Vec<Commit> {
     ordered
 }
 
+fn checked_baseline(
+    path: &Path,
+    format: &TagFormat,
+    graph: &HashMap<String, Commit>,
+) -> Result<(Option<Release>, HashSet<String>), Error> {
+    let last_release = last_release(path, format, graph)?;
+    let released = released_history(graph, last_release.as_ref());
+    check_shallow(path, graph, &released)?;
+    Ok((last_release, released))
+}
+
+/// Resolve the same baseline as a release preview without classifying pending commits.
+pub fn read_release_baseline(path: &Path, format: &TagFormat) -> Result<Option<Release>, Error> {
+    let (release, _) = checked_baseline(path, format, &history(path)?)?;
+    Ok(release)
+}
+
 /// Read the highest stable release reachable from HEAD and its unreleased range.
 pub fn read_release_state(path: &Path, format: &TagFormat) -> Result<ReleaseState, Error> {
     let mut graph = history(path)?;
-    let last_release = last_release(path, format, &graph)?;
-    let released = released_history(&graph, last_release.as_ref());
-    check_shallow(path, &graph, &released)?;
+    let (last_release, released) = checked_baseline(path, format, &graph)?;
     graph.retain(|id, _| !released.contains(id));
     let mut commits = ordered_range(graph);
     merges::classify(path, &mut commits)?;

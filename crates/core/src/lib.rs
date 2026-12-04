@@ -14,6 +14,9 @@ pub use bump::{Bump, BumpReport, BumpRules, CommitDecision, Rule, VersionStage, 
 mod revert;
 pub use revert::{HistoryEffect, RevertTarget, bump_history};
 
+mod lint;
+pub use lint::lint_message;
+
 mod parse;
 pub use parse::{Commit, Footer, FooterSeparator, NonConventional, parse};
 

@@ -1,8 +1,11 @@
 //! The `bumpthis` command-line interface.
 
+mod doctor;
 mod explain;
+mod lint;
 mod next;
 mod prediction;
+mod repository;
 
 use bumpthis_core::{Diagnostic, Location};
 use clap::{Parser, Subcommand, error::ContextKind};
@@ -22,12 +25,16 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Predict the next release version and bump kind.
-    Next(prediction::Args),
+    Next(repository::RepositoryArgs),
     /// Show how each unreleased commit contributes to the next version.
-    Explain(prediction::Args),
+    Explain(repository::RepositoryArgs),
+    /// Check a PR title or commit message and report its prospective bump.
+    Lint(lint::Args),
+    /// Check unreleased commits for unfamiliar Conventional Commit types.
+    Doctor(repository::RepositoryArgs),
 }
 
-fn failure(command: &str, diagnostic: Diagnostic, json: bool) -> ExitCode {
+fn failure(command: &str, diagnostic: Diagnostic, json: bool, code: u8) -> ExitCode {
     if json {
         println!(
             "{}",
@@ -38,7 +45,7 @@ fn failure(command: &str, diagnostic: Diagnostic, json: bool) -> ExitCode {
     } else {
         eprintln!("{diagnostic}");
     }
-    ExitCode::from(2)
+    ExitCode::from(code)
 }
 
 fn main() -> ExitCode {
@@ -66,17 +73,25 @@ fn main() -> ExitCode {
                 .skip(1)
                 .take_while(|arg| arg != "--")
                 .any(|arg| arg == "--json");
-            return failure("bumpthis", diagnostic, json);
+            return failure("bumpthis", diagnostic, json, 2);
         }
     };
     match cli.command {
         Some(Command::Next(args)) => match next::run(args) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => failure("next", error, cli.json),
+            Err(error) => failure("next", error, cli.json, 2),
+        },
+        Some(Command::Lint(args)) => match lint::run(args, cli.json) {
+            Ok(status) => status,
+            Err(error) => failure("lint", error, cli.json, 2),
+        },
+        Some(Command::Doctor(args)) => match doctor::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("doctor", error, cli.json, 2),
         },
         Some(Command::Explain(args)) => match explain::run(args) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => failure("explain", error, cli.json),
+            Err(error) => failure("explain", error, cli.json, 2),
         },
         None => ExitCode::SUCCESS,
     }

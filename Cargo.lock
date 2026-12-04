@@ -81,6 +81,7 @@ name = "bumpthis-core"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "strsim",
 ]
 
 [[package]]

@@ -15,13 +15,31 @@ pub enum RootFile {
     NonRegular,
 }
 
-/// Locate the work-tree root from a directory inside it.
-pub fn worktree_root(directory: &Path) -> Result<PathBuf, Error> {
-    // The relative path contains only '.' and '..', even for non-UTF-8 directory names.
-    let relative = output_text(git(
+fn probe_root(directory: &Path) -> Result<crate::GitOutput<'_>, Error> {
+    // Relative output contains only '.' and '..', even for a non-UTF-8 path.
+    git(
         directory,
         &["rev-parse", "--path-format=relative", "--show-toplevel"],
-    )?)?;
+    )
+}
+
+/// Discover a work tree. Only Git's ordinary outside-repository result is optional.
+pub fn discover_worktree(directory: &Path) -> Result<Option<PathBuf>, Error> {
+    let result = probe_root(directory)?;
+    if result.output.status.code() == Some(128)
+        && result
+            .output
+            .stderr
+            .starts_with(b"fatal: not a git repository (or any ")
+    {
+        return Ok(None);
+    }
+    Ok(Some(directory.join(output_text(result)?.trim_end())))
+}
+
+/// Locate the work-tree root from a directory inside it.
+pub fn worktree_root(directory: &Path) -> Result<PathBuf, Error> {
+    let relative = output_text(probe_root(directory)?)?;
     Ok(directory.join(relative.trim_end()))
 }
 
