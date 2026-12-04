@@ -1,5 +1,6 @@
 //! Read release state from stable tags reachable from HEAD.
 
+mod command_config;
 mod files;
 mod merges;
 mod revert;
@@ -40,8 +41,7 @@ fn capture<'a>(path: &'a Path, command: &mut Command) -> Result<GitOutput<'a>, E
     })
 }
 
-/// Start a local Git reader without inheriting credentials, user configuration
-/// or transport settings. Both repository reads and scratch merges use it.
+/// Start an offline Git process with an allowlisted environment.
 fn local_git() -> Command {
     let mut command = Command::new("git");
     command.env_clear();
@@ -51,18 +51,36 @@ fn local_git() -> Command {
         }
     }
     command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
         .env("GIT_ALLOW_PROTOCOL", "")
         .args(["--no-replace-objects", "--no-lazy-fetch"]);
     command
 }
 
 fn git<'a>(path: &'a Path, args: &[&str]) -> Result<GitOutput<'a>, Error> {
-    capture(path, local_git().arg("--no-optional-locks").args(args))
+    let mut command = local_git();
+    // Git itself must evaluate protected configuration for the caller's
+    // checkout, including includes, empty resets, and home-relative paths.
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_GLOBAL",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command_config::apply(&mut command)?;
+    capture(
+        path,
+        command
+            .args(["--no-optional-locks", "-c", "credential.helper="])
+            .args(args),
+    )
 }
 
 fn output_bytes(result: GitOutput<'_>) -> Result<Vec<u8>, Error> {

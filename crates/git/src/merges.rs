@@ -40,6 +40,11 @@ impl Scratch {
         capture(
             &self.0,
             local_git()
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if cfg!(windows) { "NUL" } else { "/dev/null" },
+                )
                 .env("GIT_ATTR_NOSYSTEM", "1")
                 .args([
                     "-c",

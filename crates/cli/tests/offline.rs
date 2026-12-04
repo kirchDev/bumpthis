@@ -152,7 +152,8 @@ fn read_only_commands_work_in_a_local_checkout_without_credentials() {
 
 #[cfg(unix)]
 #[test]
-fn repository_reads_keep_caller_credentials_out_of_git() {
+fn repository_reads_respect_caller_trust_without_inheriting_credentials() {
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
     let repo = Repository::new();
@@ -166,6 +167,8 @@ fn repository_reads_keep_caller_credentials_out_of_git() {
         r#"#!/bin/sh
 : > "${0%/*}/called"
 if [ -n "$GH_TOKEN" ]; then exit 99; fi
+case "$(env) $*" in *config-secret-sentinel*) exit 99 ;; esac
+if [ "$PWD" = "${0%/bin/git}" ]; then export GIT_TEST_ASSUME_DIFFERENT_OWNER=1; fi
 PATH=${PATH#*:} exec git "$@"
 "#,
     )
@@ -175,14 +178,79 @@ PATH=${PATH#*:} exec git "$@"
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
-        .env_clear()
-        .env("PATH", path)
-        .env("GH_TOKEN", "offline-test-sentinel")
-        .current_dir(&repo.0)
-        .arg("next")
-        .output()
+    let home = repo.0.join("home");
+    fs::create_dir(&home).unwrap();
+    // A checkout cannot grant itself trust.
+    fs::OpenOptions::new()
+        .append(true)
+        .open(repo.0.join(".git/config"))
+        .unwrap()
+        .write_all(b"[safe]\n\tdirectory = *\n")
         .unwrap();
-    assert_success(&["next"], &output);
+    let grant = format!("[safe]\n\tdirectory = {}\n", repo.0.display());
+    let repo_path = repo.0.to_str().unwrap();
+    // Git single-quotes fields in GIT_CONFIG_PARAMETERS.
+    let quoted_path = repo_path.replace('\'', "'\\''");
+    let legacy_grant = format!("'safe.directory={quoted_path}'");
+    let command_grant = format!("'safe.directory'='{quoted_path}'");
+    for (name, config, indexed, parameters, trusted) in [
+        ("unlisted", "", None, "", false),
+        ("listed", grant.as_str(), None, "", true),
+        ("indexed grant", "", Some(repo_path), "", true),
+        ("indexed reset", grant.as_str(), Some(""), "", false),
+        ("command grant", "", None, command_grant.as_str(), true),
+        (
+            "legacy command grant",
+            "",
+            None,
+            legacy_grant.as_str(),
+            true,
+        ),
+        (
+            "command reset",
+            "",
+            Some(repo_path),
+            "'safe.directory'=''",
+            false,
+        ),
+    ] {
+        fs::write(home.join(".gitconfig"), config).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bumpthis"));
+        command
+            .env_clear()
+            .env("PATH", &path)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GH_TOKEN", "offline-test-sentinel")
+            .env(
+                "GIT_CONFIG_COUNT",
+                if indexed.is_some() { "2" } else { "1" },
+            )
+            .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+            .env("GIT_CONFIG_VALUE_0", "config-secret-sentinel")
+            .env(
+                "GIT_CONFIG_PARAMETERS",
+                format!(r"'http.extraheader'='quoted '\''config-secret-sentinel' {parameters}"),
+            );
+        if let Some(value) = indexed {
+            command
+                .env("GIT_CONFIG_KEY_1", "safe.directory")
+                .env("GIT_CONFIG_VALUE_1", value);
+        }
+        let output = command.current_dir(&repo.0).arg("next").output().unwrap();
+        if trusted {
+            assert_success(&["next", name], &output);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                "1.2.4 (patch)"
+            );
+        } else {
+            assert!(!output.status.success(), "{name}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("dubious ownership"),
+                "{name}: {output:?}"
+            );
+        }
+    }
     assert!(repo.0.join("bin/called").exists(), "Git probe did not run");
 }
