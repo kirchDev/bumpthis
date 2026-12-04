@@ -126,24 +126,24 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("explain", error, cli.json),
         },
-        Some(Command::Mcp) => match bumpthis_mcp::serve_with_doctor(
+        Some(Command::Mcp) => match bumpthis_mcp::serve_tools(
             std::io::stdin().lock(),
             std::io::stdout().lock(),
-            |request| next::document(request.into()),
-            |path| {
-                explain::document(repository::RepositoryArgs {
-                    config_source: None,
-                    path,
-                    component: None,
-                    maintenance: repository::LineArgs {
-                        branch: None,
-                        line: None,
-                    },
-                })
-            },
-            |request, title| lint::document(request.into(), title),
-            impact::document,
-            |request| doctor::document(request.into()),
+            &[
+                bumpthis_mcp::next_tool(&|request| next::document(request.into()), true),
+                bumpthis_mcp::explain_tool(&|path| {
+                    explain::document(repository::RepositoryArgs {
+                        config_source: None,
+                        path,
+                        component: None,
+                        maintenance: repository::LineArgs::default(),
+                    })
+                }),
+                bumpthis_mcp::lint_tool(&|request, title| lint::document(request.into(), title)),
+                bumpthis_mcp::impact_tool(&impact::document),
+                bumpthis_mcp::doctor_tool(&|request| doctor::document(request.into())),
+                bumpthis_mcp::list_components_tool(&components::document),
+            ],
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,

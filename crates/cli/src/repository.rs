@@ -35,7 +35,7 @@ impl From<bumpthis_mcp::RepositoryRequest> for RepositoryArgs {
     }
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 pub struct LineArgs {
     /// Branch name to use for line selection when HEAD is detached.
     #[arg(long, conflicts_with = "line")]

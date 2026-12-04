@@ -80,6 +80,8 @@ claude mcp add bumpthis -- bumpthis mcp
 
 For another stdio client, set the command to `bumpthis` and the arguments to `["mcp"]`. The client launches the server and closes its input to stop it.
 
+Call `list_components` with `{}` or an optional `path` to get the same JSON document as `bumpthis components --json`. Use the names in `data.components` to select a component for the other tools.
+
 Call `next_version` with `{}` to predict the next release in the launch directory. An optional `path` selects another checkout or a subdirectory, using an absolute path or one relative to the launch directory. For a repository with multiple configured components, supply its name, for example `{"path":"../service","component":"api"}`. The result includes the current version, next version, bump kind, and whether a release is pending.
 
 Call `impact_of_change` with a proposed PR title or full commit `message`. For example, `{"message":"fix: restore search","paths":["packages/api/search.rs"]}` previews every component that owns a changed path. Paths are relative to the repository root. Omit `paths` to preview a named `component` or the sole component. As with `next_version`, `path` selects the checkout. Each row in `data.components` gives the component name, the proposal’s own `bump`, and the predicted `beforeNextVersion` and `afterNextVersion`. A null version means no release is pending.

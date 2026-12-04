@@ -117,19 +117,37 @@ pub fn serve_with_doctor(
             explain_tool(&explain_bump),
             lint_tool(&lint_title),
             impact_tool(&impact_of_change),
-            Tool {
-                definition: tool_definition(
-                    "doctor",
-                    "Diagnose release issues in a local repository and suggest fixes.",
-                ),
-                command: "doctor",
-                run: Handler::Repository(&doctor),
-            },
+            doctor_tool(&doctor),
         ],
     )
 }
 
-fn impact_tool(run: &dyn Fn(ImpactRequest) -> Result<Value, Value>) -> Tool<'_> {
+/// Register release diagnostics for the selected repository.
+pub fn doctor_tool(run: &dyn Fn(RepositoryRequest) -> Result<Value, Value>) -> Tool<'_> {
+    Tool {
+        definition: tool_definition(
+            "doctor",
+            "Diagnose release issues in a local repository and suggest fixes.",
+        ),
+        command: "doctor",
+        run: Handler::Repository(run),
+    }
+}
+
+/// Register the CLI's component listing for an optional repository path.
+pub fn list_components_tool(run: &dyn Fn(PathBuf) -> Result<Value, Value>) -> Tool<'_> {
+    Tool {
+        definition: tool_definition(
+            "list_components",
+            "List each component's current version, next version and bump kind.",
+        ),
+        command: "components",
+        run: Handler::Path(run),
+    }
+}
+
+/// Register a hypothetical change preview.
+pub fn impact_tool(run: &dyn Fn(ImpactRequest) -> Result<Value, Value>) -> Tool<'_> {
     let mut definition = repository_tool_definition(
         "impact_of_change",
         "Predict each affected component's next version before and after a proposed commit.",
@@ -147,7 +165,8 @@ fn impact_tool(run: &dyn Fn(ImpactRequest) -> Result<Value, Value>) -> Tool<'_> 
     }
 }
 
-fn lint_tool(run: &dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>) -> Tool<'_> {
+/// Register title linting against repository rules.
+pub fn lint_tool(run: &dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>) -> Tool<'_> {
     let mut definition = repository_tool_definition(
         "lint_title",
         "Check a PR title or full commit message and report its prospective bump.",
@@ -166,28 +185,31 @@ fn lint_tool(run: &dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>) -> T
 enum Handler<'a> {
     Impact(&'a dyn Fn(ImpactRequest) -> Result<Value, Value>),
     Repository(&'a dyn Fn(RepositoryRequest) -> Result<Value, Value>),
-    Explain(&'a dyn Fn(PathBuf) -> Result<Value, Value>),
+    Path(&'a dyn Fn(PathBuf) -> Result<Value, Value>),
     Lint(&'a dyn Fn(RepositoryRequest, &str) -> Result<Value, Value>),
 }
 
-struct Tool<'a> {
+/// A tool definition paired with its validated argument handler.
+pub struct Tool<'a> {
     definition: Value,
     command: &'static str,
     run: Handler<'a>,
 }
 
-fn explain_tool(run: &dyn Fn(PathBuf) -> Result<Value, Value>) -> Tool<'_> {
+/// Register a release bump explanation.
+pub fn explain_tool(run: &dyn Fn(PathBuf) -> Result<Value, Value>) -> Tool<'_> {
     Tool {
         definition: tool_definition(
             "explain_bump",
             "Explain the bump and deciding commit from local Git history.",
         ),
         command: "explain",
-        run: Handler::Explain(run),
+        run: Handler::Path(run),
     }
 }
 
-fn serve_tools(
+/// Serve the supplied read-only tools until EOF.
+pub fn serve_tools(
     mut input: impl BufRead,
     mut output: impl Write,
     tools: &[Tool<'_>],
@@ -300,7 +322,8 @@ fn repository_tool_definition(name: &str, description: &str, with_lines: bool) -
     definition
 }
 
-fn next_tool(run: &dyn Fn(NextRequest) -> Result<Value, Value>, with_lines: bool) -> Tool<'_> {
+/// Register a version prediction, optionally accepting maintenance-line arguments.
+pub fn next_tool(run: &dyn Fn(NextRequest) -> Result<Value, Value>, with_lines: bool) -> Tool<'_> {
     Tool {
         definition: repository_tool_definition(
             "next_version",
@@ -374,7 +397,7 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
     };
     let outcome = match tool.run {
         Handler::Repository(run) => run(request),
-        Handler::Explain(explain) => explain(request.path),
+        Handler::Path(run) => run(request.path),
         Handler::Lint(lint) => lint(
             request,
             arguments["title"].as_str().expect("validated title"),

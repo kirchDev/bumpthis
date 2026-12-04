@@ -89,6 +89,69 @@ fn handshake_negotiates_tools_and_eof_stops_the_server() {
 }
 
 #[test]
+fn list_components_matches_cli_for_the_launch_and_selected_repositories() {
+    let launch = Repo::new();
+    launch.commit("fix: initial release");
+    let target = Repo::new();
+    std::fs::write(
+        target.0.join("bumpthis.toml"),
+        "[components.api]\n[components.web]",
+    )
+    .unwrap();
+    target.git(&["add", "."]);
+    target.commit("chore: configure");
+    for tag in ["api-v1.2.0", "web-v2.0.0"] {
+        target.git(&["tag", tag]);
+    }
+    std::fs::create_dir(target.0.join("api")).unwrap();
+    for path in ["api/search", "readme"] {
+        std::fs::write(target.0.join(path), "new").unwrap();
+    }
+    target.git(&["add", "."]);
+    target.commit("feat: extend search");
+
+    let mut client = Client::launch(&launch);
+    client.initialize("2025-11-25");
+    let listed = client.request("tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "list_components")
+        .expect("list_components is listed");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    assert_eq!(tool["inputSchema"]["properties"]["path"]["type"], "string");
+
+    for (path, success) in [
+        (None, true),
+        (target.0.to_str(), true),
+        (Some("missing"), false),
+    ] {
+        let mut args = vec!["--json"];
+        let mut arguments = json!({});
+        if let Some(path) = path {
+            args.extend(["--path", path]);
+            arguments["path"] = json!(path);
+        }
+        let cli = launch.run("components", &args);
+        assert_eq!(cli.status.success(), success, "{cli:?}");
+        let expected: Value = serde_json::from_slice(&cli.stdout).unwrap();
+        let reply = client.request(
+            "tools/call",
+            json!({"name":"list_components","arguments":arguments}),
+        );
+        let result = &reply["result"];
+        assert_eq!(result["isError"], !success, "{reply}");
+        assert_eq!(result["structuredContent"], expected);
+        assert_eq!(
+            result["content"],
+            json!([{"type":"text","text":expected.to_string()}])
+        );
+    }
+    client.disconnect();
+}
+
+#[test]
 fn listed_tool_predicts_from_the_selected_repository_on_each_call() {
     let launch = Repo::new();
     launch.commit("chore: base");
