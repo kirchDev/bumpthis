@@ -130,7 +130,13 @@ exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
 
     use serde_json::{Value, json};
 
-    fn merged_group(squash: bool) -> (Repo, std::ffi::OsString, Value) {
+    enum MergeMethod {
+        MergeCommit,
+        Squash,
+        FastForward,
+    }
+
+    fn merged_group(method: MergeMethod) -> (Repo, std::ffi::OsString, Value) {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("bumpthis.toml"),
@@ -172,17 +178,23 @@ tag-template = "v{version}"
         let prepared = release_with(&repo, &path, &["--accept-summary", "lib=accepted.md"]);
         assert!(prepared.status.success(), "{prepared:?}");
         let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
-        if squash {
-            repo.git(&["merge", "--squash", &head]);
-            repo.commit("chore: integrate release");
-        } else {
-            repo.git(&[
-                "merge",
-                "--no-ff",
-                "-m",
-                "Merge release pull request",
-                &head,
-            ]);
+        match method {
+            MergeMethod::MergeCommit => {
+                repo.git(&[
+                    "merge",
+                    "--no-ff",
+                    "-m",
+                    "Merge release pull request",
+                    &head,
+                ]);
+            }
+            MergeMethod::Squash => {
+                repo.git(&["merge", "--squash", &head]);
+                repo.commit("chore: integrate release");
+            }
+            MergeMethod::FastForward => {
+                repo.git(&["merge", "--ff-only", &head]);
+            }
         }
         let integrated = repo.git(&["rev-parse", "HEAD"]);
         repo.git(&["branch", "-D", "bumpthis/release/main"]);
@@ -221,7 +233,7 @@ tag-template = "v{version}"
 
     #[test]
     fn rejects_unverified_merges_and_conflicting_tag_targets_before_publication() {
-        let (repo, path, pull) = merged_group(false);
+        let (repo, path, pull) = merged_group(MergeMethod::MergeCommit);
         for (field, value) in [
             ("/state", json!("open")),
             ("/merged_at", Value::Null),
@@ -247,8 +259,12 @@ tag-template = "v{version}"
 
     #[test]
     fn publishes_all_linked_tags_and_frozen_sections_at_the_integrated_commit() {
-        for squash in [false, true] {
-            let (repo, path, pull) = merged_group(squash);
+        for method in [
+            MergeMethod::MergeCommit,
+            MergeMethod::Squash,
+            MergeMethod::FastForward,
+        ] {
+            let (repo, path, pull) = merged_group(method);
             let result = publish(&repo, &path);
             assert!(result.status.success(), "{result:?}");
             for (tag, component, entries) in [
@@ -278,7 +294,7 @@ tag-template = "v{version}"
 
     #[test]
     fn recovers_partial_publication_and_rejects_incompatible_records() {
-        let (repo, path, _) = merged_group(false);
+        let (repo, path, _) = merged_group(MergeMethod::MergeCommit);
         fs::write(repo.0.join("interrupt"), "").unwrap();
         fs::write(repo.0.join("conflict"), "").unwrap();
         assert!(!publish(&repo, &path).status.success());

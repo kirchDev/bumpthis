@@ -332,6 +332,7 @@ impl Forge for GitLab {
 
 #[derive(Deserialize)]
 struct MergeRequest {
+    merged_commit_sha: Option<String>,
     merge_commit_sha: Option<String>,
     squash_commit_sha: Option<String>,
     iid: u64,
@@ -432,8 +433,14 @@ impl crate::ReleasePulls for GitLab {
                 "Release merge request must belong to this project",
             ));
         }
-        let integrated = mr.merge_commit_sha.take().or(mr.squash_commit_sha.take());
-        crate::MergedPull::verified(mr.metadata()?, number, base, integrated)
+        // A fast-forward without squash integrates the MR head itself.
+        let integrated = mr
+            .merged_commit_sha
+            .take()
+            .or(mr.merge_commit_sha.take())
+            .or(mr.squash_commit_sha.take())
+            .unwrap_or_else(|| mr.sha.clone());
+        crate::MergedPull::verified(mr.metadata()?, number, base, Some(integrated))
     }
     fn publish_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
         crate::publication::publish(self, tag, target, body)

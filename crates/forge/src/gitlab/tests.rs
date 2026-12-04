@@ -367,15 +367,19 @@ fn publishes_the_annotated_tag_before_the_gitlab_release() {
 #[test]
 fn reads_the_integrated_gitlab_revision_from_the_same_project_merge_request() {
     use crate::ReleasePulls;
-    for (merge, squash, expected) in [
-        (Some(SHA), Some(OTHER), Some(SHA)),
-        (None, Some(OTHER), Some(OTHER)),
-        (None, None, None),
+    for (state, merged, merge, squash, expected) in [
+        ("merged", None, None, None, Some(SHA)),
+        ("merged", Some(OTHER), Some(SHA), Some(SHA), Some(OTHER)),
+        ("merged", None, Some(OTHER), Some(SHA), Some(OTHER)),
+        ("merged", None, None, Some(OTHER), Some(OTHER)),
+        ("closed", None, None, None, None),
     ] {
         let mut record = mr();
         record["title"] = json!("chore: release main");
         record["description"] = json!("Managed by bumpthis for main.");
         record["source_branch"] = json!("bumpthis/release/main");
+        record["state"] = json!(state);
+        record["merged_commit_sha"] = json!(merged);
         record["merge_commit_sha"] = json!(merge);
         record["squash_commit_sha"] = json!(squash);
         let lab = server(vec![
