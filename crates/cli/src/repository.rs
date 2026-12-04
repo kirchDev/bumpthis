@@ -61,7 +61,15 @@ impl RepositoryArgs {
 
     pub fn history(&self, config: &Config, command: &str) -> Result<ReleaseState, Diagnostic> {
         let (format, component) = self.select(config, command)?;
-        let mut state = read_release_state(&self.path, &format)?;
+        self.selected_history(&format, component)
+    }
+
+    pub fn selected_history(
+        &self,
+        format: &TagFormat,
+        component: Option<&Component>,
+    ) -> Result<ReleaseState, Diagnostic> {
+        let mut state = read_release_state(&self.path, format)?;
         if let Some(settings) = component {
             state.retain_component_path(&self.path, &settings.path)?;
         }

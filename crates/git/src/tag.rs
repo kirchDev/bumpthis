@@ -101,8 +101,43 @@ impl Default for TagFormat {
 }
 
 impl TagFormat {
-    pub(crate) fn version(&self, tag: &str) -> Option<StableVersion> {
+    pub fn version(&self, tag: &str) -> Option<StableVersion> {
         StableVersion::parse(tag.strip_prefix(&self.prefix)?.strip_suffix(&self.suffix)?)
+    }
+    /// Diagnose plausible stable release tags, ignoring labels and prereleases.
+    pub fn unexpected_tag(&self, tag: &str) -> Option<crate::Error> {
+        if self.version(tag).is_some() {
+            return None;
+        }
+        let numeric = tag
+            .strip_prefix(&self.prefix)
+            .and_then(|v| v.strip_suffix(&self.suffix))
+            .is_some_and(|v| {
+                v.starts_with(|c: char| c.is_ascii_digit())
+                    && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            });
+        // A missing or extra "v" is also plausible inside a component namespace.
+        let alternate = tag
+            .strip_prefix(self.prefix.trim_end_matches('v'))
+            .and_then(|v| v.strip_suffix(&self.suffix))
+            .map(|v| v.strip_prefix(['v', 'V']).unwrap_or(v));
+        let bare = tag
+            .strip_prefix(['v', 'V'])
+            .or_else(|| tag.strip_prefix("release-"))
+            .or_else(|| tag.strip_prefix("release/"))
+            .unwrap_or(tag);
+        if !numeric
+            && alternate.and_then(StableVersion::parse).is_none()
+            && StableVersion::parse(bare).is_none()
+        {
+            return None;
+        }
+        let example = format!("{}1.2.3{}", self.prefix, self.suffix);
+        Some(crate::Error::new(
+            "doctor.unexpected_tag",
+            format!("Tag '{tag}' does not match the stable release format and is ignored when choosing the last release."),
+            format!("Tag the intended release commit using the configured format (for example {example}), or update tag-template."),
+        ).at(bumpthis_core::Location::Tag(tag.into())))
     }
 }
 

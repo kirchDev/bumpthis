@@ -121,7 +121,7 @@ test('CLI output validates against schema version 1', (t) => {
   for (const command of ['lint', 'doctor']) {
     const args = [command, '--path', repo, '--json'];
     if (command === 'lint') args.push('fet: update endpoint');
-    const data = run(args, 0, command, true);
+    const data = run(args, command === 'doctor' ? 1 : 0, command, true);
     assert.equal(data.findings.length, 1);
     assert.equal(data.findings[0].code, 'lint.unknown_type');
   }

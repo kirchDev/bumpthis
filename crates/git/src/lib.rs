@@ -289,6 +289,29 @@ fn history(path: &Path) -> Result<HashMap<String, Commit>, Error> {
     Ok(graph)
 }
 
+/// List UTF-8 tag names on commits reachable from the checkout, including annotated tags.
+pub fn reachable_tags(path: &Path) -> Result<Vec<String>, Error> {
+    let Some(head) = head_commit(path)? else {
+        return Ok(Vec::new());
+    };
+    let tags = output_bytes(git(
+        path,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname:strip=2)",
+            "--merged",
+            &head,
+            "refs/tags/",
+        ],
+    )?)?;
+    Ok(tags
+        .split(|&b| b == b'\n')
+        .filter(|tag| !tag.is_empty())
+        .filter_map(|tag| str::from_utf8(tag).ok().map(str::to_owned))
+        .collect())
+}
+
 fn last_release(
     path: &Path,
     format: &TagFormat,
@@ -367,6 +390,12 @@ fn released_history(graph: &HashMap<String, Commit>, release: Option<&Release>) 
     released
 }
 
+/// Whether Git has recorded a shallow boundary in this checkout.
+pub fn is_shallow_repository(path: &Path) -> Result<bool, Error> {
+    let shallow = output_text(git(path, &["rev-parse", "--is-shallow-repository"])?)?;
+    Ok(shallow.trim_end() == "true")
+}
+
 /// A shallow boundary hides parents. It must be on the released side, and
 /// an emitted commit must be provably outside that hidden history.
 fn check_shallow(
@@ -374,8 +403,7 @@ fn check_shallow(
     graph: &HashMap<String, Commit>,
     released: &HashSet<String>,
 ) -> Result<(), Error> {
-    let shallow = output_text(git(path, &["rev-parse", "--is-shallow-repository"])?)?;
-    if shallow.trim_end() != "true" {
+    if !is_shallow_repository(path)? {
         return Ok(());
     }
     let file = output_text(git(

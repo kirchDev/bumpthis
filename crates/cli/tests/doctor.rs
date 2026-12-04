@@ -1,0 +1,216 @@
+mod support;
+
+use support::Repo;
+
+#[test]
+fn first_quiet_and_pending_releases_are_healthy() {
+    for (tag, message, notes) in [
+        (None, "feat: begin", vec!["first release"]),
+        (Some("v1.0.0"), "chore: tidy", vec!["no bump"]),
+        (Some("v1.0.0"), "fix: search", vec![]),
+    ] {
+        let repo = Repo::new();
+        repo.commit("chore: initialize");
+        if let Some(tag) = tag {
+            repo.git(&["tag", tag]);
+        }
+        repo.commit(message);
+        let out = repo.run("doctor", &[]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("All clear"), "{stdout}");
+        for note in notes {
+            assert!(stdout.contains(note), "{stdout}");
+        }
+        assert!(out.stderr.is_empty());
+    }
+}
+
+#[test]
+fn reports_each_pending_message_problem_with_its_fix() {
+    let repo = Repo::new();
+    repo.commit("already shipped");
+    repo.git(&["tag", "v1.0.0"]);
+    for msg in ["correct search", "fet(ui): pending search"] {
+        repo.commit(msg);
+    }
+    let out = repo.run("doctor", &["--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["ok"], true);
+    let findings = doc["data"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2);
+    for (finding, (code, fix, rev)) in findings.iter().zip([
+        ("lint.invalid_message", "fix: correct search", "HEAD~1"),
+        ("lint.unknown_type", "feat(ui): pending search", "HEAD"),
+    ]) {
+        assert_eq!(finding["code"], code);
+        assert!(finding["suggestion"].as_str().unwrap().contains(fix));
+        assert_eq!(finding["location"]["value"], repo.git(&["rev-parse", rev]));
+    }
+}
+
+#[test]
+fn distinguishes_reachable_release_like_tags_from_other_refs() {
+    for (config, tags, expected, example) in [
+        (
+            "",
+            vec!["1.2.3", "v2.0", "v1", "v1.0.0-rc.1", "checkpoint"],
+            vec!["1.2.3", "v1", "v2.0"],
+            "v1.2.3",
+        ),
+        (
+            "tag-template='release/{version}'",
+            vec!["v2.0.0", "release/1.0.0", "nightly"],
+            vec!["v2.0.0"],
+            "release/1.2.3",
+        ),
+        (
+            "[components.api]\npath='.'\n[components.web]",
+            vec!["api-v1.2", "api-1.0.0", "web-v2.0.0", "v4.0.0"],
+            vec!["api-1.0.0", "api-v1.2"],
+            "api-v1.2.3",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.commit("chore: begin");
+        let branch = repo.git(&["branch", "--show-current"]);
+        repo.git(&["switch", "-qc", "unreleased-side"]);
+        repo.commit("chore: side branch");
+        repo.git(&["tag", "9.9.9"]);
+        repo.git(&["switch", "-q", &branch]);
+        std::fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: configure");
+        for tag in tags {
+            repo.git(&["tag", tag]);
+        }
+        let mut args = vec!["--json"];
+        if config.contains("[components.") {
+            args.extend(["--component", "api"]);
+        }
+        let out = repo.run("doctor", &args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let findings = doc["data"]["findings"].as_array().unwrap();
+        let mut tags = Vec::new();
+        for f in findings {
+            assert_eq!(f["code"], "doctor.unexpected_tag");
+            assert!(f["suggestion"].as_str().unwrap().contains(example), "{f}");
+            tags.push(f["location"]["value"].as_str().unwrap());
+        }
+        assert_eq!(tags, expected);
+    }
+}
+
+#[test]
+fn incomplete_ranges_keep_independent_findings() {
+    for (depth, expected_status, expected) in [
+        (
+            "1",
+            1,
+            vec!["doctor.unexpected_tag", "git.incomplete_history"],
+        ),
+        (
+            "2",
+            1,
+            vec!["doctor.unexpected_tag", "lint.invalid_message"],
+        ),
+    ] {
+        let source = Repo::new();
+        source.commit("feat: baseline");
+        source.git(&["tag", "v1.0.0"]);
+        source.commit("missing header");
+        source.git(&["tag", "2.0.0"]);
+        let repo = Repo::new();
+        repo.git(&[
+            "clone",
+            "-q",
+            "--no-local",
+            "--depth",
+            depth,
+            source.0.to_str().unwrap(),
+            "clone",
+        ]);
+        let out = repo.run("doctor", &["--path", "clone", "--json"]);
+        assert_eq!(out.status.code(), Some(expected_status), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let data = &doc["data"];
+        let findings = data["findings"].as_array().unwrap();
+        assert_eq!(
+            findings
+                .iter()
+                .map(|f| f["code"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        if depth == "1" {
+            assert!(
+                findings[1]["suggestion"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--unshallow --tags")
+            );
+        }
+        assert_eq!(
+            data["unavailable"].as_array().unwrap().is_empty(),
+            depth == "2"
+        );
+    }
+}
+
+#[test]
+fn invalid_config_keeps_the_shallow_check_and_marks_dependent_checks_unavailable() {
+    for (config, code, shallow) in [
+        ("type-bumps = 7", "config.invalid_document", false),
+        ("tag-template = 'v'", "git.invalid_tag_template", true),
+    ] {
+        let source = Repo::new();
+        source.commit("feat: initialize");
+        source.commit("chore: tidy");
+        let repo = Repo::new();
+        let mut clone = vec!["clone", "-q", "--no-local"];
+        if shallow {
+            clone.extend(["--depth", "1"]);
+        }
+        clone.extend([source.0.to_str().unwrap(), "clone"]);
+        repo.git(&clone);
+        std::fs::write(repo.0.join("clone/bumpthis.toml"), config).unwrap();
+        let out = repo.run("doctor", &["--path", "clone", "--json"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["ok"], true);
+        let data = &doc["data"];
+        let findings = data["findings"].as_array().unwrap();
+        assert_eq!(findings[0]["code"], code);
+        assert_eq!(findings[0]["location"]["value"], "bumpthis.toml");
+        assert!(!findings[0]["suggestion"].as_str().unwrap().is_empty());
+        assert_eq!(findings.len(), if shallow { 2 } else { 1 });
+        if shallow {
+            assert!(
+                findings[1]["suggestion"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--unshallow")
+            );
+        }
+        assert!(!data["unavailable"].as_array().unwrap().is_empty());
+        let human = repo.run("doctor", &["--path", "clone"]);
+        assert!(String::from_utf8_lossy(&human.stderr).contains("Unavailable"));
+        assert!(!String::from_utf8_lossy(&human.stdout).contains("All clear"));
+    }
+}
+
+#[test]
+fn execution_errors_use_the_failure_envelope() {
+    let repo = Repo::new();
+    for args in [vec!["--component", "absent"], vec!["--path", "missing"]] {
+        let mut args = args;
+        args.push("--json");
+        let out = repo.run("doctor", &args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["ok"], false);
+        assert!(doc["error"]["suggestion"].is_string());
+    }
+}

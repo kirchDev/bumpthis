@@ -1,25 +1,139 @@
-use crate::{lint::print_warning, repository::RepositoryArgs};
-use bumpthis_core::{Diagnostic, Location, lint_message};
+use std::process::ExitCode;
 
-pub fn run(args: RepositoryArgs, json: bool) -> Result<(), Diagnostic> {
-    let preview = bumpthis_config::load_preview(&args.path)?;
-    let state = args.history(&preview.config, "doctor")?;
+use crate::{lint::print_warning, repository::RepositoryArgs};
+use bumpthis_core::{Bump, Diagnostic, Location, lint_message};
+use bumpthis_git::{StableVersion, TagFormat, reachable_tags};
+
+pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
+    let mut report = Report::default();
+    let preview = match bumpthis_config::load_preview(&args.path) {
+        Ok(preview) => preview,
+        Err(mut finding)
+            if matches!(
+                finding.code,
+                "config.invalid_document"
+                    | "config.invalid_setting"
+                    | "config.invalid_encoding"
+                    | "config.multiple_files"
+                    | "config.non_regular_file"
+                    | "git.invalid_tag_template"
+                    | "git.colliding_tag_namespaces"
+            ) =>
+        {
+            finding
+                .message
+                .push_str(" Release settings cannot be applied.");
+            report.findings.push(finding);
+            if bumpthis_git::is_shallow_repository(&args.path)? {
+                report.findings.push(Diagnostic::new(
+                    "doctor.shallow_checkout",
+                    "This checkout omits history. With invalid release settings, coverage of the release range cannot be verified.",
+                    "Run `git fetch --unshallow --tags` to obtain complete history and tags.",
+                ).at(Location::Repository(args.path.display().to_string())));
+            }
+            report.unavailable.push("Tag format, unreleased commit messages and version bump require valid release settings.");
+            return Ok(report.print(json));
+        }
+        Err(error) => return Err(error),
+    };
+    let (format, component) = args.select(&preview.config, "doctor")?;
+    let mut formats = preview
+        .config
+        .components
+        .iter()
+        .map(|(name, c)| TagFormat::for_component(Some(name), Some(&c.tag_template)))
+        .collect::<Result<Vec<_>, _>>()?;
+    formats.push(TagFormat::for_component(
+        None,
+        Some(&preview.config.tag_template),
+    )?);
+    for tag in reachable_tags(&args.path)? {
+        if !formats.iter().any(|f| f.version(&tag).is_some())
+            && let Some(finding) = format.unexpected_tag(&tag)
+        {
+            report.findings.push(finding);
+        }
+    }
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    let mut findings = Vec::new();
-    for commit in state.commits {
-        if let Ok((_, Some(warning))) = lint_message(&commit.message) {
-            let finding = warning.at(Location::Commit(commit.id));
-            if json {
-                findings.push(finding);
-            } else {
-                print_warning(&finding);
-            }
+    match args.selected_history(&format, component) {
+        Ok(state) => report.check_range(state, &preview.config.rules),
+        Err(mut finding)
+            if matches!(
+                finding.code,
+                "git.incomplete_history" | "git.ambiguous_release"
+            ) =>
+        {
+            finding
+                .message
+                .push_str(". The unreleased range cannot be determined.");
+            report.findings.push(finding);
+            report
+                .unavailable
+                .push("Unreleased commit messages and version bump require a known release range.");
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(report.print(json))
+}
+
+#[derive(Default)]
+struct Report {
+    findings: Vec<Diagnostic>,
+    information: Vec<&'static str>,
+    unavailable: Vec<&'static str>,
+}
+
+impl Report {
+    fn check_range(&mut self, state: bumpthis_git::ReleaseState, rules: &bumpthis_core::BumpRules) {
+        if state.last_release.is_none() {
+            self.information
+                .push("No matching release tag. The next release is a first release.");
+        }
+        let current =
+            StableVersion::parse(state.current_version()).expect("validated release version");
+        let report = state.bump(current.stage(), rules);
+        if report.bump == Bump::None {
+            self.information
+                .push("The unreleased range produces no bump under the configured rules.");
+        }
+        for (commit, decision) in state.commits.into_iter().zip(report.commits) {
+            let mut diagnostic = match lint_message(&commit.message) {
+                Ok((_, None)) => continue,
+                Ok((_, Some(warning))) => warning,
+                Err(error) => error,
+            };
+            diagnostic
+                .message
+                .push_str(&format!(" Release contribution: {}.", decision.bump));
+            self.findings
+                .push(diagnostic.at(Location::Commit(commit.id)));
         }
     }
-    if json {
-        crate::output::success("doctor", serde_json::json!({"findings": findings}));
+
+    fn print(&self, json: bool) -> ExitCode {
+        if json {
+            crate::output::success(
+                "doctor",
+                serde_json::json!({
+                    "findings": self.findings, "information": self.information, "unavailable": self.unavailable,
+                }),
+            );
+        } else {
+            for note in &self.information {
+                println!("{note}");
+            }
+            for finding in &self.findings {
+                print_warning(finding);
+            }
+            for check in &self.unavailable {
+                eprintln!("Unavailable: {check}");
+            }
+            if self.findings.is_empty() {
+                println!("All clear.");
+            }
+        }
+        ExitCode::from(u8::from(!self.findings.is_empty()))
     }
-    Ok(())
 }

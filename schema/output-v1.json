@@ -81,7 +81,12 @@
             "const": "doctor"
           },
           "data": {
-            "$ref": "#/definitions/check"
+            "allOf": [{ "$ref": "#/definitions/check" }],
+            "type": "object",
+            "properties": {
+              "information": { "type": "array", "items": { "type": "string" } },
+              "unavailable": { "type": "array", "items": { "type": "string" } }
+            }
           }
         }
       },

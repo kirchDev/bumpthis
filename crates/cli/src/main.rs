@@ -36,7 +36,7 @@ enum Command {
     Explain(repository::RepositoryArgs),
     /// Check a PR title or commit message and report its prospective bump.
     Lint(lint::Args),
-    /// Check unreleased commits for unfamiliar Conventional Commit types.
+    /// Diagnose release tags, history, configuration and unreleased commits.
     Doctor(repository::RepositoryArgs),
 }
 
@@ -104,7 +104,7 @@ fn main() -> ExitCode {
             Err(error) => failure("lint", error, cli.json),
         },
         Some(Command::Doctor(args)) => match doctor::run(args, cli.json) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(status) => status,
             Err(error) => failure("doctor", error, cli.json),
         },
         Some(Command::Explain(args)) => match explain::run(args, cli.json) {

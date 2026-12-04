@@ -235,7 +235,11 @@ fn doctor_reports_the_same_type_warning_for_unreleased_commits() {
         dir.git(&["commit", "--allow-empty", "-qm", pending]);
         let lint = dir.run(&["lint", pending], "");
         let doctor = dir.run(&["doctor"], "");
-        assert!(doctor.status.success(), "{doctor:?}");
+        assert_eq!(
+            doctor.status.code(),
+            Some(i32::from(pending.starts_with("fet"))),
+            "{doctor:?}"
+        );
         let stderr = String::from_utf8_lossy(&doctor.stderr);
         assert!(!stderr.contains("already shipped"));
         if pending.starts_with("fet") {
