@@ -139,10 +139,18 @@ fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic>
         Err(finding) => return Ok(LintReport::Invalid(finding)),
     };
     let stage = if in_repository {
-        let line = repo.maintenance.resolve(&repo.path, &config)?;
-        let baseline =
-            bumpthis_git::read_release_baseline_in_line(&repo.path, &format, line.as_ref())?;
-        Some(baseline.map_or(VersionStage::BelowOne, |r| r.version.stage()))
+        match repo.maintenance.resolve(&repo.path, &config) {
+            Ok(line) => {
+                let baseline = bumpthis_git::read_release_baseline_in_line(
+                    &repo.path,
+                    &format,
+                    line.as_ref(),
+                )?;
+                Some(baseline.map_or(VersionStage::BelowOne, |r| r.version.stage()))
+            }
+            Err(error) if error.code == "release.detached_head" => None,
+            Err(error) => return Err(error),
+        }
     } else {
         None
     };

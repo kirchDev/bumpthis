@@ -123,6 +123,50 @@ fn detached_head_uses_an_explicit_branch_or_line_without_switching_refs() {
 }
 
 #[test]
+fn detached_lint_uses_the_selected_line_or_reports_both_version_stages() {
+    let repo = repository("[maintenance-branches]\n'release/0.x' = '[0.1.0, 1.0.0)'\n");
+    repo.git(&["tag", "v0.9.0"]);
+    repo.git(&["tag", "v2.0.0"]);
+    repo.git(&["checkout", "--detach"]);
+    for (selector, expected) in [
+        (&[][..], "Valid (pre-1.0: minor, stable: major)"),
+        (&["--branch", "release/0.x"], "Valid (bump: minor)"),
+        (&["--line", "[2.0.0, 3.0.0)"], "Valid (bump: major)"),
+    ] {
+        let out = repo.run("lint", &[&["feat!: replace API"][..], selector].concat());
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected);
+    }
+}
+
+#[test]
+fn doctor_reports_line_selection_blockers_alongside_independent_findings() {
+    for (checkout, code) in [
+        (&["checkout", "--detach"][..], "release.detached_head"),
+        (
+            &["checkout", "-qb", "release/1.x"],
+            "config.conflicting_lines",
+        ),
+    ] {
+        let repo = repository(&format!("{CONFIG}'*/1.*' = '[2.0.0, 3.0.0)'"));
+        repo.git(&["tag", "v1.0"]);
+        repo.git(checkout);
+        let out = repo.run("doctor", &["--json"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let findings = doc["data"]["findings"].as_array().unwrap();
+        assert!(findings.iter().any(|f| f["code"] == code), "{doc}");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f["code"] == "doctor.unexpected_tag"),
+            "{doc}"
+        );
+        assert!(!doc["data"]["unavailable"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn all_component_predictions_share_the_same_line_guard() {
     for (message, blocked) in [("fix: backport", false), ("feat!: remove API", true)] {
         let repo = repository(&format!("{CONFIG}[components.api]\npath='.'\n"));

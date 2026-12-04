@@ -84,7 +84,19 @@ fn inspect(args: RepositoryArgs) -> Result<Report, Diagnostic> {
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    let line = args.maintenance.resolve(&args.path, &preview.config)?;
+    let line = match args.maintenance.resolve(&args.path, &preview.config) {
+        Ok(line) => line,
+        Err(finding)
+            if matches!(
+                finding.code,
+                "release.detached_head" | "config.conflicting_lines"
+            ) =>
+        {
+            report.unavailable_range(finding);
+            return Ok(report);
+        }
+        Err(error) => return Err(error),
+    };
     match crate::prediction::selected_prediction(
         &args,
         &preview.config,
@@ -108,10 +120,7 @@ fn inspect(args: RepositoryArgs) -> Result<Report, Diagnostic> {
             finding
                 .message
                 .push_str(". The unreleased range cannot be determined.");
-            report.findings.push(finding);
-            report
-                .unavailable
-                .push("Unreleased commit messages and version bump require a known release range.");
+            report.unavailable_range(finding);
         }
         Err(error) => return Err(error),
     }
@@ -126,6 +135,12 @@ struct Report {
 }
 
 impl Report {
+    fn unavailable_range(&mut self, finding: Diagnostic) {
+        self.findings.push(finding);
+        self.unavailable
+            .push("Unreleased commit messages and version bump require a known release range.");
+    }
+
     fn check_range(&mut self, prediction: crate::prediction::Prediction) {
         let state = prediction.state;
         if state.last_release.is_none() {
