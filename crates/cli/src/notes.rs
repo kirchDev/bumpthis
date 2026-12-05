@@ -29,7 +29,7 @@ impl Args {
     }
 }
 
-fn github(path: &Path) -> Option<GitHub> {
+pub(super) fn github(path: &Path) -> Option<GitHub> {
     let token = Token::from_env("github.com").ok()?;
     let repository = Repository::from_git(path, None).ok()?;
     GitHub::new(repository, None, token).ok()

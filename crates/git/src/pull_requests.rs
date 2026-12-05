@@ -48,6 +48,10 @@ fn merge_number(commit: &Commit) -> Option<u64> {
 }
 
 impl PullRequests {
+    pub fn introducing_merge(&self, id: &str) -> Option<&str> {
+        self.introduced_by.get(id).map(String::as_str)
+    }
+
     pub fn entry(&self, id: &str) -> Option<(u64, Option<&str>)> {
         let &(number, _) = self.members.get(id)?;
         Some((number, self.groups[&number].title.as_deref()))

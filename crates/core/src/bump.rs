@@ -94,6 +94,8 @@ pub enum Rule {
     UnmappedType,
     NonConventional,
     IgnoredMerge,
+    CommitOverride,
+    ReplacedByOverride,
     Cancelled,
     RevertInRange,
     RevertReleased,
@@ -110,6 +112,8 @@ impl Rule {
             Rule::Type => "type mapping",
             Rule::UnmappedType => "unmapped type",
             Rule::NonConventional => "non-conventional",
+            Rule::CommitOverride => "commit override",
+            Rule::ReplacedByOverride => "replaced by commit override",
             Rule::IgnoredMerge => "ignored merge",
             Rule::Cancelled => "cancelled by revert",
             Rule::RevertInRange => "revert within release range",
@@ -146,6 +150,7 @@ impl<Id> BumpReport<Id> {
             !matches!(
                 c.rule,
                 Rule::IgnoredMerge
+                    | Rule::ReplacedByOverride
                     | Rule::Cancelled
                     | Rule::RevertInRange
                     | Rule::RevertNoEffect

@@ -247,7 +247,7 @@ fn a_package_local_unsupported_rule_blocks_only_affected_predictions() {
     let repo = Repo::new();
     fs::write(
         repo.0.join("release-please-config.json"),
-        r#"{"packages":{"one":{},"two":{"release-as":"2.2.2"}}}"#,
+        r#"{"packages":{"one":{},"two":{"versioning-strategy":"2.2.2"}}}"#,
     )
     .unwrap();
     repo.git(&["add", "."]);
@@ -260,7 +260,7 @@ fn a_package_local_unsupported_rule_blocks_only_affected_predictions() {
         let out = repo.run(command, &args);
         assert_eq!(out.status.success(), ok, "{out:?}");
         if !ok {
-            assert!(String::from_utf8_lossy(&out.stderr).contains("release-as"));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("versioning-strategy"));
         }
     }
 }
@@ -450,4 +450,25 @@ fn release_me_locked_releases_the_whole_group_and_linked_requires_a_decision() {
     assert!(String::from_utf8_lossy(&linked.stderr).contains(
         "release-me.yaml: versioning: release-me linked mode releases only changed members"
     ));
+}
+
+#[test]
+fn release_me_release_as_imports_a_stable_target_including_a_v_prefix() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("release-me.yaml"), "release-as: v4.2.1\n").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    let next = repo.run("next", &["--json"]);
+    assert!(next.status.success(), "{next:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&next.stdout).unwrap()["data"]["nextVersion"],
+        "4.2.1"
+    );
+    let init = repo.run("init", &[]);
+    assert!(init.status.success(), "{init:?}");
+    assert!(
+        fs::read_to_string(repo.0.join("bumpthis.toml"))
+            .unwrap()
+            .contains("release-as = \"4.2.1\"")
+    );
 }

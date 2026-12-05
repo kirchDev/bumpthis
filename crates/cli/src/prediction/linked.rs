@@ -45,10 +45,25 @@ pub(super) fn apply(
                 .as_ref()
                 .map(|r| r.version.as_str())
         })?;
-        let deciding = members
+        let forced = members
             .iter()
             .rev()
-            .max_by_key(|name| (predictions[*name].bump, predictions[*name].report.bump))
+            .filter_map(|name| {
+                predictions[name]
+                    .overrides
+                    .forced
+                    .as_ref()
+                    .map(|version| (name, version))
+            })
+            .max_by(|(_, a), (_, b)| a.version.precedence(&b.version))
+            .map(|(name, _)| name);
+        let deciding = forced
+            .or_else(|| {
+                members
+                    .iter()
+                    .rev()
+                    .max_by_key(|name| (predictions[*name].bump, predictions[*name].report.bump))
+            })
             .expect("validated nonempty group");
         let winner = &predictions[deciding];
         let bump = winner.bump;
@@ -63,7 +78,7 @@ pub(super) fn apply(
                 tags.extend_from_slice(&predictions[name].state.version_tags);
             }
         }
-        let version = if calendar {
+        let version = if calendar && forced.is_none() {
             Some(
                 super::target_date(&winner.state, build.date)?
                     .next_calver(tags.iter().map(|(v, _)| v)),
@@ -81,8 +96,28 @@ pub(super) fn apply(
             &winner.state,
             &tags,
         )?;
+        let winning_override = winner.overrides.forced.clone();
+        let conflicting = members.iter().any(|name| {
+            let other = &predictions[name].overrides;
+            other.conflict
+                || other.forced.as_ref().is_some_and(|forced| {
+                    winning_override
+                        .as_ref()
+                        .is_some_and(|winner| winner.version != forced.version)
+                })
+        });
         for name in members {
             let prediction = predictions.get_mut(name).expect("configured member");
+            if let Some(forced) = &winning_override {
+                prediction.overrides.forced = Some(forced.clone());
+                prediction.overrides.conflict = conflicting;
+                if name != deciding {
+                    prediction.overrides.evidence.push(format!(
+                        "Linked component {deciding} selects Release-As {} from {}.",
+                        forced.version, forced.source
+                    ));
+                }
+            }
             prediction.bump = bump;
             prediction.version = version.clone();
             prediction.candidate = candidate.clone();

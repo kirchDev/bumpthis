@@ -289,6 +289,10 @@
         "currentVersion": {
           "type": "string"
         },
+        "overrides": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "pending": {
           "type": "boolean"
         }

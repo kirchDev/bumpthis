@@ -24,6 +24,19 @@ pub(super) fn import(text: &str) -> Result<Config, Diagnostic> {
             let path = format!("components.{name}");
             let entry = object(SOURCE, &path, value)?;
             let mut component = translate(entry, Some(name), &mut findings);
+            if entry.contains_key("release-as")
+                && (locked
+                    || source
+                        .get("versioning")
+                        .is_some_and(|mode| mode == "linked"))
+            {
+                return Err(invalid(
+                    SOURCE,
+                    format!(
+                        "{path}.release-as: set release-as at the top level when components share a version"
+                    ),
+                ));
+            }
             if locked {
                 // release-me calculates the family version with the top-level rules.
                 for field in [
@@ -86,6 +99,14 @@ fn translate(
     let mut native = Map::new();
     for (key, value) in source {
         let field = match key.as_str() {
+            "release-as" => {
+                let target = match value.as_str().and_then(|v| v.strip_prefix('v')) {
+                    Some(version) => version.into(),
+                    None => value.clone(),
+                };
+                native.insert(key.clone(), target);
+                continue;
+            }
             "initial-version" => "initial-version",
             "bump-minor-pre-major" => "breaking-as-minor-before-one",
             "bump-patch-for-minor-pre-major" => "feature-as-patch-before-one",

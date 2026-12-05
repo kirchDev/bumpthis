@@ -178,6 +178,26 @@ printf '%s\n200' "$FIXTURE"
             }
         }
     }
+    let mut missing = pull.clone();
+    missing["body"] = "BEGIN_RELEASE_NOTES\nMissing release note.\nEND_RELEASE_NOTES".into();
+    let doctor = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        .current_dir(&repo.0)
+        .env("PATH", &path)
+        .env("GITHUB_TOKEN", "mock-token")
+        .env("FIXTURE", serde_json::json!([missing]).to_string())
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let missing: Vec<_> = report["data"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "doctor.missing_override_block")
+        .collect();
+    assert_eq!(missing.len(), 1);
+    assert!(missing[0]["message"].as_str().unwrap().contains("#91"));
+
     // GitHub may know only the integration commit. Its second-parent ancestry
     // still belongs to the same PR, including commits without subject markers.
     repo.git(&["switch", "-q", "main"]);
@@ -199,4 +219,121 @@ printf '%s\n200' "$FIXTURE"
     let entries = doc["data"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0]["subject"], "fix!: PR title");
+}
+
+#[test]
+fn commit_overrides_replace_the_whole_merged_pr_and_revert_with_it() {
+    let repo = Repo::init(&["-b", "main"]);
+    repo.commit("chore: baseline");
+    repo.git(&["tag", "v1.3.0"]);
+    repo.git(&["switch", "-qc", "topic"]);
+    std::fs::write(repo.0.join("api"), "new").unwrap();
+    repo.git(&["add", "api"]);
+    repo.commit("feat!: original breaking change");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "--no-ff", "-qm", "Merge pull request #7 from demo/topic\n\nOriginal title\n\nBEGIN_COMMIT_OVERRIDE\nfix: first change\nfix: second change\nEND_COMMIT_OVERRIDE\n\nBEGIN_RELEASE_NOTES\nExtra details.\nEND_RELEASE_NOTES", "topic"]);
+    let id = repo.git(&["rev-parse", "HEAD"]);
+    let changelog = data(&repo, "changelog");
+    assert_eq!(changelog["nextVersion"], "1.3.1");
+    assert_eq!(changelog["entries"].as_array().unwrap().len(), 2);
+    for text in ["first change", "second change", "Extra details."] {
+        assert!(changelog["markdown"].as_str().unwrap().contains(text));
+    }
+    assert!(
+        changelog["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["pullRequest"] == 7)
+    );
+    let explain = data(&repo, "explain");
+    assert!(explain["overrides"].to_string().contains(&id));
+    repo.git(&["revert", "--no-edit", "-m", "1", &id]);
+    assert_eq!(data(&repo, "next")["pending"], false);
+    assert!(
+        !data(&repo, "changelog")["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Extra details")
+    );
+}
+
+#[test]
+fn release_as_selects_the_highest_surviving_footer_and_rejects_old_versions() {
+    let repo = Repo::new();
+    repo.commit("chore: baseline");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.commit("build: initial override\n\nRelease-As: 3.0.0");
+    let winner = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit("version request\n\nRelease-As: 2.3.4");
+    let report = data(&repo, "next");
+    assert_eq!(report["nextVersion"], "3.0.0");
+    assert_eq!(report["bump"], "major");
+    assert_eq!(data(&repo, "explain")["decidingCommit"], winner);
+    assert!(
+        String::from_utf8(repo.run("next", &[]).stdout)
+            .unwrap()
+            .starts_with("3.0.0 (major)")
+    );
+    assert!(report["overrides"].to_string().contains(&winner));
+    let doctor = repo.run("doctor", &["--json"]);
+    assert!(!doctor.status.success());
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("doctor.conflicting_release_as"));
+    repo.commit(&format!("revert: {winner}"));
+    assert_eq!(data(&repo, "next")["nextVersion"], "2.3.4");
+    repo.commit("chore: bad target\n\nRelease-As: 1.0.0");
+    let invalid = repo.run("next", &["--json"]);
+    assert!(!invalid.status.success());
+    let json: Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(json["error"]["code"], "release.invalid_override");
+    assert!(
+        json["error"]["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("higher")
+    );
+}
+
+#[test]
+fn an_empty_targeted_commit_and_its_revert_reach_only_the_selected_component() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.api]\npath='api'\n[components.web]\npath='web'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.commit("chore: version request\n\nRelease-As: 4.0.0\nRelease-Component: api");
+    let id = repo.git(&["rev-parse", "HEAD"]);
+    let next = |component: &str| {
+        let out = repo.run("next", &["--json", "--component", component]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["nextVersion"].clone()
+    };
+    assert_eq!(next("api"), "4.0.0");
+    assert_eq!(next("web"), Value::Null);
+    repo.commit(&format!("revert: {id}"));
+    assert_eq!(next("api"), Value::Null);
+}
+
+#[test]
+fn release_please_release_as_survives_init() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("release-please-config.json"),
+        r#"{"packages":{".":{"release-as":"2.2.2"}}}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    assert_eq!(data(&repo, "next")["nextVersion"], "2.2.2");
+    let init = repo.run("init", &[]);
+    assert!(init.status.success(), "{init:?}");
+    assert!(
+        std::fs::read_to_string(repo.0.join("bumpthis.toml"))
+            .unwrap()
+            .contains("release-as")
+    );
+    assert_eq!(data(&repo, "next")["nextVersion"], "2.2.2");
 }

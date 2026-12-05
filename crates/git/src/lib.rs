@@ -179,7 +179,7 @@ impl ReleaseState {
         directory: &Path,
         component: &Path,
     ) -> Result<(), Error> {
-        paths::Ownership::new([component]).retain(self, directory, component)
+        paths::Ownership::new([component]).retain(self, directory, component, None)
     }
 
     /// Apply first-release policy to a bump decision. No qualifying change

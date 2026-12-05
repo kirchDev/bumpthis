@@ -1,4 +1,5 @@
 pub mod linked;
+mod overrides;
 
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{BuildChannel, Bump, BumpReport, Diagnostic, Location, UtcDate, VersionScheme};
@@ -136,7 +137,7 @@ pub fn component_predictions(
     if !config.dependencies.is_empty() {
         let mut direct = predictions
             .iter()
-            .filter(|(_, p)| p.report.bump != Bump::None)
+            .filter(|(_, p)| p.version.is_some())
             .map(|(name, _)| name.clone())
             .collect();
         let pending =
@@ -177,7 +178,7 @@ pub fn component_predictions(
         && !config.dependencies.is_empty()
     {
         for (input, prediction) in &predictions {
-            if prediction.report.bump == Bump::None {
+            if prediction.version.is_none() {
                 continue;
             }
             let pending = bumpthis_core::pending_releases(
@@ -204,6 +205,7 @@ pub fn component_predictions(
 }
 
 pub struct Prediction {
+    pub overrides: overrides::Overrides,
     pub deciding_member: Option<String>,
     pub dependency_paths: Vec<Vec<String>>,
     pub detection: Vec<String>,
@@ -303,21 +305,34 @@ impl Prediction {
     ) -> Result<Self, Diagnostic> {
         let current =
             StableVersion::parse(state.current_version()).expect("validated release version");
-        let report = state.bump(current.stage(), config.rules_for(component));
+        let mut report = state.bump(current.stage(), config.rules_for(component));
+        let overrides =
+            overrides::Overrides::apply(&state, &mut report, config, component, &current)?;
         let version = StableVersion::next_release(
             state.last_release.as_ref().map(|r| &r.version),
             config.initial_version_for(component),
             report.bump,
         );
         let scheme = component.map_or(config.version_scheme, |c| c.version_scheme);
-        let version = version_for_scheme(version, &state, scheme, build.date)?;
+        let (version, bump) = if let Some(forced) = &overrides.forced {
+            (
+                Some(forced.version.clone()),
+                current.bump_to(&forced.version),
+            )
+        } else {
+            (
+                version_for_scheme(version, &state, scheme, build.date)?,
+                report.bump,
+            )
+        };
         Ok(Self {
+            overrides,
             candidate: None,
             deciding_member: None,
             dependency_paths: Vec::new(),
             detection: Vec::new(),
             state,
-            bump: report.bump,
+            bump,
             report,
             version,
         })
@@ -331,12 +346,14 @@ impl Prediction {
             .commits
             .iter()
             .filter(|c| {
-                !matches!(
-                    c.kind,
-                    bumpthis_git::CommitKind::Merge {
-                        resolution_change: false
-                    }
-                )
+                self.overrides.replacements.contains_key(&c.id)
+                    || bumpthis_core::overrides::trailer(&c.message, "Release-As").is_some()
+                    || !matches!(
+                        c.kind,
+                        bumpthis_git::CommitKind::Merge {
+                            resolution_change: false
+                        }
+                    )
             })
             .map(|c| c.id.as_str())
             .chain(upstream.into_iter().flatten().map(String::as_str))
@@ -397,18 +414,25 @@ impl Prediction {
     }
 
     pub fn json_summary(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut summary = serde_json::json!({
             "currentVersion": self.state.current_version(),
             "nextVersion": self.version_text(),
             "pending": self.version.is_some(),
             "bump": self.bump.to_string(),
-        })
+        });
+        if !self.overrides.evidence.is_empty() {
+            summary["overrides"] = serde_json::json!(self.overrides.evidence);
+        }
+        summary
     }
 
     pub fn print_summary(&self) {
         match self.version_text() {
             Some(version) => println!("{version} ({})", self.bump),
             None => println!("No release pending."),
+        }
+        for entry in &self.overrides.evidence {
+            println!("{entry}");
         }
     }
 }

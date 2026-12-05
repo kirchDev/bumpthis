@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 #[serde(default, rename_all = "kebab-case")]
 struct Package {
     component: Option<String>,
+    release_as: Option<String>,
     package_name: Option<String>,
     tag_separator: Option<String>,
     include_component_in_tag: Option<bool>,
@@ -31,6 +32,7 @@ fn unmapped(settings: &Map<String, Value>, package: Option<(&str, &str)>) -> Vec
         .filter_map(|(key, value)| {
             let effect = match key.as_str() {
                 "component"
+                | "release-as"
                 | "package-name"
                 | "tag-separator"
                 | "include-component-in-tag"
@@ -130,6 +132,7 @@ pub(super) fn import(files: &Files) -> Result<Config, Diagnostic> {
         template.push_str("{version}");
         let component = ComponentSettings {
             initial_version: None,
+            release_as: package.release_as.filter(|s| !s.is_empty()),
             version_scheme: None,
             path: Some(path.into()),
             tag_template: Some(template),

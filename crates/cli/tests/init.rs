@@ -90,10 +90,10 @@ fn omissions_require_acceptance_and_semantic_omissions_block_even_when_accepted(
         ),
         (
             "release-please-config.json",
-            r#"{"packages":{"a":{},"b":{"release-as":"2.0.0"}}}"#,
+            r#"{"packages":{"a":{},"b":{"versioning-strategy":"2.0.0"}}}"#,
             vec!["--accept-omissions"],
             false,
-            vec!["packages[b].release-as"],
+            vec!["packages[b].versioning-strategy"],
         ),
     ] {
         let repo = Repo::new();

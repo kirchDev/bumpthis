@@ -102,7 +102,12 @@ impl<'a> ComponentHistory<'a> {
         line: Option<&VersionLine>,
     ) -> Result<ReleaseState, Error> {
         let mut state = read_range(self.directory, format, line, &self.history, &self.tags)?;
-        self.ownership.retain(&mut state, self.directory, root)?;
+        self.ownership.retain(
+            &mut state,
+            self.directory,
+            root,
+            format.component.as_deref(),
+        )?;
         Ok(state)
     }
 }
@@ -137,6 +142,7 @@ impl Ownership {
         state: &mut ReleaseState,
         directory: &Path,
         root: &Path,
+        component: Option<&str>,
     ) -> Result<(), Error> {
         let root = normalized(root);
         for commit in &state.commits {
@@ -159,7 +165,23 @@ impl Ownership {
                 entry.insert(owners);
             }
         }
+        // A release footer can select a component without touching a file.
+        // Keep its revert chain too, even for empty administrative commits.
+        let mut overrides = BTreeSet::new();
         state.commits.retain_mut(|commit| {
+            use bumpthis_core::{RevertTarget, overrides::trailer};
+            let targeted = trailer(&commit.message, "Release-As").is_some()
+                && trailer(&commit.message, "Release-Component")
+                    .is_none_or(|name| Some(name) == component);
+            let reverts_override = match &commit.revert {
+                Some(RevertTarget::InRange(id) | RevertTarget::Merge { id, .. }) => {
+                    overrides.contains(id)
+                }
+                _ => false,
+            };
+            if targeted || reverts_override {
+                overrides.insert(commit.id.clone());
+            }
             let owned = self.owners[&commit.id].contains(&root);
             if commit.parents.len() >= 2 {
                 commit.kind = CommitKind::Merge {
@@ -167,7 +189,7 @@ impl Ownership {
                 };
                 true
             } else {
-                owned
+                owned || targeted || reverts_override
             }
         });
         Ok(())

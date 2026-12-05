@@ -40,6 +40,19 @@ impl StableVersion {
         numbers(&self.0).cmp(numbers(&other.0))
     }
 
+    /// Release impact of advancing to a known stable target.
+    pub fn bump_to(&self, target: &Self) -> Bump {
+        let mut current = self.as_str().split(['.', '+']);
+        let mut next = target.as_str().split(['.', '+']);
+        if current.next() != next.next() {
+            Bump::Major
+        } else if current.next() != next.next() {
+            Bump::Minor
+        } else {
+            Bump::Patch
+        }
+    }
+
     pub fn stage(&self) -> VersionStage {
         if self.0.starts_with("0.") {
             VersionStage::BelowOne

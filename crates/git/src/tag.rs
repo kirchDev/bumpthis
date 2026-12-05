@@ -4,6 +4,7 @@ use crate::StableVersion;
 
 #[derive(Clone, Debug)]
 pub struct TagFormat {
+    pub(crate) component: Option<String>,
     prefix: String,
     suffix: String,
 }
@@ -11,6 +12,7 @@ pub struct TagFormat {
 impl Default for TagFormat {
     fn default() -> Self {
         Self {
+            component: None,
             prefix: "v".into(),
             suffix: String::new(),
         }
@@ -114,6 +116,7 @@ impl TagFormat {
             Ok(part.replace("{component}", component.unwrap_or("")))
         };
         Ok(Self {
+            component: component.map(str::to_owned),
             prefix: expand(prefix)?,
             suffix: expand(suffix)?,
         })

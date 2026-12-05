@@ -6,6 +6,7 @@
 //! build call the same functions and get the same results.
 
 pub mod changelog;
+pub mod overrides;
 pub mod pull_request;
 
 mod diagnostic;

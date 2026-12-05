@@ -7,6 +7,13 @@ use crate::{
 use serde_json::{Value, json};
 
 pub(super) fn deciding_commit(prediction: &Prediction) -> Option<&bumpthis_git::Commit> {
+    if let Some(forced) = &prediction.overrides.forced {
+        return prediction
+            .state
+            .commits
+            .iter()
+            .find(|commit| commit.id == forced.source);
+    }
     let bump = prediction.report.bump;
     if bump == Bump::None || bump != prediction.bump {
         return None;

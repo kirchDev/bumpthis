@@ -1,0 +1,76 @@
+//! Release instructions carried by commit messages. PR bodies use the same
+//! block parser when diagnosing instructions missing from the Git history.
+
+/// The final Git trailer paragraph, independent of the subject's convention.
+pub fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
+    let mut result = None;
+    let mut trailers = false;
+    for line in message.trim_end().lines().skip(1) {
+        if line.trim().is_empty() {
+            trailers = true;
+            result = None;
+            continue;
+        }
+        if !trailers {
+            continue;
+        }
+        if line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let Some((token, value)) = line.split_once(": ").or_else(|| line.split_once(" #")) else {
+            trailers = false;
+            result = None;
+            continue;
+        };
+        if token != "BREAKING CHANGE"
+            && (token.is_empty()
+                || !token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            trailers = false;
+            result = None;
+        } else if token.eq_ignore_ascii_case(key) {
+            result = Some(value.trim());
+        }
+    }
+    result
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Blocks {
+    pub replacements: Option<Vec<String>>,
+    pub notes: Vec<String>,
+}
+
+impl Blocks {
+    pub fn parse(text: &str) -> Self {
+        let mut blocks = Self::default();
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            let end = match line.trim() {
+                "BEGIN_COMMIT_OVERRIDE" => "END_COMMIT_OVERRIDE",
+                "BEGIN_RELEASE_NOTES" => "END_RELEASE_NOTES",
+                _ => continue,
+            };
+            let mut body = Vec::new();
+            for line in lines.by_ref() {
+                if line.trim() == end {
+                    if end == "END_COMMIT_OVERRIDE" {
+                        blocks.replacements.get_or_insert_with(Vec::new).extend(
+                            body.into_iter()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned),
+                        );
+                    } else {
+                        blocks.notes.push(body.join("\n"));
+                    }
+                    break;
+                }
+                body.push(line);
+            }
+        }
+        blocks
+    }
+}

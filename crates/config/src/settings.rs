@@ -28,6 +28,7 @@ pub struct Config {
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub version_scheme: VersionScheme,
     pub version_markers: BTreeMap<String, Vec<String>>,
+    pub release_as: Option<StableVersion>,
     pub initial_version: StableVersion,
     /// Template for a release of the repository as a whole.
     pub tag_template: String,
@@ -54,6 +55,7 @@ impl Default for Config {
             maintenance_branches: BTreeMap::new(),
             version_scheme: VersionScheme::default(),
             version_markers: BTreeMap::new(),
+            release_as: None,
             initial_version: StableVersion::parse("0.1.0").unwrap(),
             tag_template: "v{version}".into(),
             rules: BumpRules::default(),
@@ -88,6 +90,8 @@ pub enum Registry {
 #[derive(Clone, Debug)]
 pub struct Component {
     pub initial_version: Option<StableVersion>,
+    pub name: String,
+    pub release_as: Option<StableVersion>,
     pub version_scheme: VersionScheme,
     pub path: PathBuf,
     pub rules: Option<BumpRules>,
@@ -137,6 +141,8 @@ pub(crate) struct Settings {
     version_scheme: VersionScheme,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     version_markers: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_as: Option<String>,
     initial_version: Option<String>,
     tag_template: Option<String>,
     breaking_as_minor_before_one: Option<bool>,
@@ -154,6 +160,8 @@ pub(super) struct ComponentSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) initial_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) release_as: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) version_scheme: Option<VersionScheme>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) breaking_as_minor_before_one: Option<bool>,
@@ -161,6 +169,20 @@ pub(super) struct ComponentSettings {
     pub(super) feature_as_patch_before_one: Option<bool>,
     pub(super) path: Option<PathBuf>,
     pub(super) tag_template: Option<String>,
+}
+
+fn release_as(value: Option<&str>) -> Result<Option<StableVersion>, Diagnostic> {
+    value
+        .map(|value| {
+            StableVersion::parse(value).ok_or_else(|| {
+                Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("release-as: expected a stable version, got '{value}'"),
+                    "Set release-as to a stable version such as 2.0.0.",
+                )
+            })
+        })
+        .transpose()
 }
 
 fn bump(value: &str, key: &str) -> Result<Bump, Diagnostic> {
@@ -201,6 +223,7 @@ impl Settings {
         Self {
             linked_groups: config.linked_groups.clone(),
             version_scheme: config.version_scheme,
+            release_as: config.release_as.as_ref().map(ToString::to_string),
             initial_version: Some(config.initial_version.to_string()),
             tag_template: Some(config.tag_template.clone()),
             breaking_as_minor_before_one: Some(config.rules.breaking_as_minor_before_one),
@@ -213,6 +236,7 @@ impl Settings {
                         name.clone(),
                         ComponentSettings {
                             initial_version: c.initial_version.as_ref().map(ToString::to_string),
+                            release_as: c.release_as.as_ref().map(ToString::to_string),
                             version_scheme: (c.version_scheme != config.version_scheme)
                                 .then_some(c.version_scheme),
                             path: Some(c.path.clone()),
@@ -248,6 +272,7 @@ impl Settings {
             }
         }
         let mut config = Config {
+            release_as: release_as(self.release_as.as_deref())?,
             verification: self.verification,
             notifications: self.notifications,
             publish: self.publish,
@@ -354,9 +379,11 @@ impl Settings {
                 .map(|value| initial_version(value, &format!("components.{name}.initial-version")))
                 .transpose()?;
             config.components.insert(
-                name,
+                name.clone(),
                 Component {
                     initial_version,
+                    name,
+                    release_as: release_as(component.release_as.as_deref())?,
                     path,
                     tag_template,
                     version_scheme: component.version_scheme.unwrap_or(config.version_scheme),

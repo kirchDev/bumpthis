@@ -242,12 +242,31 @@ impl Forge for GitHub {
     }
 }
 
+pub struct CommitPull {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub login: Option<String>,
+}
+
 impl GitHub {
     /// Resolve an unambiguous merged PR in this repository. A full page may
     /// hide another association, so it cannot establish a unique identity.
     pub fn merged_pull_for_commit(&self, id: &ObjectId) -> Result<Option<(u64, String)>, Error> {
+        Ok(self
+            .merged_pull_details(id)?
+            .map(|pr| (pr.number, pr.title)))
+    }
+
+    pub fn merged_pull_details(&self, id: &ObjectId) -> Result<Option<CommitPull>, Error> {
+        #[derive(Deserialize)]
+        struct User {
+            login: String,
+        }
         #[derive(Deserialize)]
         struct Association {
+            body: Option<String>,
+            user: Option<User>,
             number: u64,
             title: String,
             merged_at: Option<String>,
@@ -279,7 +298,12 @@ impl GitHub {
                     .eq_ignore_ascii_case(self.repository.project())
         });
         Ok(match (merged.next(), merged.next()) {
-            (Some(pr), None) => Some((pr.number, pr.title)),
+            (Some(pr), None) => Some(CommitPull {
+                number: pr.number,
+                title: pr.title,
+                body: pr.body.unwrap_or_default(),
+                login: pr.user.map(|u| u.login),
+            }),
             _ => None,
         })
     }

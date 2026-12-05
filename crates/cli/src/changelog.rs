@@ -24,7 +24,28 @@ pub(super) fn notes<'a>(
     heading: Option<&str>,
 ) -> Changelog<'a, String> {
     let pulls = &prediction.state.pull_requests;
-    render_grouped_changelog(heading, &prediction.report, |id| pulls.entry(id))
+    let overrides = &prediction.overrides;
+    let report = overrides.rendered.as_ref().unwrap_or(&prediction.report);
+    let mut changelog = render_grouped_changelog(heading, report, |id| {
+        if overrides.replacements.contains_key(id) {
+            None
+        } else {
+            pulls.entry(id)
+        }
+    });
+    for entry in &mut changelog.entries {
+        if overrides.replacements.contains_key(entry.id) {
+            entry.pull_request = pulls.entry(entry.id).map(|(number, _)| number);
+        }
+    }
+    if heading.is_some() {
+        for note in &overrides.notes {
+            changelog.markdown.push('\n');
+            changelog.markdown.push_str(note);
+            changelog.markdown.push('\n');
+        }
+    }
+    changelog
 }
 
 fn json_data(prediction: &Prediction, preview: Changelog<'_, String>) -> Value {
