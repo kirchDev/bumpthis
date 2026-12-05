@@ -98,15 +98,9 @@ The [example Woodpecker pipeline](examples/woodpecker/.woodpecker.yml) checks ou
 
 The default and an explicit match for the bundled tag work offline. An unavailable or unverified override fails the step. The pipeline needs network access to the upstream release assets only when selecting a different CLI.
 
-Maintainers can build the [plugin image](woodpecker/Dockerfile) locally from the repository root. Set `PLUGIN_VERSION` to the independent plugin version and `CLI_IMAGE_TAG` to the exact CLI image tag (for example `1.2.3`, using `_` for SemVer build metadata). The build checks that the bundled executable reports the selected CLI version.
+The managed release PR versions `bumpthis-woodpecker` independently of the Rust workspace. At the annotated `bumpthis-woodpecker-v{version}` tag, [the plugin manifest](woodpecker/pyproject.toml) records the plugin version and [the CLI manifest](crates/cli/Cargo.toml) records the exact bundled CLI version. A plugin-only release reuses that CLI’s published image. When both components release together, the plugin waits for the CLI image.
 
-```sh
-docker build -f woodpecker/Dockerfile \
-  --build-arg "PLUGIN_VERSION=${PLUGIN_VERSION:?}" --build-arg "CLI_IMAGE_TAG=${CLI_IMAGE_TAG:?}" \
-  -t "ghcr.io/kirchdev/bumpthis-woodpecker:${PLUGIN_VERSION}" .
-```
-
-Registry publication and external plugin catalog listing await separate approval.
+After separate owner approval, a repository admin selects `publish-adapters` on the existing **Release → publish** dispatch for the merged managed release PR. The publisher builds the [plugin Dockerfile](woodpecker/Dockerfile) from the verified release commit and pins its CLI base by OCI index digest. It verifies the linux/amd64 and linux/arm64 images before assigning `ghcr.io/kirchdev/bumpthis-woodpecker:{version}` (with `_` for SemVer `+`). Retrying verifies the existing version tag. External Woodpecker catalog listing requires separate approval.
 
 ### Build from source
 
