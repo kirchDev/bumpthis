@@ -686,3 +686,84 @@ fn release_me_explicit_attribution_adds_owners_and_can_precede_a_root() {
         }
     }
 }
+
+#[test]
+fn release_me_forced_versions_follow_the_same_recipients_after_init() {
+    let names = ["api", "sdk", "web"];
+    for (paths, named, forced) in [
+        (&["api"][..], None, &["api"][..]),
+        (&["api"], Some("web"), &["api", "web"]),
+        (&["api"], Some("api, web"), &["api", "web"]),
+        (&["api", "sdk"], Some("web"), &["api", "sdk", "web"]),
+        (&[], Some("web"), &["web"]),
+        (&[], None, &[]),
+    ] {
+        let repo = Repo::new();
+        fs::write(
+            repo.0.join("release-me.yaml"),
+            "components:\n  api: {path: packages/api}\n  sdk: {path: packages/sdk}\n  web: {path: packages/web}\n",
+        )
+        .unwrap();
+        let packages = repo.0.join("packages");
+        for name in names {
+            fs::create_dir_all(packages.join(name)).unwrap();
+            fs::write(packages.join(name).join("file"), "initial").unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        for name in names {
+            repo.git(&["tag", &format!("{name}/v1.0.0")]);
+        }
+        for path in paths {
+            fs::write(packages.join(path).join("file"), "changed").unwrap();
+        }
+        repo.git(&["add", "."]);
+        let subject = if paths.is_empty() {
+            "chore: coordinate versions"
+        } else {
+            "feat: share capability"
+        };
+        let mut message = format!("{subject}\n\nRelease-As: 3.0.0");
+        if let Some(targets) = named {
+            message.push_str(&format!("\nRelease-Component: {targets}"));
+        }
+        repo.commit(&message);
+
+        let data = |command: &str, args: &[&str]| {
+            let output = repo.run(command, args);
+            assert!(output.status.success(), "{output:?}");
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            json["data"].clone()
+        };
+        for native in [false, true] {
+            if native {
+                data("init", &["--json"]);
+                fs::remove_file(repo.0.join("release-me.yaml")).unwrap();
+            }
+            let list = data("components", &["--json"]);
+            let rows = list["components"].as_array().unwrap();
+            assert_eq!(rows.len(), names.len());
+            for (name, row) in names.into_iter().zip(rows) {
+                let receives = forced.contains(&name);
+                assert_eq!(row["name"], name);
+                assert_eq!(
+                    row["nextVersion"],
+                    serde_json::json!(receives.then_some("3.0.0")),
+                    "native={native}, paths={paths:?}, named={named:?}, component={name}"
+                );
+                let args = ["--json", "--component", name];
+                assert_eq!(data("next", &args)["nextVersion"], row["nextVersion"]);
+                let notes = data("changelog", &args);
+                assert_eq!(notes["nextVersion"], row["nextVersion"]);
+                if !paths.is_empty() {
+                    let markdown = notes["markdown"].as_str().unwrap();
+                    assert_eq!(
+                        markdown.contains("share capability"),
+                        receives,
+                        "{name}: {markdown}"
+                    );
+                }
+            }
+        }
+    }
+}
