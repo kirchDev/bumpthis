@@ -6,22 +6,11 @@ import subprocess
 import sys
 import tomllib
 
-
-def git(*args):
-    return subprocess.check_output(["git", *args], text=True).strip()
+from release_report import git, release_tags
 
 
 def cli_tag(report):
-    if type(report["schemaVersion"]) is not int or report["schemaVersion"] != 1:
-        raise ValueError("expected release JSON schema version 1")
-    if report["command"] != "release" or report["ok"] is not True:
-        raise ValueError("expected a successful version 1 release result")
-    commit = report["data"]["commit"]
-    tags = report["data"]["tags"]
-    if not re.fullmatch(r"[0-9a-f]{40}", commit) or not isinstance(tags, list) or not tags:
-        raise ValueError("expected a verified release commit and its tags")
-    if not all(isinstance(tag, str) and tag for tag in tags):
-        raise ValueError("expected nonempty release tag names")
+    commit, tags = release_tags(report)
 
     # The workspace reserves the unprefixed v{version} namespace for crates/cli.
     candidates = [tag for tag in tags if re.match(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-+]|$)", tag)]

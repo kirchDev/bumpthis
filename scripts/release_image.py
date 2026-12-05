@@ -120,9 +120,12 @@ DOCKERFILE = Path(__file__).resolve().parents[1] / "Dockerfile"
 
 
 class Ghcr:
+    def __init__(self, image=IMAGE):
+        self.image = image
+
     def reference(self, ref):
         separator = "@" if ref.startswith("sha256:") else ":"
-        return f"docker://{IMAGE}{separator}{ref}"
+        return f"docker://{self.image}{separator}{ref}"
 
     def inspect(self, ref):
         result = subprocess.run(["skopeo", "inspect", "--raw", self.reference(ref)], capture_output=True)
@@ -134,21 +137,21 @@ class Ghcr:
         raise RuntimeError(error)
 
     def tags(self):
-        return json.loads(subprocess.check_output(["skopeo", "list-tags", f"docker://{IMAGE}"]))["Tags"]
+        return json.loads(subprocess.check_output(["skopeo", "list-tags", f"docker://{self.image}"]))["Tags"]
 
     def tag(self, digest, tag):
         subprocess.run(["skopeo", "copy", "--all", "--preserve-digests",
                         self.reference(digest), self.reference(tag)], check=True)
 
 
-def build_index(assets, version):
+def build_index(assets, version, *, image=IMAGE, dockerfile=DOCKERFILE, build_args=(), context=None):
     metadata = assets / "build-result.json"
     subprocess.run([
         "docker", "buildx", "build", "--platform", "linux/amd64,linux/arm64",
-        "--file", DOCKERFILE, "--metadata-file", metadata, "--provenance=false", "--sbom=false",
+        "--file", dockerfile, "--metadata-file", metadata, "--provenance=false", "--sbom=false",
         "--annotation", f"index:org.opencontainers.image.version={version}",
-        "--output", f"type=image,name={IMAGE},push-by-digest=true,push=true,oci-mediatypes=true",
-        assets,
+        "--output", f"type=image,name={image},push-by-digest=true,push=true,oci-mediatypes=true",
+        *build_args, context or assets,
     ], check=True)
     return json.loads(metadata.read_text())["containerimage.digest"]
 
