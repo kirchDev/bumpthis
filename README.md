@@ -48,6 +48,23 @@ awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check --strict - &&
   tar -xzf "$archive"
 ```
 
+### Container image
+
+For CLI releases with image support, set `BUMPTHIS_VERSION` to the released version without its leading `v`. The same image tag supports Linux amd64 and arm64. Mount a checkout with its history and tags at `/repo` to predict the next version.
+
+```sh
+docker run --rm -v "$PWD:/repo:ro" "ghcr.io/kirchdev/bumpthis:${BUMPTHIS_VERSION:?}" next
+```
+
+A generic CI shell step can use the runner’s checked-out workspace and save the prediction as JSON. The image includes Git, a POSIX shell and `bumpthis` on PATH.
+
+```sh
+docker run --rm -v "$PWD:/repo:ro" --entrypoint sh \
+  "ghcr.io/kirchdev/bumpthis:${BUMPTHIS_VERSION:?}" -ec 'bumpthis next --json' > prediction.json
+```
+
+Version tags are immutable. Prereleases have their own tags, and `latest` follows the newest published stable version. For versions with SemVer build metadata, use `_` in place of `+` in the image tag.
+
 ### Build from source
 
 With the [Rust toolchain](https://rustup.rs/) installed, run
