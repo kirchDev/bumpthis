@@ -52,7 +52,7 @@ body:
     attributes:
       label: Affected area / component
       description: The file, module, command or feature involved — if you know it.
-      placeholder: e.g. the CLI, the auth module, .github/workflows/ci.yml
+      placeholder: e.g. bumpthis next, bumpthis mcp, the --json output
     validations:
       required: false
 
@@ -62,8 +62,8 @@ body:
       label: Version & environment
       description: The versions and platform this happens on.
       placeholder: |
-        - Version / commit:
-        - Runtime (node / php / go / …):
+        - bumpthis --version:
+        - Install method (cargo install / binary / source):
         - OS:
     validations:
       required: true

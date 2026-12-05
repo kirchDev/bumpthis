@@ -1,0 +1,388 @@
+mod notifications;
+pub(crate) mod promotion;
+mod registry;
+mod verification;
+
+use crate::{
+    prediction::linked::release_plan,
+    release_pr::{Connection, forge_error, plan::destinations},
+};
+use bumpthis_config::{Config, version_files};
+use bumpthis_core::{Diagnostic, ReleaseVersion, UtcDate};
+use bumpthis_forge::{
+    Branch, Capability, IntegratedRelease, ObjectId, PublicationMode, ReleasePulls, Tag,
+};
+use bumpthis_git::{RootFile, TagFormat, manifest_sources, read_root_files};
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(flatten)]
+    connection: Connection,
+    /// Number of the merged managed release pull request.
+    #[arg(long)]
+    pr: u64,
+    /// Confirm publication of a promotion from this merged candidate PR.
+    #[arg(long, value_name = "CANDIDATE_PR")]
+    promote: Option<u64>,
+    /// Resend notifications only to these configured targets. Repeat to select more.
+    #[arg(long, value_name = "TARGET")]
+    resend: Vec<String>,
+    /// Allow annotated tag and forge release creation.
+    #[arg(long)]
+    write: bool,
+}
+
+fn invalid(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(
+        "release.invalid_merge",
+        message,
+        "Check the managed pull request, its versions and dated changelog sections.",
+    )
+}
+
+fn changelog(root: &Path, rev: &str, path: &str) -> Result<String, Diagnostic> {
+    match read_root_files(root, rev, &[path])?.remove(path) {
+        None => Ok(String::new()),
+        Some(RootFile::Regular(bytes)) => String::from_utf8(bytes)
+            .map_err(|_| invalid(format!("Invalid UTF-8 changelog at '{path}'."))),
+        _ => Err(invalid(format!(
+            "Expected a regular changelog at '{path}'."
+        ))),
+    }
+}
+
+#[derive(Eq, PartialEq)]
+struct Section {
+    date: String,
+    version: ReleaseVersion,
+    markdown: String,
+}
+
+/// Parse the full header written by release-pr. Other Markdown headings can
+/// appear verbatim inside a component's release notes.
+fn section_header<'a>(
+    text: &'a str,
+    config: &Config,
+    names: &'a [String],
+) -> Option<(&'a str, ReleaseVersion, String)> {
+    let line = text.lines().next()?.strip_prefix("# ")?;
+    let (label, date) = line.strip_suffix(')')?.rsplit_once(" (")?;
+    let (name, version) = if config.changelog_aggregation.is_some() {
+        label.rsplit_once(' ').unwrap_or((".", label))
+    } else {
+        (names.first()?.as_str(), label)
+    };
+    if !names.iter().any(|n| n == name) {
+        return None;
+    }
+    let version = ReleaseVersion::parse(version)?;
+    let date = bumpthis_config::changelog::read_date(date, config.changelog_date_format(name))?;
+    date.parse::<UtcDate>().ok()?;
+    Some((name, version, date))
+}
+
+fn sections(
+    snapshot: &IntegratedRelease,
+    config: &Config,
+) -> Result<BTreeMap<String, Section>, Diagnostic> {
+    let mut by_path = BTreeMap::<String, Vec<String>>::new();
+    for (name, path) in destinations(config)? {
+        by_path.entry(path).or_default().push(name);
+    }
+    let mut sections = BTreeMap::new();
+    let integrated = snapshot.commit.as_str();
+    let prior = format!("{integrated}^1");
+    for (path, names) in by_path {
+        let old = changelog(snapshot.path(), &prior, &path)?;
+        let merged = changelog(snapshot.path(), integrated, &path)?;
+        if merged == old {
+            continue;
+        }
+        let malformed = || {
+            invalid(format!(
+                "Expected newly prepended dated release sections in '{path}'."
+            ))
+        };
+        let mut added = merged.strip_suffix(&old).ok_or_else(malformed)?;
+        if !old.is_empty() {
+            added = added.strip_suffix('\n').ok_or_else(malformed)?;
+        }
+        while !added.is_empty() {
+            let (name, version, date) =
+                section_header(added, config, &names).ok_or_else(malformed)?;
+            // A private changelog has exactly one new section. A shared file
+            // separates its components with a blank line and a dated header.
+            let boundary = if names.len() == 1 {
+                None
+            } else {
+                added.match_indices("\n\n# ").find_map(|(at, _)| {
+                    section_header(&added[at + 2..], config, &names).map(|_| at)
+                })
+            };
+            let (section, rest) = match boundary {
+                Some(at) => (&added[..at + 1], &added[at + 2..]),
+                None => (added, ""),
+            };
+            if snapshot.promotion.is_none()
+                && crate::release_pr::plan::latest_section_version(
+                    snapshot.path(),
+                    &prior,
+                    &path,
+                    &old,
+                    config,
+                    name,
+                )?
+                .and_then(|v| v.candidate_base())
+                .is_some_and(|base| base.as_str() == version.as_str())
+            {
+                return Err(invalid(
+                    "The stable release must identify its verified candidate PR.",
+                ));
+            }
+            if sections
+                .insert(
+                    name.to_owned(),
+                    Section {
+                        date,
+                        version,
+                        markdown: section.to_owned(),
+                    },
+                )
+                .is_some()
+            {
+                return Err(malformed());
+            }
+            added = rest;
+        }
+    }
+    if sections.is_empty() {
+        return Err(invalid(
+            "Merged release contains no new dated changelog section.",
+        ));
+    }
+    Ok(sections)
+}
+
+#[derive(Eq, PartialEq)]
+struct Publication {
+    name: String,
+    tag: Tag,
+    section: Section,
+}
+
+struct Publications {
+    verification: bumpthis_config::Verification,
+    notifications: notifications::Targets,
+    releases: Vec<Publication>,
+    packages: Vec<registry::Package>,
+}
+
+fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic> {
+    let root = snapshot.path();
+    // Discovery and tag formats come from the release PR's original base.
+    let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
+    let sections = sections(snapshot, &config)?;
+    let groups = release_plan(&config, |name| {
+        sections.get(name).map(|s| s.version.as_str())
+    })?;
+    let mut linked: BTreeMap<_, _> = groups
+        .into_iter()
+        .flat_map(|group| group.members)
+        .map(|member| (member.component, member.tag))
+        .collect();
+    let mut targets = BTreeMap::new();
+    let mut releases = Vec::new();
+    let mut packages = BTreeMap::new();
+    for (name, section) in sections {
+        let component = config.components.get(&name);
+        let tag = match linked.remove(&name) {
+            Some(tag) => tag,
+            None => {
+                let template = component.map_or(&config.tag_template, |c| &c.tag_template);
+                TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?
+                    .tag(section.version.as_str())
+            }
+        };
+        let dir = component.map_or(Path::new("."), |c| c.path.as_path());
+        let manifests = version_files::package_manifests(root, snapshot.commit.as_str(), dir)?;
+        if let Some(&registry) = config.publish.get(&name) {
+            let filename = match registry {
+                bumpthis_config::Registry::CratesIo => "Cargo.toml",
+                bumpthis_config::Registry::Npm => "package.json",
+            };
+            let manifest = manifests
+                .iter()
+                .find(|file| Path::new(file).ends_with(filename))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "Published component '{name}' requires a {filename} package."
+                    ))
+                })?;
+            packages.insert(
+                name.clone(),
+                (manifest.clone(), section.version.clone(), registry),
+            );
+        }
+        for manifest in manifests {
+            targets.insert(manifest, section.version.clone());
+        }
+        releases.push(Publication {
+            name,
+            tag: Tag::new(&tag).map_err(forge_error)?,
+            section,
+        });
+    }
+    let formats = targets
+        .keys()
+        .filter_map(|path| path.rsplit('/').next())
+        .collect();
+    let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
+    version_files::verify_versions(&sources, &targets)?;
+    let packages = registry::plan(snapshot, &config, packages, &sources)?;
+    Ok(Publications {
+        verification: config.verification,
+        releases,
+        packages,
+        notifications: config.notifications,
+    })
+}
+
+pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+    if !args.write {
+        return Err(Diagnostic::new(
+            "release.opt_in",
+            "Publishing a release requires explicit opt-in.",
+            "Pass --write to publish the verified release.",
+        ));
+    }
+    let base = Branch::new(&args.connection.target).map_err(forge_error)?;
+    let client = args.connection.client().map_err(forge_error)?;
+    let release =
+        VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote, args.resend)?;
+    let notifications = release.publish_forge(client.as_ref())?;
+    if !json {
+        notifications.print();
+    }
+    if release.resend.is_empty() {
+        registry::publish(&release.repo, &release.packages).inspect_err(|_| {
+            if json {
+                notifications.print();
+            }
+        })?;
+    }
+    let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
+    let commit = release.repo.commit.as_str();
+    if json {
+        crate::output::success(
+            "release",
+            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags,"notifications":notifications}),
+        );
+    } else {
+        println!("Released {} at {commit}.", tags.join(", "));
+    }
+    Ok(())
+}
+
+pub(crate) struct VerifiedRelease {
+    verification: bumpthis_config::Verification,
+    pub notifications: notifications::Targets,
+    resend: Vec<String>,
+    pub repo: IntegratedRelease,
+    head: ObjectId,
+    releases: Vec<Publication>,
+    packages: Vec<registry::Package>,
+}
+
+impl VerifiedRelease {
+    pub fn load(
+        client: &dyn ReleasePulls,
+        base: &Branch,
+        number: u64,
+        promote: Option<u64>,
+        resend: Vec<String>,
+    ) -> Result<Self, Diagnostic> {
+        use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
+        let required: &[_] = if resend.is_empty() {
+            &[PullRequestMetadata, ReleaseLookup, ReleaseCreate]
+        } else {
+            &[PullRequestMetadata, ReleaseLookup]
+        };
+        client.require(required).map_err(forge_error)?;
+        let pull = client.merged_pull(number, base).map_err(forge_error)?;
+        let repo = client
+            .git_remote()
+            .map_err(forge_error)?
+            .integrated_release(base, &pull)
+            .map_err(forge_error)?;
+        let Publications {
+            verification,
+            releases,
+            packages,
+            notifications,
+        } = publications(&repo)?;
+        promotion::verify(client, base, &repo, promote, &releases[0].section.date)?;
+        Ok(Self {
+            repo,
+            head: pull.head,
+            verification,
+            notifications,
+            resend,
+            releases,
+            packages,
+        })
+    }
+
+    pub fn tags(&self) -> impl Iterator<Item = &Tag> {
+        self.releases.iter().map(|p| &p.tag)
+    }
+
+    pub fn same_forge_release(&self, other: &Self) -> bool {
+        self.repo.commit == other.repo.commit
+            && self.head == other.head
+            && self.releases == other.releases
+    }
+
+    pub fn publish_forge(
+        &self,
+        client: &dyn ReleasePulls,
+    ) -> Result<notifications::Report, Diagnostic> {
+        let mode = if self.resend.is_empty() {
+            PublicationMode::Publish
+        } else {
+            for name in &self.resend {
+                if !self.notifications.contains_key(name) {
+                    return Err(Diagnostic::new(
+                        "release.notification_target",
+                        format!("Unknown notification target '{name}'."),
+                        "Choose a target from the release configuration.",
+                    ));
+                }
+            }
+            eprintln!(
+                "Resending may duplicate messages if an earlier delivery had an unknown outcome."
+            );
+            PublicationMode::VerifyOnly
+        };
+        if self
+            .releases
+            .iter()
+            .any(|p| self.verification.artifacts.contains_key(&p.name))
+        {
+            client
+                .require(&[Capability::DraftAssets])
+                .map_err(forge_error)?;
+        }
+        let mut records = Vec::new();
+        for publication in &self.releases {
+            let record =
+                verification::reconcile(client, &self.repo, publication, &self.verification, mode)?;
+            records.push((&publication.tag, record));
+        }
+        Ok(notifications::dispatch(
+            &self.notifications,
+            &records,
+            &self.resend,
+        ))
+    }
+}

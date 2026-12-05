@@ -1,0 +1,466 @@
+pub mod linked;
+mod overrides;
+
+use bumpthis_config::{Component, Config};
+use bumpthis_core::{BuildChannel, Bump, BumpReport, Diagnostic, Location, UtcDate, VersionScheme};
+use bumpthis_git::{
+    ReleaseState, StableVersion, TagFormat, VersionLine, read_release_state_in_line,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+use crate::repository::{RepositoryArgs, component_history, report_import};
+
+#[derive(clap::Args, Default)]
+pub struct BuildArgs {
+    /// Generate a pre-release build for the predicted base version.
+    #[arg(long, value_name = "CHANNEL")]
+    pub prerelease: Option<BuildChannel>,
+    /// UTC date for calendar releases and nightly builds (YYYY-MM-DD).
+    #[arg(long)]
+    pub date: Option<UtcDate>,
+}
+
+#[derive(clap::Args)]
+pub struct ForecastArgs {
+    #[command(flatten)]
+    pub repository: RepositoryArgs,
+    #[command(flatten)]
+    pub build: BuildArgs,
+}
+
+impl From<bumpthis_mcp::BuildRequest> for ForecastArgs {
+    fn from(request: bumpthis_mcp::BuildRequest) -> Self {
+        Self {
+            repository: request.repository.into(),
+            build: BuildArgs {
+                date: request.date,
+                prerelease: request.prerelease,
+            },
+        }
+    }
+}
+
+impl From<RepositoryArgs> for ForecastArgs {
+    fn from(repository: RepositoryArgs) -> Self {
+        Self {
+            repository,
+            build: BuildArgs::default(),
+        }
+    }
+}
+
+pub fn predict(request: ForecastArgs, command: &str) -> Result<Prediction, Diagnostic> {
+    predict_with_config(&request, command).map(|(prediction, _)| prediction)
+}
+
+pub fn predict_with_config(
+    request: &ForecastArgs,
+    command: &str,
+) -> Result<(Prediction, Config), Diagnostic> {
+    let args = &request.repository;
+    let preview = bumpthis_config::load_preview_from(&args.path, args.config_source.as_deref())?;
+    let line = args.maintenance.resolve(&args.path, &preview.config)?;
+    report_import(&preview.config, args.component.as_deref())?;
+    let (format, component) = args.select(&preview.config, command)?;
+    let mut prediction = selected_prediction(
+        args,
+        &preview.config,
+        &format,
+        component,
+        line.as_ref(),
+        command == "explain",
+        &request.build,
+    )?;
+    if let Some(notice) = preview.notice() {
+        eprintln!("{notice}");
+    }
+    prediction.detection = preview.config.detection.clone();
+    if prediction.changelog.changelog_commit_links == Some(true)
+        || prediction.changelog.changelog_issue_references == Some(true)
+    {
+        prediction.note_links = bumpthis_forge::Repository::from_git(&args.path, None)
+            .ok()
+            .map(crate::changelog::LinkBase::from_remote);
+    }
+    prediction.check_line(line.as_ref())?;
+    Ok((prediction, preview.config))
+}
+
+pub fn selected_prediction(
+    args: &RepositoryArgs,
+    config: &Config,
+    format: &TagFormat,
+    component: Option<&Component>,
+    line: Option<&VersionLine>,
+    explain: bool,
+    build: &BuildArgs,
+) -> Result<Prediction, Diagnostic> {
+    if !config.linked_groups.is_empty() || !config.dependencies.is_empty() {
+        let name = args
+            .component
+            .as_ref()
+            .or_else(|| config.components.keys().next())
+            .expect("validated component selection");
+        let (mut predictions, _) =
+            component_predictions(&args.path, config, line, explain.then_some(name), build)?;
+        return Ok(predictions.remove(name).expect("configured component"));
+    }
+    let state = args.selected_history(config, format, component, line)?;
+    let mut prediction = Prediction::from_state(state, config, component, build)?;
+    prediction.select_build(&args.path, build, None)?;
+    Ok(prediction)
+}
+
+type ComponentPredictions = (BTreeMap<String, Prediction>, BTreeSet<PathBuf>);
+
+pub fn component_predictions(
+    path: &Path,
+    config: &Config,
+    line: Option<&VersionLine>,
+    explain: Option<&str>,
+    build: &BuildArgs,
+) -> Result<ComponentPredictions, Diagnostic> {
+    let mut predictions = BTreeMap::new();
+    if config.components.is_empty() {
+        let format = TagFormat::for_component(None, Some(&config.tag_template))?;
+        let state = read_release_state_in_line(path, &format, line)?;
+        let mut prediction = Prediction::from_state(state, config, None, build)?;
+        prediction.select_build(path, build, None)?;
+        predictions.insert(".".into(), prediction);
+        return Ok((predictions, BTreeSet::new()));
+    }
+    let mut history = component_history(path, config)?;
+    for (name, settings) in &config.components {
+        let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
+        let state = history.read_in_line(&format, &settings.path, line)?;
+        predictions.insert(
+            name.clone(),
+            Prediction::from_state(state, config, Some(settings), build)?,
+        );
+    }
+    if !config.dependencies.is_empty() {
+        let mut direct = predictions
+            .iter()
+            .filter(|(_, p)| p.version.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
+        let pending =
+            bumpthis_core::pending_releases(&config.dependencies, &config.linked_groups, &direct);
+        // Group peers already have a release. Their consumers still receive a
+        // dependency bump, with a path made only of real dependency edges.
+        direct.extend(pending.linked_peers);
+        if let Some(name) = explain {
+            predictions
+                .get_mut(name)
+                .expect("configured component")
+                .dependency_paths = bumpthis_core::dependency_paths(
+                name,
+                &config.dependencies,
+                &direct,
+                &pending.components,
+            );
+        }
+        for name in pending.components.difference(&direct) {
+            let prediction = predictions.get_mut(name).expect("known dependent");
+            prediction.bump = Bump::Patch;
+            let patch = StableVersion::next_release(
+                prediction.state.last_release.as_ref().map(|r| &r.version),
+                config.initial_version_for(config.components.get(name)),
+                Bump::Patch,
+            );
+            prediction.version = version_for_scheme(
+                patch,
+                &prediction.state,
+                config.components[name].version_scheme,
+                build.date,
+            )?;
+        }
+    }
+    // Changes to a released dependency also change the consuming candidate's inputs.
+    let mut upstream = BTreeMap::<String, BTreeSet<String>>::new();
+    if matches!(build.prerelease, Some(BuildChannel::Candidate(_)))
+        && !config.dependencies.is_empty()
+    {
+        for (input, prediction) in &predictions {
+            if prediction.version.is_none() {
+                continue;
+            }
+            let pending = bumpthis_core::pending_releases(
+                &config.dependencies,
+                &config.linked_groups,
+                &BTreeSet::from([input.clone()]),
+            );
+            for consumer in pending.components.iter().filter(|name| *name != input) {
+                upstream
+                    .entry(consumer.clone())
+                    .or_default()
+                    .extend(prediction.candidate_changes(None).map(str::to_owned));
+            }
+        }
+    }
+    linked::apply(path, config, &mut predictions, build, &upstream)?;
+    for (name, prediction) in predictions
+        .iter_mut()
+        .filter(|(_, p)| p.deciding_member.is_none())
+    {
+        prediction.select_build(path, build, upstream.get(name))?;
+    }
+    Ok((predictions, history.unassigned().clone()))
+}
+
+pub struct Prediction {
+    pub overrides: overrides::Overrides,
+    pub note_date: Option<String>,
+    pub note_links: Option<crate::changelog::LinkBase>,
+    pub changelog: bumpthis_core::changelog::ChangelogOptions,
+    pub deciding_member: Option<String>,
+    pub dependency_paths: Vec<Vec<String>>,
+    pub detection: Vec<String>,
+    pub state: ReleaseState,
+    pub bump: Bump,
+    pub report: BumpReport<String>,
+    pub version: Option<StableVersion>,
+    candidate: Option<SelectedBuild>,
+}
+
+pub fn version_for_scheme(
+    proposed: Option<StableVersion>,
+    state: &ReleaseState,
+    scheme: VersionScheme,
+    date: Option<UtcDate>,
+) -> Result<Option<StableVersion>, Diagnostic> {
+    if proposed.is_none() || scheme == VersionScheme::SemVer {
+        return Ok(proposed);
+    }
+    let date = target_date(state, date)?;
+    Ok(Some(date.next_calver(
+        state.version_tags.iter().map(|(version, _)| version),
+    )))
+}
+
+fn target_date(state: &ReleaseState, date: Option<UtcDate>) -> Result<UtcDate, Diagnostic> {
+    date.or_else(|| state.target.as_ref()?.utc_date.parse().ok())
+        .ok_or_else(|| {
+            Diagnostic::new(
+                "release.missing_date",
+                "The target has no usable UTC committer date.",
+                "Supply an explicit UTC date using --date YYYY-MM-DD.",
+            )
+        })
+}
+
+#[derive(Clone)]
+struct SelectedBuild {
+    version: String,
+    reason: Option<String>,
+}
+
+fn build_candidate<'a>(
+    path: &Path,
+    changes: impl Iterator<Item = &'a str>,
+    build: &BuildArgs,
+    base: Option<&StableVersion>,
+    state: &ReleaseState,
+    tags: &[(String, String)],
+) -> Result<Option<SelectedBuild>, Diagnostic> {
+    let (Some(channel), Some(base), Some(target)) =
+        (build.prerelease.as_ref(), base, state.target.as_ref())
+    else {
+        return Ok(None);
+    };
+    let mut reason = None;
+    let version = match channel {
+        BuildChannel::Candidate(channel) => {
+            let previous = bumpthis_core::highest_candidate(base, channel, tags);
+            let previous = if let Some((counter, commit)) = previous {
+                let changed = bumpthis_git::changed_since_candidate(
+                    path,
+                    &target.id,
+                    commit,
+                    &changes.collect(),
+                )?;
+                reason = Some(if changed {
+                    format!(
+                        "Advance the {} counter from {counter} for changes since {commit}.",
+                        channel.as_str()
+                    )
+                } else {
+                    format!(
+                        "Reuse the {} counter {counter} from {commit} because its inputs are unchanged.",
+                        channel.as_str()
+                    )
+                });
+                Some((counter, changed))
+            } else {
+                reason = Some(format!("First {} candidate for {base}.", channel.as_str()));
+                None
+            };
+            bumpthis_core::candidate_version(base, channel, previous)
+        }
+        BuildChannel::Snapshot => bumpthis_core::snapshot(base, &target.id),
+        BuildChannel::Nightly => target_date(state, build.date)?.nightly(base, &target.id, tags),
+    };
+    Ok(Some(SelectedBuild { version, reason }))
+}
+
+impl Prediction {
+    pub fn from_state(
+        state: ReleaseState,
+        config: &Config,
+        component: Option<&Component>,
+        build: &BuildArgs,
+    ) -> Result<Self, Diagnostic> {
+        let current =
+            StableVersion::parse(state.current_version()).expect("validated release version");
+        let mut report = state.bump(current.stage(), config.rules_for(component));
+        let overrides =
+            overrides::Overrides::apply(&state, &mut report, config, component, &current)?;
+        let version = StableVersion::next_release(
+            state.last_release.as_ref().map(|r| &r.version),
+            config.initial_version_for(component),
+            report.bump,
+        );
+        let scheme = component.map_or(config.version_scheme, |c| c.version_scheme);
+        let (version, bump) = if let Some(forced) = &overrides.forced {
+            (
+                Some(forced.version.clone()),
+                current.bump_to(&forced.version),
+            )
+        } else {
+            (
+                version_for_scheme(version, &state, scheme, build.date)?,
+                report.bump,
+            )
+        };
+        let changelog = component.map_or_else(
+            || config.changelog.clone(),
+            |c| c.changelog.inherit(&config.changelog),
+        );
+        let note_date = changelog
+            .changelog_date_format
+            .as_deref()
+            .and_then(|format| {
+                let date = build
+                    .date
+                    .map(|d| d.to_string())
+                    .or_else(|| state.target.as_ref().map(|t| t.utc_date.clone()))?;
+                Some(bumpthis_config::changelog::format_date(&date, format))
+            })
+            .transpose()?;
+        Ok(Self {
+            overrides,
+            note_date,
+            note_links: None,
+            changelog,
+            candidate: None,
+            deciding_member: None,
+            dependency_paths: Vec::new(),
+            detection: Vec::new(),
+            state,
+            bump,
+            report,
+            version,
+        })
+    }
+
+    fn candidate_changes<'a>(
+        &'a self,
+        upstream: Option<&'a BTreeSet<String>>,
+    ) -> impl Iterator<Item = &'a str> {
+        self.state
+            .commits
+            .iter()
+            .filter(|c| {
+                self.overrides.replacements.contains_key(&c.id)
+                    || bumpthis_core::overrides::trailer(&c.message, "Release-As").is_some()
+                    || !matches!(
+                        c.kind,
+                        bumpthis_git::CommitKind::Merge {
+                            resolution_change: false
+                        }
+                    )
+            })
+            .map(|c| c.id.as_str())
+            .chain(upstream.into_iter().flatten().map(String::as_str))
+    }
+
+    fn select_build(
+        &mut self,
+        path: &Path,
+        build: &BuildArgs,
+        upstream: Option<&BTreeSet<String>>,
+    ) -> Result<(), Diagnostic> {
+        self.candidate = build_candidate(
+            path,
+            self.candidate_changes(upstream),
+            build,
+            self.version.as_ref(),
+            &self.state,
+            &self.state.version_tags,
+        )?;
+        Ok(())
+    }
+
+    pub fn candidate_reason(&self) -> Option<&str> {
+        self.candidate.as_ref()?.reason.as_deref()
+    }
+
+    pub fn version_text(&self) -> Option<&str> {
+        self.candidate
+            .as_ref()
+            .map(|b| b.version.as_str())
+            .or_else(|| self.version.as_ref().map(StableVersion::as_str))
+    }
+
+    pub fn check_line(&self, line: Option<&VersionLine>) -> Result<(), Diagnostic> {
+        if let (Some(line), Some(next)) = (line, &self.version)
+            && !line.contains(next)
+        {
+            let deciding = self
+                .report
+                .commits
+                .iter()
+                .find(|commit| commit.bump == self.bump);
+            let diagnostic = Diagnostic::new(
+                "release.out_of_line",
+                format!(
+                    "Release blocked: the {} bump would move {} to {next}, outside {line}.",
+                    self.bump,
+                    self.state.current_version()
+                ),
+                "Move the out-of-line change to a branch that supports its release.",
+            );
+            return Err(match deciding {
+                Some(commit) => diagnostic.at(Location::Commit(commit.id.clone())),
+                None => diagnostic,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn json_summary(&self) -> serde_json::Value {
+        let mut summary = serde_json::json!({
+            "currentVersion": self.state.current_version(),
+            "nextVersion": self.version_text(),
+            "pending": self.version.is_some(),
+            "bump": self.bump.to_string(),
+        });
+        if !self.overrides.evidence.is_empty() {
+            summary["overrides"] = serde_json::json!(self.overrides.evidence);
+        }
+        summary
+    }
+
+    pub fn print_summary(&self) {
+        match self.version_text() {
+            Some(version) => println!("{version} ({})", self.bump),
+            None => println!("No release pending."),
+        }
+        for entry in &self.overrides.evidence {
+            println!("{entry}");
+        }
+    }
+}

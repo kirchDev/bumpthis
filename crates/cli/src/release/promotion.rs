@@ -1,0 +1,118 @@
+//! Rebuild promotion edits from the candidate's published, frozen sections.
+use super::{invalid, publications};
+use crate::release_pr::{
+    forge_error,
+    plan::{destinations, release_edits},
+};
+use bumpthis_core::{Diagnostic, UtcDate};
+use bumpthis_forge::{Branch, IntegratedRelease, ObjectId, ReleasePulls};
+use std::collections::BTreeMap;
+
+pub(crate) struct Promotion {
+    pub candidate: ObjectId,
+    pub edits: BTreeMap<String, String>,
+}
+
+pub(crate) fn plan(
+    client: &dyn ReleasePulls,
+    branch: &Branch,
+    number: u64,
+    parent: &ObjectId,
+    date: &str,
+    owners: Option<&[String]>,
+) -> Result<Promotion, Diagnostic> {
+    date.parse::<UtcDate>().map_err(invalid)?;
+    let pull = client.merged_pull(number, branch).map_err(forge_error)?;
+    if &pull.integrated != parent {
+        return Err(invalid(
+            "Promotion must start at the verified candidate revision.",
+        ));
+    }
+    let repo = client
+        .git_remote()
+        .map_err(forge_error)?
+        .integrated_release(branch, &pull)
+        .map_err(forge_error)?;
+    let config = bumpthis_config::load_at_revision(repo.path(), parent.as_str())?;
+    let paths = destinations(&config)?;
+    let mut versions = BTreeMap::new();
+    let mut notes = BTreeMap::<&str, Vec<String>>::new();
+    let candidate = publications(&repo)?;
+    for publication in candidate.releases {
+        if candidate.verification.sign_tags
+            || candidate
+                .verification
+                .artifacts
+                .contains_key(&publication.name)
+        {
+            super::verification::reconcile(
+                client,
+                &repo,
+                &publication,
+                &candidate.verification,
+                bumpthis_forge::PublicationMode::VerifyOnly,
+            )?;
+        } else {
+            client
+                .verify_candidate(&publication.tag, parent, &publication.section.markdown)
+                .map_err(forge_error)?;
+        }
+        let name = &publication.name;
+        let section = publication.section;
+        let stable = section
+            .version
+            .candidate_base()
+            .ok_or_else(|| invalid("The selected release is not a numbered candidate."))?;
+        let (_, entries) = section
+            .markdown
+            .split_once('\n')
+            .expect("verified dated notes");
+        let prefix = if config.changelog_aggregation.is_some() && name != "." {
+            format!("{name} ")
+        } else {
+            String::new()
+        };
+        let path = paths
+            .get(name)
+            .ok_or_else(|| invalid("Candidate component is missing at the promotion revision."))?;
+        let date =
+            bumpthis_config::changelog::format_date(date, config.changelog_date_format(name))?;
+        notes
+            .entry(path)
+            .or_default()
+            .push(format!("# {prefix}{stable} ({date})\n{entries}"));
+        versions.insert(publication.name, stable.into());
+    }
+    let edits = release_edits(
+        repo.path(),
+        parent.as_str(),
+        &config,
+        &versions,
+        notes,
+        owners,
+    )?;
+    Ok(Promotion {
+        candidate: repo.commit,
+        edits,
+    })
+}
+
+pub(super) fn verify(
+    client: &dyn ReleasePulls,
+    branch: &Branch,
+    repo: &IntegratedRelease,
+    requested: Option<u64>,
+    date: &str,
+) -> Result<(), Diagnostic> {
+    if repo.promotion != requested {
+        return Err(invalid(
+            "Publishing a promotion requires --promote with the candidate PR recorded in the managed commit.",
+        ));
+    }
+    if let Some(number) = requested {
+        let promotion = plan(client, branch, number, &repo.parent, date, None)?;
+        repo.verify_promotion(&promotion.candidate, &promotion.edits)
+            .map_err(forge_error)?;
+    }
+    Ok(())
+}

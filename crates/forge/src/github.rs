@@ -1,0 +1,432 @@
+use crate::{
+    Applied, Branch, Capability, Change, Error, Forge, ObjectId, PullRequest, Release, Repository,
+    Tag, Token,
+    http::{Rest, encode, validated_base},
+    repo_api::PullResponse,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[cfg(test)]
+mod tests;
+
+/// A GitHub REST client scoped to one repository.
+pub struct GitHub {
+    api: Rest,
+    repository: Repository,
+    actions_signing: bool,
+}
+
+impl GitHub {
+    pub fn new(
+        repository: Repository,
+        api_base: Option<&str>,
+        token: Token,
+    ) -> Result<Self, Error> {
+        if repository.project.split('/').count() != 2 {
+            return Err(Error::Invalid("Expected GitHub owner/repository"));
+        }
+        if token.host != repository.host {
+            return Err(Error::Invalid("GitHub token belongs to a different host"));
+        }
+        let default = if repository.host == "github.com" {
+            "https://api.github.com".to_owned()
+        } else {
+            format!("https://{}/api/v3", repository.host)
+        };
+        let alternate_host = (repository.host == "github.com").then_some("api.github.com");
+        let base = validated_base(
+            api_base.unwrap_or(&default),
+            &repository.host,
+            alternate_host,
+        )?;
+        let endpoint = format!("{base}/repos/{}", repository.project);
+        Ok(Self {
+            api: Rest::new(
+                endpoint,
+                token,
+                "Accept: application/vnd.github+json",
+                "Bearer",
+            ),
+            repository,
+            actions_signing: false,
+        })
+    }
+    /// Require a verified github-actions[bot] commit for prepare and publication.
+    pub fn with_actions_signing(mut self, enabled: bool) -> Self {
+        self.actions_signing = enabled;
+        self
+    }
+}
+
+fn ref_path(name: &str) -> String {
+    name.split('/').map(encode).collect::<Vec<_>>().join("/")
+}
+
+#[derive(Deserialize)]
+struct GitObjectTarget {
+    object: GitObject,
+}
+
+#[derive(Deserialize)]
+struct GitObject {
+    r#type: String,
+    sha: String,
+}
+
+impl GitHub {
+    fn check_tag(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
+        let path = format!("/git/ref/tags/{}", ref_path(tag.as_str()));
+        let mut entry: GitObjectTarget = match self.api.request("GET", &path, None) {
+            Err(Error::Http(404)) => return Ok(false),
+            result => result?,
+        };
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let id = ObjectId::new(&entry.object.sha)?;
+            match entry.object.r#type.as_str() {
+                "commit" if id == *target => return Ok(true),
+                "commit" => {
+                    return Err(Error::ReleaseTargetMismatch {
+                        tag: tag.clone(),
+                        expected: target.clone(),
+                        actual: id,
+                    });
+                }
+                "tag" if seen.insert(id.as_str().to_owned()) => {
+                    entry = self
+                        .api
+                        .request("GET", &format!("/git/tags/{}", id.as_str()), None)?;
+                }
+                _ => return Err(Error::InvalidResponse),
+            }
+        }
+    }
+
+    fn find_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullResponse>, Error> {
+        let owner = self.repository.project.split_once('/').unwrap().0;
+        let filter = encode(&format!("{owner}:{}", head.as_str()));
+        let path = format!(
+            "/pulls?state=open&head={filter}&base={}",
+            encode(base.as_str())
+        );
+        let pulls: Vec<PullResponse> = self.api.request("GET", &path, None)?;
+        let mut existing = None;
+        for pr in pulls {
+            pr.select(&mut existing, &self.repository.project, head, base)?;
+        }
+        Ok(existing)
+    }
+
+    fn managed_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<Applied, Error> {
+        let existing = self.find_pull(head, base)?;
+        self.api.reconcile_pull(existing, head, base, title, body)
+    }
+
+    fn branch(&self, name: &Branch, target: &ObjectId) -> Result<Applied, Error> {
+        let path = ref_path(name.as_str());
+        let current = self
+            .api
+            .lookup::<Value>(&format!("/git/ref/heads/{path}"))?;
+        match current {
+            None => {
+                self.api.request::<Value>(
+                    "POST",
+                    "/git/refs",
+                    Some(&json!({
+                        "ref":format!("refs/heads/{}",name.as_str()), "sha":target.as_str()
+                    })),
+                )?;
+            }
+            Some(current) => {
+                let sha = current
+                    .pointer("/object/sha")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::InvalidResponse)?;
+                if ObjectId::new(sha)? != *target {
+                    self.api.request::<Value>(
+                        "PATCH",
+                        &format!("/git/refs/heads/{path}"),
+                        Some(&json!({"sha":target.as_str(), "force":false})),
+                    )?;
+                }
+            }
+        }
+        Ok(Applied::Branch)
+    }
+}
+
+impl Forge for GitHub {
+    fn capabilities(&self) -> Result<Vec<Capability>, Error> {
+        #[derive(Deserialize)]
+        struct Access {
+            #[serde(default)]
+            archived: bool,
+            #[serde(default)]
+            disabled: bool,
+            permissions: Option<Permissions>,
+            has_pull_requests: Option<bool>,
+        }
+        #[derive(Deserialize)]
+        struct Permissions {
+            push: bool,
+        }
+
+        let access: Access = self.api.request("GET", "", None)?;
+        let mut available = vec![Capability::ReleaseLookup, Capability::DraftAssets];
+        let pulls = access.has_pull_requests != Some(false);
+        if pulls {
+            available.push(Capability::PullRequestMetadata);
+        }
+        // Installation tokens may omit permissions. GitHub authorizes each write.
+        if !access.archived && !access.disabled && access.permissions.is_none_or(|p| p.push) {
+            available.extend([Capability::ManagedBranch, Capability::ReleaseCreate]);
+            if pulls {
+                available.push(Capability::ManagedPullRequest);
+            }
+        }
+        Ok(available)
+    }
+
+    fn apply(&self, changes: &[Change]) -> Result<Vec<Applied>, Error> {
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let required = changes
+            .iter()
+            .flat_map(Change::required)
+            .copied()
+            .collect::<Vec<_>>();
+        self.require(&required)?;
+        changes
+            .iter()
+            .map(|change| match change {
+                Change::Tag { .. } => Err(Error::Unsupported(Capability::TagCreate)),
+                Change::Release {
+                    tag,
+                    target,
+                    name,
+                    body,
+                } => self
+                    .api
+                    .ensure_release(tag, target, name, body, |allow_missing| {
+                        if self.check_tag(tag, target)? || allow_missing {
+                            Ok(())
+                        } else {
+                            Err(Error::Http(404))
+                        }
+                    }),
+                Change::Branch { name, target } => self.branch(name, target),
+                Change::PullRequest {
+                    head,
+                    base,
+                    title,
+                    body,
+                } => self.managed_pull(head, base, title, body),
+            })
+            .collect()
+    }
+
+    fn release_by_tag(&self, tag: &Tag) -> Result<Option<Release>, Error> {
+        self.api.release_by_tag(tag)
+    }
+
+    fn pull_request(&self, number: u64) -> Result<Option<PullRequest>, Error> {
+        self.api.pull(number)
+    }
+}
+
+pub struct CommitPull {
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub login: Option<String>,
+}
+
+impl GitHub {
+    /// Resolve an unambiguous merged PR in this repository. A full page may
+    /// hide another association, so it cannot establish a unique identity.
+    pub fn merged_pull_for_commit(&self, id: &ObjectId) -> Result<Option<(u64, String)>, Error> {
+        Ok(self
+            .merged_pull_details(id)?
+            .map(|pr| (pr.number, pr.title)))
+    }
+
+    pub fn commit_author_login(&self, id: &ObjectId) -> Result<Option<String>, Error> {
+        #[derive(Deserialize)]
+        struct Author {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Commit {
+            author: Option<Author>,
+        }
+        let commit: Commit = self
+            .api
+            .request("GET", &format!("/commits/{}", id.as_str()), None)?;
+        Ok(commit.author.map(|a| a.login))
+    }
+
+    pub fn merged_pull_details(&self, id: &ObjectId) -> Result<Option<CommitPull>, Error> {
+        #[derive(Deserialize)]
+        struct User {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Association {
+            body: Option<String>,
+            user: Option<User>,
+            number: u64,
+            title: String,
+            merged_at: Option<String>,
+            base: Base,
+        }
+        #[derive(Deserialize)]
+        struct Base {
+            repo: Repo,
+        }
+        #[derive(Deserialize)]
+        struct Repo {
+            full_name: String,
+        }
+
+        let pulls: Vec<Association> = self.api.request(
+            "GET",
+            &format!("/commits/{}/pulls?per_page=100", id.as_str()),
+            None,
+        )?;
+        if pulls.len() == 100 {
+            return Ok(None);
+        }
+        let mut merged = pulls.into_iter().filter(|pr| {
+            pr.merged_at.is_some()
+                && pr
+                    .base
+                    .repo
+                    .full_name
+                    .eq_ignore_ascii_case(self.repository.project())
+        });
+        Ok(match (merged.next(), merged.next()) {
+            (Some(pr), None) => Some(CommitPull {
+                number: pr.number,
+                title: pr.title,
+                body: pr.body.unwrap_or_default(),
+                login: pr.user.map(|u| u.login),
+            }),
+            _ => None,
+        })
+    }
+}
+
+impl crate::ReleasePulls for GitHub {
+    fn drafts(&self) -> Result<crate::Drafts<'_>, Error> {
+        Ok(crate::Drafts::new(
+            &self.api,
+            self,
+            crate::drafts::Provider::GitHub,
+            &self.repository,
+        ))
+    }
+
+    fn merged_pull(&self, number: u64, base: &Branch) -> Result<crate::MergedPull, Error> {
+        self.api
+            .merged_pull(number, self.repository.project(), base)
+    }
+    fn reconcile_version(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        body: &str,
+        prerelease: bool,
+        mode: crate::PublicationMode,
+    ) -> Result<crate::ConfirmedRelease, Error> {
+        crate::publication::publish(self, tag, target, body, prerelease, mode)
+    }
+    fn verify_candidate(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
+        crate::publication::verify_candidate(self, tag, target, body)
+    }
+    fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
+        let mut remote = crate::GitRemote::new(
+            &self.repository,
+            &self.api.token,
+            None,
+            "x-access-token".into(),
+        )?;
+        if self.actions_signing {
+            if self.repository.host != "github.com" {
+                return Err(Error::Invalid("GitHub Actions signing requires github.com"));
+            }
+            remote.actions_api = Some(&self.api);
+        }
+        Ok(remote)
+    }
+    fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error> {
+        self.find_pull(head, base)?
+            .map(PullResponse::metadata)
+            .transpose()
+    }
+    fn create_pull(
+        &self,
+        head: &Branch,
+        base: &Branch,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequest, Error> {
+        self.api.create_pull(head, base, title, body)?.metadata()
+    }
+    fn close_pull(&self, number: u64) -> Result<(), Error> {
+        self.api.request::<serde_json::Value>(
+            "PATCH",
+            &format!("/pulls/{number}"),
+            Some(&json!({"state":"closed"})),
+        )?;
+        Ok(())
+    }
+}
+
+impl crate::publication::Publisher for GitHub {
+    fn create_release(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        body: &str,
+        prerelease: bool,
+    ) -> Result<(), Error> {
+        self.api
+            .create_release(tag, target, tag.as_str(), body, prerelease)
+            .map(|_| ())
+    }
+    fn published_record(
+        &self,
+        tag: &Tag,
+        _target: &ObjectId,
+        prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
+        self.api.published_record(tag, prerelease)
+    }
+    fn tag_at(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
+        self.check_tag(tag, target)
+    }
+    fn create_annotated_tag(&self, tag: &Tag, target: &ObjectId) -> Result<(), Error> {
+        #[derive(Deserialize)]
+        struct Created {
+            sha: String,
+        }
+        let object: Created = self.api.request("POST", "/git/tags", Some(&json!({
+            "tag":tag.as_str(), "message":tag.as_str(), "object":target.as_str(), "type":"commit"
+        })))?;
+        let sha = ObjectId::new(&object.sha)?;
+        self.api.request::<Value>(
+            "POST",
+            "/git/refs",
+            Some(&json!({"ref":format!("refs/tags/{}", tag.as_str()),"sha":sha.as_str()})),
+        )?;
+        Ok(())
+    }
+}

@@ -1,6 +1,6 @@
 <!--
 Thanks for contributing! Please fill out the sections below.
-Title should follow Conventional Commits (e.g. "feat: add rate limiting").
+Title should follow Conventional Commits (e.g. "feat(cli): add the next command").
 -->
 
 ## Summary

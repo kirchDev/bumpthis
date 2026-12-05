@@ -17,7 +17,15 @@
       "Bash(pnpm format)",
       "Bash(pnpm format:fix)",
       "Bash(pnpm check)",
-      "Bash(pnpm check:fix)"
+      "Bash(pnpm check:fix)",
+      "Bash(pnpm cargo:fmt)",
+      "Bash(pnpm cargo:fmt:fix)",
+      "Bash(pnpm cargo:clippy)",
+      "Bash(pnpm cargo:test)",
+      "Bash(cargo fmt --all --check)",
+      "Bash(cargo fmt --all)",
+      "Bash(cargo clippy --all-targets -- -D warnings)",
+      "Bash(cargo test)"
     ],
     "deny": [
       "Bash(git push --force:*)",

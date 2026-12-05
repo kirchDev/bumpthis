@@ -1,0 +1,64 @@
+spec:
+  inputs:
+    version:
+      description: Exact bumpthis OCI version tag, without a leading v (use _ for SemVer build metadata).
+      regex: '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(_[0-9A-Za-z.-]+)?$'
+    image:
+      description: Repository containing the bumpthis image, without a tag.
+      default: ghcr.io/kirchdev/bumpthis
+    command:
+      description: Start with the CLI subcommand, followed by any flags or arguments.
+      default: next
+---
+bumpthis:
+  image:
+    name: '$[[ inputs.image ]]:$[[ inputs.version ]]'
+    entrypoint: ['']
+  variables:
+    GIT_DEPTH: '0'
+    GIT_FETCH_EXTRA_FLAGS: '--prune --tags'
+    BUMPTHIS_COMMAND:
+      value: '$[[ inputs.command ]]'
+      expand: false
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - |
+      python3 -I - <<'PYTHON'
+      import json
+      import os
+      from pathlib import Path
+      import re
+      import shlex
+      import subprocess
+      import sys
+
+      report = Path(".bumpthis-gitlab.env")
+      report.unlink(missing_ok=True)
+      args = shlex.split(os.environ["BUMPTHIS_COMMAND"])
+      if not args:
+          sys.exit("command must contain a bumpthis subcommand")
+      if args[0] != "next":
+          os.execvp("bumpthis", ["bumpthis", *args])
+      if "--json" not in args:
+          args.append("--json")
+      result = subprocess.run(["bumpthis", *args], stdout=subprocess.PIPE)
+      sys.stdout.buffer.write(result.stdout)
+      if result.returncode:
+          sys.exit(128 - result.returncode if result.returncode < 0 else result.returncode)
+
+      doc = json.loads(result.stdout)
+      if doc["schemaVersion"] != 1 or doc["command"] != "next" or doc["ok"] is not True:
+          sys.exit("expected a successful version 1 next result")
+      data = doc["data"]
+      pending, version, bump = data["pending"], data["nextVersion"], data["bump"]
+      if pending is False and version is None and bump == "none":
+          version = ""
+      elif not (pending is True and isinstance(version, str)
+                and re.fullmatch(r"[A-Za-z0-9.+-]+", version) and bump in ("major", "minor", "patch")):
+          sys.exit("invalid prediction in next result")
+      report.write_text(f"BUMPTHIS_PENDING={str(pending).lower()}\n"
+                        f"BUMPTHIS_NEXT_VERSION={version}\nBUMPTHIS_BUMP={bump}\n", encoding="utf-8")
+      PYTHON
+  artifacts:
+    reports:
+      dotenv: .bumpthis-gitlab.env

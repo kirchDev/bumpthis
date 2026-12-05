@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Publish CLI binaries
+
+on:
+  workflow_call:
+    inputs:
+      release-json:
+        description: Successful bumpthis release --json output for this repository
+        type: string
+        required: true
+    outputs:
+      cli-tag:
+        description: Verified CLI tag, empty for a library-only release
+        value: ${{ jobs.select.outputs.cli-tag }}
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      cli-tag: ${{ steps.select.outputs.cli-tag }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          RELEASE_JSON: ${{ inputs.release-json }}
+        shell: bash
+        run: python3 scripts/release-cli-tag.py <<< "$RELEASE_JSON" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    needs: select
+    if: needs.select.outputs.cli-tag != ''
+    concurrency: bumpthis-binaries-${{ needs.select.outputs.cli-tag }}
+    permissions:
+      contents: write
+    uses: kirchDev/workflows/.github/workflows/_publish-rust-binaries.yml@3995195beb58b6c51fd5c03dea29fdf99cad488a # v0.22.0
+    with:
+      tag-name: ${{ needs.select.outputs.cli-tag }}
+      working-directory: crates/cli

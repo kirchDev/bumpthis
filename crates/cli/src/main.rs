@@ -1,0 +1,224 @@
+//! The `bumpthis` command-line interface.
+
+mod api_check;
+mod changelog;
+mod components;
+mod doctor;
+mod explain;
+mod impact;
+mod init;
+mod lint;
+mod next;
+mod notes;
+mod output;
+mod prediction;
+mod release;
+mod release_pr;
+mod repository;
+mod summary;
+mod tui;
+mod update_versions;
+
+use bumpthis_core::{Diagnostic, Location};
+use clap::{
+    Parser, Subcommand,
+    error::{ContextKind, ErrorKind},
+};
+use std::process::ExitCode;
+
+/// Predicts and explains the next release version from Conventional Commits.
+#[derive(Parser)]
+#[command(name = "bumpthis", version, about)]
+struct Cli {
+    /// Print the result as one versioned JSON document.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Review pending releases and confirm the next release step interactively.
+    Tui(tui::Args),
+    /// Tag and publish the verified merge of a managed release pull request.
+    Release(release::Args),
+    /// Open, refresh or close the managed release pull request.
+    ReleasePr(release_pr::Args),
+    /// Preview and write native release configuration for this repository.
+    Init(init::Args),
+    /// Update and stage release manifests and their internal dependencies.
+    UpdateVersions(update_versions::Args),
+    /// Serve read-only tools over MCP on stdin and stdout.
+    Mcp,
+    /// Predict the next release version and bump kind.
+    Next(next::Args),
+    /// Forecast a squash commit from a JSON message and changed paths on stdin.
+    Impact(impact::Args),
+    /// Preview the pending release notes as Markdown.
+    Changelog(changelog::ChangelogArgs),
+    /// List current and predicted versions for all components.
+    Components(components::Args),
+    /// Show how each unreleased commit contributes to the next version.
+    Explain(notes::Args),
+    /// Check a PR title or commit message and report its prospective bump.
+    Lint(lint::Args),
+    /// Diagnose release tags, history, configuration and unreleased commits.
+    Doctor(repository::RepositoryArgs),
+}
+
+fn failure(command: &str, diagnostic: Diagnostic, json: bool) -> ExitCode {
+    if json {
+        output::failure(command, &diagnostic);
+    } else {
+        eprintln!("{diagnostic}");
+    }
+    ExitCode::from(2)
+}
+
+fn main() -> ExitCode {
+    let mut args: Vec<_> = std::env::args_os().collect();
+    // clap's built-in help subcommand treats trailing flags as subcommand names.
+    // Read the global output mode even if parsing exits early (help or errors).
+    let json_flag = args
+        .iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .position(|arg| arg == "--json");
+    if let Some(position) = json_flag {
+        args[1..=position + 1].rotate_right(1);
+    }
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(error) => {
+            let json = json_flag.is_some();
+            if !error.use_stderr() {
+                if json {
+                    let data = match error.kind() {
+                        ErrorKind::DisplayVersion => {
+                            serde_json::json!({"version": env!("CARGO_PKG_VERSION")})
+                        }
+                        _ => serde_json::json!({"help": error.to_string()}),
+                    };
+                    output::success("bumpthis", data);
+                    return ExitCode::SUCCESS;
+                }
+                error.exit();
+            }
+            let argument = error
+                .get(ContextKind::InvalidArg)
+                .or_else(|| error.get(ContextKind::InvalidSubcommand));
+            let message = match argument {
+                Some(arg) => format!("{}: {arg}", error.kind()),
+                None => error.kind().to_string(),
+            };
+            let diagnostic = Diagnostic::new(
+                "cli.invalid_arguments",
+                message,
+                "Run `bumpthis --help` to see the supported arguments.",
+            )
+            .at(Location::Command("bumpthis".into()));
+            return failure("bumpthis", diagnostic, json);
+        }
+    };
+    match cli.command {
+        Some(Command::Tui(args)) => match tui::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("tui", error, cli.json),
+        },
+        Some(Command::Release(args)) => match release::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("release", error, cli.json),
+        },
+        Some(Command::ReleasePr(args)) => match release_pr::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("release-pr", error, cli.json),
+        },
+        Some(Command::Init(args)) => match init::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("init", error, cli.json),
+        },
+        Some(Command::UpdateVersions(args)) => match update_versions::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("update-versions", error, cli.json),
+        },
+        Some(Command::Impact(args)) => match impact::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("impact", error, cli.json),
+        },
+        Some(Command::Changelog(args)) => match changelog::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("changelog", error, cli.json),
+        },
+        Some(Command::Components(args)) => match components::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("components", error, cli.json),
+        },
+        Some(Command::Next(args)) => match next::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("next", error, cli.json),
+        },
+        Some(Command::Lint(args)) => match lint::run(args, cli.json) {
+            Ok(status) => status,
+            Err(error) => failure("lint", error, cli.json),
+        },
+        Some(Command::Doctor(args)) => match doctor::run(args, cli.json) {
+            Ok(status) => status,
+            Err(error) => failure("doctor", error, cli.json),
+        },
+        Some(Command::Explain(args)) => match explain::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("explain", error, cli.json),
+        },
+        Some(Command::Mcp) => match bumpthis_mcp::serve_tools(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+            &[
+                bumpthis_mcp::next_build_tool(&|request| next::document(request.into())),
+                bumpthis_mcp::explain_tool(&|path| {
+                    explain::document(
+                        repository::RepositoryArgs {
+                            config_source: None,
+                            path,
+                            component: None,
+                            maintenance: repository::LineArgs::default(),
+                        }
+                        .into(),
+                    )
+                }),
+                bumpthis_mcp::lint_tool(&|request, title| lint::document(request.into(), title)),
+                bumpthis_mcp::impact_tool(&impact::document),
+                bumpthis_mcp::doctor_tool(&|request| doctor::document(request.into())),
+                bumpthis_mcp::list_components_tool(&components::document),
+                bumpthis_mcp::preview_changelog_tool(&|request| {
+                    changelog::document(request.into())
+                }),
+            ],
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("MCP transport failed: {error}");
+                ExitCode::from(2)
+            }
+        },
+        None => {
+            if cli.json {
+                output::success("bumpthis", serde_json::json!({}));
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::Cli;
+
+    #[test]
+    fn command_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+}

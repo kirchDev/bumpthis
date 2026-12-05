@@ -25,6 +25,14 @@
 #   "rm -r -f /" and "redis-cli FlushAll" are not, and enumerating permutations
 #   never ends. Both files list the same spellings — that parity is what
 #   pnpm check:policy proves; it is not a claim that the set is complete.
+#
+# There is no "allow" counterpart to the allow list in .claude/settings.json,
+# on purpose. A Claude entry without ":*" matches one exact command, so
+# "Bash(cargo test)" allows `cargo test` and nothing longer. A prefix_rule
+# always matches open-endedly: ["cargo", "test"] would also allow
+# `cargo test --config 'target.<triple>.runner="…"'`, which runs any program —
+# exactly the kind of rule that voids the block list. The gate commands
+# therefore prompt under Codex.
 
 # ─────────────────────────── git: work and history ───────────────────────────
 
@@ -120,7 +128,7 @@ prefix_rule(
     pattern = ["gh", ["repo", "release", "secret"], "delete"],
     decision = "forbidden",
     justification = "Deletes remote resources; a repo takes issues and PRs with it",
-    match = ["gh repo delete TitusKirch/scaffold", "gh release delete v1.0.0"],
+    match = ["gh repo delete kirchDev/bumpthis", "gh release delete v1.0.0"],
     not_match = ["gh repo view", "gh release list"],
 )
 
