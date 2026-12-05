@@ -136,6 +136,8 @@ pub struct CommitDecision<Id> {
     pub revert_target: Option<Id>,
     /// Direct revert that removed this contribution from the pending release.
     pub cancelled_by: Option<Id>,
+    /// Whether a release instruction carried by this commit survives later reversals.
+    pub instructions_active: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +188,7 @@ pub fn bump<Id>(
             rule,
             revert_target: None,
             cancelled_by: None,
+            instructions_active: true,
         });
     }
     report

@@ -548,7 +548,8 @@ fn scoped_footer_and_proposed_revert_match_committed_history() {
             .iter()
             .all(|r| r["afterNextVersion"] == "3.0.0")
     );
-    let revert = format!("revert: {}", repo.git(&["rev-parse", "HEAD"]));
+    let original = repo.git(&["rev-parse", "HEAD"]);
+    let revert = format!("revert: {original}");
     let undo = versions(&revert);
     repo.git(&["rm", "web/file"]);
     repo.commit(&revert);
@@ -559,6 +560,89 @@ fn scoped_footer_and_proposed_revert_match_committed_history() {
             .iter()
             .all(|r| r["afterNextVersion"].is_null())
     );
+
+    let restore_file = || {
+        std::fs::create_dir_all(repo.0.join("web")).unwrap();
+        std::fs::write(repo.0.join("web/file"), "menu").unwrap();
+        repo.git(&["add", "web/file"]);
+    };
+    let restore = format!("revert: {}", repo.git(&["rev-parse", "HEAD"]));
+    restore_file();
+    repo.commit(&restore);
+
+    let rollback = format!(
+        "revert: {original}\n\nBEGIN_RELEASE_NOTES\nRoll back the menu.\nEND_RELEASE_NOTES\n\nRelease-As: 2.0.0\nRelease-Component: api"
+    );
+    let planned = versions(&rollback);
+    repo.git(&["rm", "web/file"]);
+    repo.commit(&rollback);
+    compare(&planned);
+    let web_notes = || {
+        let out = repo.run("changelog", &["--component", "web", "--json"]);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["markdown"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        planned
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["beforeNextVersion"] == "3.0.0" && row["afterNextVersion"] == "2.0.0")
+    );
+    assert!(web_notes().contains("Roll back the menu."));
+
+    let reapply = format!("revert: {}", repo.git(&["rev-parse", "HEAD"]));
+    let planned = versions(&reapply);
+    restore_file();
+    repo.commit(&reapply);
+    compare(&planned);
+    assert!(
+        planned
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["beforeNextVersion"] == "2.0.0" && row["afterNextVersion"] == "3.0.0")
+    );
+    assert!(!web_notes().contains("Roll back the menu."));
+    let doctor = repo.run("doctor", &["--component", "web", "--json"]);
+    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert!(
+        report["data"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["code"] != "doctor.conflicting_release_as")
+    );
+}
+
+#[test]
+fn revert_instructions_apply_to_a_new_recipient_with_no_original_change() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.web]\n[components.sdk]\n",
+    )
+    .unwrap();
+    std::fs::create_dir(repo.0.join("web")).unwrap();
+    std::fs::write(repo.0.join("web/file"), "menu").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: menu");
+    let rollback = format!(
+        "revert: {}\n\nRelease-As: 2.0.0\nRelease-Component: sdk",
+        repo.git(&["rev-parse", "HEAD"])
+    );
+    let preview = impact(&repo, &rollback, &["web/file"]);
+    repo.git(&["rm", "web/file"]);
+    repo.commit(&rollback);
+    let sdk = repo.run("next", &["--json", "--component", "sdk"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&sdk.stdout).unwrap()["data"]["nextVersion"],
+        "2.0.0"
+    );
+    assert_eq!(preview[0]["name"], "sdk");
+    assert_eq!(preview[0]["afterNextVersion"], "2.0.0");
 }
 
 #[test]

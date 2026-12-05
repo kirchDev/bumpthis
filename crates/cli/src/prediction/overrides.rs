@@ -36,13 +36,7 @@ impl Overrides {
         let mut result = Self::default();
         let mut versions = BTreeSet::new();
         for (commit, decision) in state.commits.iter().zip(&report.commits) {
-            if matches!(
-                decision.rule,
-                Rule::Cancelled
-                    | Rule::RevertInRange
-                    | Rule::RevertNoEffect
-                    | Rule::UnresolvedRevert
-            ) {
+            if !decision.instructions_active {
                 continue;
             }
             if let Some(value) = commit.release_as.as_deref() {

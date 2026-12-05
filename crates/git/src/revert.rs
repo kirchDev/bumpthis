@@ -169,7 +169,17 @@ impl ReleaseState {
                     HistoryEffect::IgnoredMerge
                 }
                 _ => match &c.revert {
-                    Some(target) => HistoryEffect::Revert(target.clone()),
+                    Some(target) => {
+                        let blocks = bumpthis_core::overrides::Blocks::parse(&c.message);
+                        if c.release_as.is_some()
+                            || blocks.replacements.is_some()
+                            || !blocks.notes.is_empty()
+                        {
+                            HistoryEffect::RevertWithInstructions(target.clone())
+                        } else {
+                            HistoryEffect::Revert(target.clone())
+                        }
+                    }
                     None if c.kind == CommitKind::OverrideOnly => HistoryEffect::OverrideOnly,
                     None => HistoryEffect::Ordinary,
                 },

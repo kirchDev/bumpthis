@@ -21,14 +21,21 @@ pub enum HistoryEffect<Id> {
     IgnoredMerge,
     OverrideOnly,
     Revert(RevertTarget<Id>),
+    /// A revert that also carries its own release instruction for this component.
+    RevertWithInstructions(RevertTarget<Id>),
 }
 
 /// The original contribution and its current chain of successful reversals.
 /// Actions at the same depth parity as the tip have an active effect.
-#[derive(Default)]
 struct Chain {
-    original: Option<usize>,
+    original: Origin,
     actions: Vec<usize>,
+}
+
+enum Origin {
+    Change(usize),
+    RevertInstructions(usize),
+    Released,
 }
 
 #[derive(Clone, Copy)]
@@ -66,30 +73,38 @@ pub fn bump_history<Id: Ord + Clone>(
     let mut positions = BTreeMap::<Id, Vec<Position>>::new();
     for (i, effect) in effects.into_iter().enumerate() {
         let c = &mut report.commits[i];
+        let origin = match effect {
+            HistoryEffect::Revert(_) => None,
+            HistoryEffect::RevertWithInstructions(_) => Some(Origin::RevertInstructions(i)),
+            _ => Some(Origin::Change(i)),
+        };
+        // A rollback can both reverse an older contribution and introduce new
+        // instructions. Later reverts must be able to reverse each independently.
+        if let Some(original) = origin {
+            positions.insert(
+                c.id.clone(),
+                vec![Position {
+                    chain: chains.len(),
+                    depth: 0,
+                }],
+            );
+            chains.push(Chain {
+                original,
+                actions: Vec::new(),
+            });
+        }
         let target = match effect {
-            HistoryEffect::Ordinary | HistoryEffect::IgnoredMerge | HistoryEffect::OverrideOnly => {
-                if !matches!(effect, HistoryEffect::Ordinary) {
-                    c.rule = if matches!(effect, HistoryEffect::OverrideOnly) {
-                        Rule::OverrideOnly
-                    } else {
-                        Rule::IgnoredMerge
-                    };
-                    c.bump = Bump::None;
-                }
-                positions.insert(
-                    c.id.clone(),
-                    vec![Position {
-                        chain: chains.len(),
-                        depth: 0,
-                    }],
-                );
-                chains.push(Chain {
-                    original: Some(i),
-                    actions: Vec::new(),
-                });
+            HistoryEffect::Ordinary => continue,
+            HistoryEffect::IgnoredMerge | HistoryEffect::OverrideOnly => {
+                c.rule = if matches!(effect, HistoryEffect::OverrideOnly) {
+                    Rule::OverrideOnly
+                } else {
+                    Rule::IgnoredMerge
+                };
+                c.bump = Bump::None;
                 continue;
             }
-            HistoryEffect::Revert(target) => target,
+            HistoryEffect::Revert(target) | HistoryEffect::RevertWithInstructions(target) => target,
         };
 
         c.bump = Bump::None;
@@ -100,7 +115,10 @@ pub fn bump_history<Id: Ord + Clone>(
             }
             RevertTarget::Released(id) => {
                 positions.entry(id.clone()).or_insert_with(|| {
-                    chains.push(Chain::default());
+                    chains.push(Chain {
+                        original: Origin::Released,
+                        actions: Vec::new(),
+                    });
                     vec![Position {
                         chain: chains.len() - 1,
                         depth: 0,
@@ -141,28 +159,29 @@ pub fn bump_history<Id: Ord + Clone>(
             }
         }
 
-        let mut reversed = Vec::new();
         for (index, depth) in depths {
             let chain = &mut chains[index];
             if !chain.active(depth) {
                 continue;
             }
             // Reverting an older active action supersedes its restored suffix.
-            if chain.original.is_none() && chain.actions.len() % 2 == 1 {
+            if matches!(chain.original, Origin::Released) && chain.actions.len() % 2 == 1 {
                 let patch = chain.actions[0];
                 report.commits[patch].rule = Rule::Cancelled;
                 report.commits[patch].cancelled_by = Some(report.commits[i].id.clone());
             }
             chain.actions.truncate(depth);
             chain.actions.push(i);
-            reversed.push(Position {
-                chain: index,
-                depth: depth + 1,
-            });
-        }
-        if !reversed.is_empty() {
-            report.commits[i].rule = Rule::RevertInRange;
-            positions.insert(report.commits[i].id.clone(), reversed);
+            if !matches!(chain.original, Origin::RevertInstructions(_)) {
+                report.commits[i].rule = Rule::RevertInRange;
+            }
+            positions
+                .entry(report.commits[i].id.clone())
+                .or_default()
+                .push(Position {
+                    chain: index,
+                    depth: depth + 1,
+                });
         }
     }
 
@@ -171,17 +190,23 @@ pub fn bump_history<Id: Ord + Clone>(
             continue;
         }
         let revert = chain.actions[0];
-        if let Some(original) = chain.original {
-            report.commits[original].rule = Rule::Cancelled;
-            report.commits[original].bump = Bump::None;
-            report.commits[original].cancelled_by = Some(report.commits[revert].id.clone());
-        } else {
-            // The original was already released. Only its surviving rollback
-            // contributes a new patch and an entry in this release.
-            let patch = &mut report.commits[revert];
-            patch.rule = Rule::RevertReleased;
-            patch.bump = Bump::Patch;
-            patch.cancelled_by = None;
+        match chain.original {
+            Origin::Change(original) => {
+                report.commits[original].rule = Rule::Cancelled;
+                report.commits[original].bump = Bump::None;
+                report.commits[original].instructions_active = false;
+                report.commits[original].cancelled_by = Some(report.commits[revert].id.clone());
+            }
+            Origin::RevertInstructions(carrier) => {
+                report.commits[carrier].instructions_active = false
+            }
+            Origin::Released => {
+                // Only the surviving rollback of an already released change contributes a patch.
+                let patch = &mut report.commits[revert];
+                patch.rule = Rule::RevertReleased;
+                patch.bump = Bump::Patch;
+                patch.cancelled_by = None;
+            }
         }
     }
     report.bump = report
