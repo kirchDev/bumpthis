@@ -1,0 +1,554 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "bumpthis CLI output, major version 1",
+  "type": "object",
+  "required": ["schemaVersion", "command", "ok"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "command": {
+      "type": "string"
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "if": {
+    "properties": {
+      "ok": {
+        "const": false
+      }
+    }
+  },
+  "then": {
+    "required": ["error"],
+    "properties": {
+      "error": {
+        "$ref": "#/definitions/diagnostic"
+      },
+      "data": false
+    }
+  },
+  "else": {
+    "required": ["data"],
+    "properties": {
+      "error": false
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "command": { "const": "init" },
+          "data": {
+            "type": "object",
+            "required": ["path", "contents"],
+            "properties": {
+              "path": { "type": "string" },
+              "contents": { "type": "string" }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": { "const": "release" },
+          "data": {
+            "type": "object",
+            "required": ["number", "commit", "tags"],
+            "properties": {
+              "number": { "type": "integer" },
+              "commit": { "type": "string" },
+              "tags": { "type": "array", "items": { "type": "string" } },
+              "notifications": {
+                "type": "object",
+                "additionalProperties": {
+                  "enum": ["sent", "failed", "unknown", "skipped"]
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": { "const": "release-pr" },
+          "data": {
+            "type": "object",
+            "required": ["state", "number", "target", "branch"],
+            "properties": {
+              "state": { "enum": ["open", "closed", "idle"] },
+              "number": { "type": ["integer", "null"] },
+              "target": { "type": "string" },
+              "branch": { "type": "string" }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": { "const": "impact" },
+          "data": {
+            "type": "object",
+            "required": ["components"],
+            "properties": {
+              "components": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "bump",
+                    "beforeNextVersion",
+                    "afterNextVersion"
+                  ],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "bump": { "$ref": "#/definitions/bump" },
+                    "beforeNextVersion": { "type": ["string", "null"] },
+                    "afterNextVersion": { "type": ["string", "null"] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": { "const": "update-versions" },
+          "data": {
+            "type": "object",
+            "required": ["files"],
+            "properties": {
+              "files": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": {
+            "const": "next"
+          },
+          "data": {
+            "allOf": [{ "$ref": "#/definitions/prediction" }],
+            "type": "object",
+            "properties": {
+              "apiCheck": {
+                "type": "object",
+                "required": ["status"],
+                "oneOf": [
+                  { "properties": { "status": { "const": "ok" } } },
+                  {
+                    "required": ["claimed", "detected"],
+                    "properties": {
+                      "status": { "const": "warning" },
+                      "claimed": { "$ref": "#/definitions/bump" },
+                      "detected": { "$ref": "#/definitions/bump" }
+                    }
+                  },
+                  {
+                    "required": ["diagnostic"],
+                    "properties": {
+                      "status": { "const": "unavailable" },
+                      "diagnostic": { "$ref": "#/definitions/diagnostic" }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": {
+            "const": "components"
+          },
+          "data": {
+            "type": "object",
+            "required": ["components", "unassignedPaths"],
+            "properties": {
+              "components": {
+                "type": "array",
+                "items": {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/prediction"
+                    }
+                  ],
+                  "type": "object",
+                  "required": ["name"],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "releasePlan": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["group", "nextVersion", "members"],
+                  "properties": {
+                    "group": { "type": "string" },
+                    "nextVersion": { "type": "string" },
+                    "members": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object",
+                        "required": ["component", "tag"],
+                        "properties": {
+                          "component": { "type": "string" },
+                          "tag": { "type": "string" }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "unassignedPaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": {
+            "const": "bumpthis"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "help": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": { "const": "changelog" },
+          "data": { "$ref": "#/definitions/changelog" }
+        }
+      },
+      {
+        "properties": {
+          "command": {
+            "const": "explain"
+          },
+          "data": {
+            "$ref": "#/definitions/explanation"
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": {
+            "const": "doctor"
+          },
+          "data": {
+            "allOf": [{ "$ref": "#/definitions/check" }],
+            "type": "object",
+            "properties": {
+              "information": { "type": "array", "items": { "type": "string" } },
+              "unavailable": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": {
+            "const": "lint"
+          },
+          "data": {
+            "$ref": "#/definitions/lint"
+          }
+        }
+      }
+    ]
+  },
+  "definitions": {
+    "prediction": {
+      "type": "object",
+      "required": ["currentVersion", "nextVersion", "pending", "bump"],
+      "properties": {
+        "currentVersion": {
+          "type": "string"
+        },
+        "overrides": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "pending": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "pending": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "nextVersion": {
+            "type": "string"
+          },
+          "bump": {
+            "enum": ["patch", "minor", "major"]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "nextVersion": {
+            "type": "null"
+          },
+          "bump": {
+            "const": "none"
+          }
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["code", "message", "suggestion"],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "suggestion": {
+          "type": "string"
+        },
+        "location": {
+          "type": "object",
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": {
+              "enum": ["file", "tag", "commit", "command", "repository"]
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "changelog": {
+      "allOf": [{ "$ref": "#/definitions/prediction" }],
+      "type": "object",
+      "required": ["markdown", "entries"],
+      "properties": {
+        "markdown": { "type": "string" },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "section", "scope", "subject"],
+            "properties": {
+              "id": { "type": "string" },
+              "pullRequest": { "type": "integer", "minimum": 1 },
+              "section": { "type": "string" },
+              "author": { "type": "string" },
+              "commitUrl": { "type": "string" },
+              "issues": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["number", "url"],
+                  "properties": {
+                    "number": { "type": "integer", "minimum": 1 },
+                    "url": { "type": "string" }
+                  }
+                }
+              },
+              "scope": { "type": ["string", "null"] },
+              "subject": { "type": "string" }
+            }
+          }
+        }
+      },
+      "if": { "properties": { "pending": { "const": false } } },
+      "then": {
+        "properties": { "entries": { "type": "array", "maxItems": 0 } }
+      }
+    },
+    "explanation": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/prediction"
+        }
+      ],
+      "type": "object",
+      "required": ["commits", "decidingCommit"],
+      "properties": {
+        "decidingMember": { "type": "string" },
+        "dependencyPaths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "items": { "type": "string" },
+            "uniqueItems": true
+          }
+        },
+        "detection": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "shortId",
+              "subject",
+              "bump",
+              "rule",
+              "conventional"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "shortId": {
+                "type": "string"
+              },
+              "pullRequest": { "type": ["integer", "null"], "minimum": 1 },
+              "strategy": { "enum": ["merge", "squash", "rebase", "unknown"] },
+              "evidence": { "type": "string" },
+              "subject": {
+                "type": "string"
+              },
+              "bump": {
+                "$ref": "#/definitions/bump"
+              },
+              "rule": {
+                "type": "string"
+              },
+              "conventional": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "pending": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "anyOf": [
+          { "properties": { "decidingCommit": { "type": "string" } } },
+          {
+            "required": ["dependencyPaths"],
+            "properties": { "decidingCommit": { "type": "null" } }
+          }
+        ]
+      },
+      "else": {
+        "properties": {
+          "decidingCommit": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "bump": {
+      "enum": ["none", "patch", "minor", "major"]
+    },
+    "check": {
+      "type": "object",
+      "required": ["findings"],
+      "properties": {
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/diagnostic"
+          }
+        }
+      }
+    },
+    "lint": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/check"
+        }
+      ],
+      "type": "object",
+      "required": ["valid"],
+      "properties": {
+        "valid": {
+          "type": "boolean"
+        },
+        "bump": {
+          "$ref": "#/definitions/bump"
+        },
+        "preOneBump": {
+          "$ref": "#/definitions/bump"
+        },
+        "stableBump": {
+          "$ref": "#/definitions/bump"
+        }
+      },
+      "if": {
+        "properties": {
+          "valid": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "oneOf": [
+          {
+            "required": ["bump"],
+            "properties": {
+              "preOneBump": false,
+              "stableBump": false
+            }
+          },
+          {
+            "required": ["preOneBump", "stableBump"],
+            "properties": {
+              "bump": false
+            }
+          }
+        ]
+      },
+      "else": {
+        "properties": {
+          "findings": {
+            "type": "array",
+            "minItems": 1
+          },
+          "bump": false,
+          "preOneBump": false,
+          "stableBump": false
+        }
+      }
+    }
+  }
+}

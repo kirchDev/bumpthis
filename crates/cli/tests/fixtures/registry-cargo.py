@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Use Cargo to package the scratch crate and capture its publication locally."""
+import hashlib
+import json
+import os
+import sys
+import tarfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+args = sys.argv[1:]
+assert args[args.index("--registry") + 1] == "crates-io"
+if args[0] == "package":
+    os.environ["CARGO_NET_OFFLINE"] = "true"
+    os.environ["PATH"] = os.environ["PATH"].split(os.pathsep, 1)[1]
+    os.execvp("cargo", ["cargo", *args])
+assert args[0] == "publish"
+archive = Path(args[args.index("--target-dir") + 1]) / "package/fixture-crate-0.1.0.crate"
+with tarfile.open(archive) as crate:
+    vcs = json.load(crate.extractfile("fixture-crate-0.1.0/.cargo_vcs_info.json"))
+    assert vcs["git"]["sha1"] == json.loads((root / "pull.json").read_text())["merge_commit_sha"]
+    assert crate.extractfile("fixture-crate-0.1.0/src/lib.rs").read() == b"pub const VALUE: u8 = 44;\n"
+with (root / "crate-record").open("x") as record:
+    json.dump({"version": {"crate":"fixture-crate", "num":"0.1.0",
+                           "checksum": hashlib.sha256(archive.read_bytes()).hexdigest()}}, record)
+with (root / "crate-uploads").open("a") as log:
+    print(archive.name, file=log)

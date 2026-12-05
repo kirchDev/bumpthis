@@ -1,0 +1,209 @@
+//! Apply history instructions after the revert resolver has decided which
+//! physical commits survive. Each replacement still belongs to its carrier.
+use std::collections::{BTreeMap, BTreeSet};
+
+use bumpthis_config::{Component, Config};
+use bumpthis_core::{
+    Bump, BumpReport, CommitDecision, Diagnostic, Location, Rule, StableVersion, bump,
+    overrides::Blocks, parse,
+};
+use bumpthis_git::{Commit, CommitKind, ReleaseState};
+
+#[derive(Clone)]
+pub struct ForcedVersion {
+    pub version: StableVersion,
+    pub source: String,
+}
+
+#[derive(Default)]
+pub struct Overrides {
+    pub evidence: Vec<String>,
+    pub notes: Vec<String>,
+    pub forced: Option<ForcedVersion>,
+    pub conflict: bool,
+    pub replacements: BTreeMap<String, Vec<CommitDecision<String>>>,
+    pub rendered: Option<BumpReport<String>>,
+}
+
+impl Overrides {
+    pub fn apply(
+        state: &ReleaseState,
+        report: &mut BumpReport<String>,
+        config: &Config,
+        component: Option<&Component>,
+        current: &StableVersion,
+    ) -> Result<Self, Diagnostic> {
+        let mut result = Self::default();
+        let mut versions = BTreeSet::new();
+        for (commit, decision) in state.commits.iter().zip(&report.commits) {
+            if !decision.instructions_active {
+                continue;
+            }
+            if let Some(value) = commit.release_as.as_deref() {
+                let version = StableVersion::parse(value).ok_or_else(|| {
+                    Diagnostic::new(
+                        "release.invalid_override",
+                        format!("Invalid Release-As '{value}' in {}.", commit.short_id),
+                        "Use a stable version such as Release-As: 2.0.0, or revert this commit.",
+                    )
+                    .at(Location::Commit(commit.id.clone()))
+                })?;
+                result.add_version(version, &commit.id, state)?;
+                versions.insert(value.to_owned());
+            }
+            if commit.kind == CommitKind::OverrideOnly {
+                continue;
+            }
+            let blocks = Blocks::parse(&commit.message);
+            if blocks.replacements.is_none() && blocks.notes.is_empty() {
+                continue;
+            }
+            // Merge carriers are retained in every component for graph attribution.
+            // Their PR body belongs only to components changed by the merge or its members.
+            if component.is_some()
+                && matches!(
+                    commit.kind,
+                    CommitKind::Merge {
+                        resolution_change: false
+                    }
+                )
+                && !state.commits.iter().any(|member| {
+                    member.id != commit.id
+                        && member.kind != CommitKind::OverrideOnly
+                        && same_contribution(state, commit, member)
+                })
+            {
+                continue;
+            }
+            if let Some(lines) = blocks.replacements {
+                let mut parsed = Vec::new();
+                for line in &lines {
+                    let replacement = parse(line).map_err(|_| Diagnostic::new(
+                        "release.invalid_override", format!("Invalid commit override line '{line}' in {}.", commit.short_id),
+                        "Put one Conventional Commit header per line between BEGIN_COMMIT_OVERRIDE and END_COMMIT_OVERRIDE.",
+                    ).at(Location::Commit(commit.id.clone())))?;
+                    parsed.push((commit.id.clone(), Ok(replacement)));
+                }
+                let changes = bump(parsed, current.stage(), config.rules_for(component));
+                result.evidence.push(format!(
+                    "Commit override from {} replaces the generated entries with [{}].",
+                    commit.id,
+                    lines.join(", ")
+                ));
+                result
+                    .replacements
+                    .insert(commit.id.clone(), changes.commits);
+            }
+            for note in blocks.notes {
+                result
+                    .evidence
+                    .push(format!("Release notes from {}: {note}", commit.id));
+                result.notes.push(note);
+            }
+        }
+        if let Some(version) = component
+            .and_then(|c| c.release_as.as_ref())
+            .or(config.release_as.as_ref())
+        {
+            let source = if let Some(c) = component.filter(|c| c.release_as.is_some()) {
+                format!("components.{}.release-as", c.name)
+            } else {
+                "release-as configuration".into()
+            };
+            result.add_version(version.clone(), &source, state)?;
+            versions.insert(version.to_string());
+        }
+        result.conflict = versions.len() > 1;
+        if let Some(version) = &result.forced {
+            result.evidence.push(format!(
+                "Selected Release-As {} from {}.",
+                version.version, version.source
+            ));
+        }
+        if !result.replacements.is_empty() {
+            result.apply_replacements(state, report);
+        }
+        Ok(result)
+    }
+
+    fn add_version(
+        &mut self,
+        version: StableVersion,
+        source: &str,
+        state: &ReleaseState,
+    ) -> Result<(), Diagnostic> {
+        if let Some(last) = &state.last_release
+            && !version.precedence(&last.version).is_gt()
+        {
+            return Err(Diagnostic::new(
+                "release.invalid_override",
+                format!(
+                    "Release-As {version} from {source} must be higher than {} ({}).",
+                    last.version, last.tag
+                ),
+                "Revert the commit carrying the override or update the configuration, then use a stable version higher than the last release tag.",
+            ));
+        }
+        self.evidence
+            .push(format!("Release-As {version} from {source}."));
+        if self
+            .forced
+            .as_ref()
+            .is_none_or(|old| version.precedence(&old.version).is_gt())
+        {
+            self.forced = Some(ForcedVersion {
+                version,
+                source: source.into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn apply_replacements(&mut self, state: &ReleaseState, report: &mut BumpReport<String>) {
+        let carriers: Vec<_> = state
+            .commits
+            .iter()
+            .filter(|c| self.replacements.contains_key(&c.id))
+            .collect();
+        let mut rendered = Vec::new();
+        for (commit, decision) in state.commits.iter().zip(&mut report.commits) {
+            if let Some(entries) = self.replacements.get(&commit.id) {
+                decision.bump = entries.iter().map(|d| d.bump).max().unwrap_or_default();
+                decision.rule = Rule::CommitOverride;
+                rendered.extend(entries.iter().cloned());
+            } else if decision.cancelled_by.is_none()
+                && carriers
+                    .iter()
+                    .any(|carrier| same_contribution(state, carrier, commit))
+            {
+                decision.bump = Bump::None;
+                decision.rule = Rule::ReplacedByOverride;
+            } else {
+                rendered.push(decision.clone());
+            }
+        }
+        report.bump = report
+            .commits
+            .iter()
+            .map(|d| d.bump)
+            .max()
+            .unwrap_or_default();
+        self.rendered = Some(BumpReport {
+            bump: report.bump,
+            commits: rendered,
+        });
+    }
+}
+
+fn same_contribution(state: &ReleaseState, carrier: &Commit, member: &Commit) -> bool {
+    state.pull_requests.introducing_merge(&member.id) == Some(&carrier.id)
+        || state
+            .pull_requests
+            .entry(&carrier.id)
+            .is_some_and(|(number, _)| {
+                state
+                    .pull_requests
+                    .entry(&member.id)
+                    .is_some_and(|(n, _)| n == number)
+            })
+}

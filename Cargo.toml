@@ -2,9 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 
-# Every member sets `version` and `license` itself, as a literal: release-please's
-# cargo-workspace plugin rejects an inherited `version.workspace = true`, and the
-# licence is stated where each crate is published.
+# Each linked member declares its own literal package version and MIT license.
 [workspace.package]
 edition = "2024"
 repository = "https://github.com/kirchDev/bumpthis"

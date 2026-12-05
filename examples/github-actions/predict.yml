@@ -1,0 +1,25 @@
+name: Predict the next release
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  predict:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: prediction
+        uses: kirchDev/bumpthis@6bf6bfb61cbff8e8c395f63533bef60d1494eeb6
+        with:
+          version: v1.2.3 # Example only. Select an existing CLI release tag.
+
+      - if: steps.prediction.outputs.pending == 'true'
+        env:
+          NEXT_VERSION: ${{ steps.prediction.outputs.next-version }}
+          BUMP: ${{ steps.prediction.outputs.bump }}
+        run: printf 'Next release %s (%s)\n' "$NEXT_VERSION" "$BUMP"

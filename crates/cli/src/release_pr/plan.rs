@@ -1,0 +1,346 @@
+use crate::prediction::{BuildArgs, Prediction, component_predictions};
+use bumpthis_config::{Config, version_files};
+use bumpthis_core::{BuildChannel, CandidateChannel, Diagnostic, ReleaseVersion, UtcDate};
+use bumpthis_forge::ReleaseSnapshot;
+use bumpthis_git::{RootFile, manifest_sources, read_root_files};
+use std::{
+    collections::BTreeMap,
+    path::{Component, Path},
+};
+
+fn invalid(message: String) -> Diagnostic {
+    Diagnostic::new(
+        "release.changelog",
+        message,
+        "Choose distinct repository-relative changelog paths or set changelog-aggregation = 'by-component' for a shared file.",
+    )
+}
+
+pub(crate) fn destinations(config: &Config) -> Result<BTreeMap<String, String>, Diagnostic> {
+    let mut roots: BTreeMap<_, _> = config
+        .components
+        .iter()
+        .map(|(name, c)| (name.as_str(), c.path.as_path()))
+        .collect();
+    if roots.is_empty() {
+        roots.insert(".", Path::new("."));
+    }
+    if let Some(name) = config
+        .changelog_files
+        .keys()
+        .find(|name| !roots.contains_key(name.as_str()))
+    {
+        return Err(invalid(format!("Unknown changelog component '{name}'.")));
+    }
+    let mut used = std::collections::BTreeSet::new();
+    let mut files = BTreeMap::new();
+    for (name, root) in roots {
+        let path = config
+            .changelog_files
+            .get(name)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| root.join("CHANGELOG.md"));
+        let mut parts = Vec::new();
+        for part in path.components() {
+            match part {
+                Component::CurDir => (),
+                Component::Normal(value)
+                    if value
+                        .to_str()
+                        .is_some_and(|s| !s.eq_ignore_ascii_case(".git") && !s.contains('\\')) =>
+                {
+                    parts.push(value.to_str().unwrap())
+                }
+                _ => {
+                    return Err(invalid(format!(
+                        "Invalid changelog path '{}'.",
+                        path.display()
+                    )));
+                }
+            }
+        }
+        let path = parts.join("/");
+        if path.is_empty() {
+            return Err(invalid("Empty changelog path.".into()));
+        }
+        if !used.insert(path.clone()) && config.changelog_aggregation.is_none() {
+            return Err(invalid(format!(
+                "Shared changelog '{path}' needs an explicit aggregation rule."
+            )));
+        }
+        files.insert(name.into(), path);
+    }
+    Ok(files)
+}
+
+pub(crate) struct Plan {
+    config: Config,
+    pub predictions: BTreeMap<String, Prediction>,
+}
+
+impl Plan {
+    pub(super) fn load(
+        snapshot: &ReleaseSnapshot,
+        branch: &str,
+        date: &str,
+        channel: Option<&CandidateChannel>,
+    ) -> Result<Self, Diagnostic> {
+        let root = snapshot.path();
+        let target = snapshot.target.as_str();
+        let config = bumpthis_config::load_at_revision(root, target)?;
+        let line = config.branch_line(branch)?;
+        let build = BuildArgs {
+            date: Some(date.parse::<UtcDate>().map_err(|why| {
+                Diagnostic::new("release.invalid_date", why, "Supply --date YYYY-MM-DD.")
+            })?),
+            prerelease: channel.cloned().map(BuildChannel::Candidate),
+        };
+        let (mut predictions, _) = component_predictions(root, &config, line, None, &build)?;
+        let files = destinations(&config)?;
+        let mut published = Vec::new();
+        for (name, prediction) in &predictions {
+            prediction.check_line(line)?;
+            let Some(text) = prediction.version_text() else {
+                continue;
+            };
+            let path = &files[name];
+            if channel.is_none() {
+                require_stable_request(snapshot.path(), target, path, &config, name, prediction)?;
+                if let Some(head) = &snapshot.previous {
+                    require_stable_request(
+                        snapshot.path(),
+                        head.as_str(),
+                        path,
+                        &config,
+                        name,
+                        prediction,
+                    )?;
+                }
+            } else {
+                if prediction
+                    .state
+                    .version_tags
+                    .iter()
+                    .any(|(tag, _)| tag == text)
+                {
+                    published.push(name.clone());
+                    continue;
+                }
+                if latest_version(root, target, path, &config, name)?
+                    .as_ref()
+                    .is_some_and(|latest| latest.as_str() == text)
+                {
+                    return Err(Diagnostic::new(
+                        "release.unpublished_candidate",
+                        format!("Candidate {text} has already merged."),
+                        "Publish the merged candidate PR before preparing another candidate.",
+                    ));
+                }
+            }
+        }
+        for name in published {
+            predictions.remove(&name);
+        }
+        Ok(Self {
+            config,
+            predictions,
+        })
+    }
+}
+
+pub(super) fn edits(
+    snapshot: &ReleaseSnapshot,
+    plan: Plan,
+    date: &str,
+    owners: &[String],
+    summaries: &super::summaries::Summaries,
+) -> Result<BTreeMap<String, String>, Diagnostic> {
+    let root = snapshot.path();
+    let target = snapshot.target.as_str();
+    let Plan {
+        config,
+        predictions,
+    } = plan;
+    let files = destinations(&config)?;
+    let accepted = summaries.for_pending(
+        &predictions
+            .iter()
+            .filter(|(_, prediction)| prediction.version.is_some())
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+    )?;
+    let mut versions = BTreeMap::new();
+    let mut notes = BTreeMap::<&str, Vec<String>>::new();
+    for (name, prediction) in predictions {
+        let Some(text) = prediction.version_text() else {
+            continue;
+        };
+        let version = ReleaseVersion::parse(text).expect("stable or numbered candidate");
+        let path = &files[&name];
+        versions.insert(name.clone(), version.clone());
+        let date = prediction.note_date.as_deref().unwrap_or(date);
+        let heading = if config.changelog_aggregation.is_some() && name != "." {
+            format!("{name} {version} ({date})")
+        } else {
+            format!("{version} ({date})")
+        };
+        let mut section = crate::changelog::notes(&prediction, Some(&heading)).markdown;
+        summaries.apply(
+            snapshot,
+            path,
+            accepted.get(&name).copied(),
+            version.as_str(),
+            prediction.changelog.changelog_date_format.as_deref(),
+            &mut section,
+        )?;
+        notes.entry(path).or_default().push(section);
+    }
+    release_edits(root, target, &config, &versions, notes, Some(owners))
+}
+
+fn latest_version(
+    root: &Path,
+    revision: &str,
+    path: &str,
+    config: &Config,
+    name: &str,
+) -> Result<Option<ReleaseVersion>, Diagnostic> {
+    let Some(RootFile::Regular(bytes)) = read_root_files(root, revision, &[path])?.remove(path)
+    else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| invalid(format!("Invalid UTF-8 changelog at '{path}'.")))?;
+    latest_section_version(root, revision, path, text, config, name)
+}
+
+pub(crate) fn latest_section_version(
+    root: &Path,
+    revision: &str,
+    path: &str,
+    text: &str,
+    config: &Config,
+    name: &str,
+) -> Result<Option<ReleaseVersion>, Diagnostic> {
+    for (index, line) in text.lines().enumerate() {
+        let Some((label, date)) = line
+            .strip_prefix("# ")
+            .and_then(|line| line.strip_suffix(')'))
+            .and_then(|line| line.rsplit_once(" ("))
+        else {
+            continue;
+        };
+        let label = if config.changelog_aggregation.is_some() && name != "." {
+            label
+                .strip_prefix(name)
+                .and_then(|label| label.strip_prefix(' '))
+        } else {
+            Some(label)
+        };
+        let Some(version) = label.and_then(ReleaseVersion::parse) else {
+            continue;
+        };
+        if bumpthis_config::changelog::read_date(date, config.changelog_date_format(name)).is_none()
+        {
+            // The repository may have changed formats since it wrote this heading.
+            let origin = bumpthis_git::line_origin(root, revision, path, index + 1)?;
+            let historical = bumpthis_config::load_at_revision(root, &origin)?;
+            if bumpthis_config::changelog::read_date(date, historical.changelog_date_format(name))
+                .is_none()
+            {
+                continue;
+            }
+        }
+        return Ok(Some(version));
+    }
+    Ok(None)
+}
+
+fn require_stable_request(
+    root: &Path,
+    revision: &str,
+    path: &str,
+    config: &Config,
+    name: &str,
+    prediction: &crate::prediction::Prediction,
+) -> Result<(), Diagnostic> {
+    let current = prediction.state.last_release.as_ref();
+    let pending = |base: &bumpthis_core::StableVersion| {
+        current.is_none_or(|r| r.version.precedence(base).is_lt())
+    };
+    let latest = latest_version(root, revision, path, config, name)?;
+    if latest
+        .and_then(|v| v.candidate_base())
+        .as_ref()
+        .is_some_and(pending)
+        || prediction
+            .state
+            .version_tags
+            .iter()
+            .filter_map(|(v, _)| ReleaseVersion::parse(v)?.candidate_base())
+            .any(|base| pending(&base))
+    {
+        return Err(Diagnostic::new(
+            "release.promotion_required",
+            format!("Component '{name}' has an active candidate."),
+            "Choose --prerelease CHANNEL or --promote CANDIDATE_PR.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn release_edits(
+    root: &Path,
+    target: &str,
+    config: &Config,
+    component_versions: &BTreeMap<String, ReleaseVersion>,
+    notes: BTreeMap<&str, Vec<String>>,
+    owners: Option<&[String]>,
+) -> Result<BTreeMap<String, String>, Diagnostic> {
+    let mut versions = BTreeMap::new();
+    for (name, version) in component_versions {
+        let dir = config
+            .components
+            .get(name)
+            .map_or(Path::new("."), |c| c.path.as_path());
+        for manifest in version_files::package_manifests(root, target, dir)? {
+            versions.insert(manifest, version.clone());
+        }
+    }
+    if versions.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let formats = versions
+        .keys()
+        .filter_map(|path| path.rsplit('/').next())
+        .collect();
+    let mut sources = manifest_sources(root, target, &formats)?;
+    let mut edits = version_files::plan_versions(&sources, &versions, owners)?;
+    version_files::plan_lockfiles(root, target, &versions, &mut sources, &mut edits)?;
+    for (path, sections) in notes {
+        if sources.contains_key(path) || edits.contains_key(path) {
+            return Err(invalid(format!(
+                "Changelog '{path}' conflicts with a release manifest or lockfile."
+            )));
+        }
+        let mut text = sections.join("\n");
+        match read_root_files(root, target, &[path])?.remove(path) {
+            None => (),
+            Some(RootFile::Regular(bytes)) => {
+                let old = str::from_utf8(&bytes)
+                    .map_err(|_| invalid(format!("Changelog '{path}' is not UTF-8.")))?;
+                if !old.is_empty() {
+                    text.push('\n');
+                    text.push_str(old);
+                }
+            }
+            Some(RootFile::NonRegular) => {
+                return Err(invalid(format!(
+                    "Expected a regular changelog at '{path}'."
+                )));
+            }
+        }
+        edits.insert(path.into(), text);
+    }
+    Ok(edits)
+}

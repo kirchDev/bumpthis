@@ -1,0 +1,847 @@
+mod support;
+
+use std::fs;
+use support::Repo;
+
+fn repository(files: &[(&str, &str)]) -> Repo {
+    let repo = Repo::new();
+    for (name, body) in files {
+        let path = repo.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: add manifests");
+    repo
+}
+
+#[test]
+fn stages_literal_versions_without_reserializing_the_document() {
+    for (file, before, after) in [
+        (
+            "package.json",
+            "{ \"version\" : \"1.0.0\", \"name\":\"lib\", \"other\":\"1.0.0\" }",
+            "{ \"version\" : \"2.3.4\", \"name\":\"lib\", \"other\":\"1.0.0\" }",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\r\nname='lib'\r\nversion = '1.0.0' # shipped\r\n",
+            "[package]\r\nname='lib'\r\nversion = '2.3.4' # shipped\r\n",
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+            "[project]\nname='lib'\nversion='2.3.4'\n",
+        ),
+    ] {
+        let repo = repository(&[(file, before)]);
+        let result = repo.run("update-versions", &[&format!("{file}=2.3.4")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(file)).unwrap(), after);
+        assert_eq!(repo.git(&["show", &format!(":{file}")]), after.trim_end());
+    }
+}
+
+#[test]
+fn updates_internal_dependencies_in_unreleased_consumers() {
+    for (manifest, package, consumer, expected) in [
+        (
+            "package.json",
+            r#"{"name":"@org/lib","version":"1.0.0"}"#,
+            r#"{"dependencies":{"@org/lib":"workspace:^1.0.0","external":"^1.0.0"},"devDependencies":{"@org/lib":"file:../lib"},"peerDependencies":{"@org/lib":"~1.0.0"}}"#,
+            r#"{"dependencies":{"@org/lib":"workspace:^2.0.0","external":"^1.0.0"},"devDependencies":{"@org/lib":"file:../lib"},"peerDependencies":{"@org/lib":"~2.0.0"}}"#,
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname='lib'\nversion='1.0.0'\n",
+            "[package]\nname='app'\nversion='3.0.0'\n[target.'cfg(unix)'.dependencies]\nalias={ package='lib', path='../lib', version='=1.0.0' } # exact\n[build-dependencies]\nlib = { path = '../lib' }\n",
+            "[package]\nname='app'\nversion='3.0.0'\n[target.'cfg(unix)'.dependencies]\nalias={ package='lib', path='../lib', version='=2.0.0' } # exact\n[build-dependencies]\nlib = { path = '../lib' }\n",
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname='my-lib'\nversion='1.0.0'\n",
+            "[project]\nname='app'\nversion='3.0.0'\ndependencies=[\"My_Lib[cli] == 1.0.0 ; python_version > '3.8'\"]\n[project.optional-dependencies]\nextra=['my.lib~=1.0.0', 'unrelated==1.0.0']\n",
+            "[project]\nname='app'\nversion='3.0.0'\ndependencies=[\"My_Lib[cli] == 2.0.0 ; python_version > '3.8'\"]\n[project.optional-dependencies]\nextra=['my.lib~=2.0.0', 'unrelated==1.0.0']\n",
+        ),
+    ] {
+        let lib = format!("lib/{manifest}");
+        let app = format!("app/{manifest}");
+        let repo = repository(&[(&lib, package), (&app, consumer)]);
+        let result = repo.run("update-versions", &[&format!("{lib}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(&app)).unwrap(), expected);
+        assert_eq!(repo.git(&["show", &format!(":{app}")]), expected.trim_end());
+    }
+}
+
+#[test]
+fn shared_cargo_versions_need_one_owner_and_one_release_version_for_every_inheritor() {
+    let owner = "[workspace]\nmembers=['a','b']\n[workspace.package]\nversion='1.0.0' # shared\n[workspace.dependencies]\na={path='a',version='~1.0.0'}\n";
+    let a = "[package]\nname='a'\nversion.workspace=true\n";
+    let b = "[package]\nname='b'\nversion={workspace=true}\n[dependencies]\na.workspace=true\n";
+    for (args, success) in [
+        (
+            vec![
+                "--workspace-owner",
+                "Cargo.toml",
+                "a/Cargo.toml=2.0.0",
+                "b/Cargo.toml=2.0.0",
+            ],
+            true,
+        ),
+        (vec!["a/Cargo.toml=2.0.0", "b/Cargo.toml=2.0.0"], false),
+        (
+            vec!["--workspace-owner", "Cargo.toml", "a/Cargo.toml=2.0.0"],
+            false,
+        ),
+        (
+            vec![
+                "--workspace-owner",
+                "Cargo.toml",
+                "a/Cargo.toml=2.0.0",
+                "b/Cargo.toml=3.0.0",
+            ],
+            false,
+        ),
+    ] {
+        let repo = repository(&[
+            ("Cargo.toml", owner),
+            ("a/Cargo.toml", a),
+            ("b/Cargo.toml", b),
+        ]);
+        let result = repo.run("update-versions", &args);
+        assert_eq!(
+            result.status.success(),
+            success,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        if success {
+            assert_eq!(
+                fs::read_to_string(repo.0.join("Cargo.toml")).unwrap(),
+                owner.replace("1.0.0", "2.0.0")
+            );
+            assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "Cargo.toml");
+        } else {
+            assert!(repo.git(&["status", "--porcelain"]).is_empty());
+        }
+    }
+}
+
+#[test]
+fn invalid_edit_anywhere_aborts_the_whole_release_before_writing() {
+    let first = r#"{"name":"lib","version":"1.0.0"}"#;
+    for (path, body, request, diagnostic) in [
+        (
+            "other/pyproject.toml",
+            "[project]\nname='app'\ndynamic=['version']\n",
+            true,
+            "version",
+        ),
+        (
+            "other/pyproject.toml",
+            "[project]\nname='app'\ndynamic=['version']\nversion='1.0.0'\n",
+            true,
+            "dynamic",
+        ),
+        (
+            "other/package.json",
+            r#"{"version":"${DYNAMIC}"}"#,
+            true,
+            "literal",
+        ),
+        (
+            "other/package.json",
+            r#"{"name":"app","dependencies":{"lib":">=1 <2"}}"#,
+            false,
+            "constraint",
+        ),
+        (
+            "other/package.json",
+            r#"{"dependencies":{"lib":"^1.0.0","lib":"=1.0.0"}}"#,
+            false,
+            "duplicate",
+        ),
+        (
+            "other/package.json",
+            r#"{"name":"lib","version":"1.0.0"}"#,
+            false,
+            "lib",
+        ),
+        (
+            "other/pyproject.toml",
+            "[tool.unknown]\nversion='1.0.0'\n",
+            true,
+            "project.version",
+        ),
+        ("other/VERSION", "1.0.0", true, "Unsupported"),
+    ] {
+        let repo = repository(&[("package.json", first), (path, body)]);
+        let second = format!("{path}=2.0.0");
+        let mut args = vec!["package.json=2.0.0", "--json"];
+        if request {
+            args.push(&second);
+        }
+        let result = repo.run("update-versions", &args);
+        let doc: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(2), "{path}: {doc}");
+        assert!(
+            doc["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(diagnostic),
+            "{doc}"
+        );
+        assert!(repo.git(&["status", "--porcelain"]).is_empty());
+    }
+}
+
+#[test]
+fn conflicts_preserve_existing_work_and_index_entries() {
+    for staged in [false, true] {
+        let repo = repository(&[
+            ("a/package.json", r#"{"name":"a","version":"1.0.0"}"#),
+            ("b/package.json", r#"{"name":"b","version":"1.0.0"}"#),
+        ]);
+        fs::write(repo.0.join("b/package.json"), "local work").unwrap();
+        if staged {
+            repo.git(&["add", "b/package.json"]);
+        }
+        let status = repo.git(&["status", "--porcelain"]);
+        let index = repo.git(&["write-tree"]);
+        let result = repo.run(
+            "update-versions",
+            &["a/package.json=2.0.0", "b/package.json=2.0.0"],
+        );
+        assert_eq!(result.status.code(), Some(2));
+        assert_eq!(repo.git(&["status", "--porcelain"]), status);
+        assert_eq!(repo.git(&["write-tree"]), index);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("b/package.json")).unwrap(),
+            "local work"
+        );
+    }
+}
+
+#[test]
+fn preserves_ordinary_short_constraints_and_versionless_local_links() {
+    for (manifest, package, consumer, expected) in [
+        (
+            "Cargo.toml",
+            "[package]\nname='lib'\nversion='1.0.0'\n",
+            "[dependencies]\nlib='~1.0'\n",
+            "[dependencies]\nlib='~2.1.0'\n",
+        ),
+        (
+            "package.json",
+            r#"{"name":"lib","version":"1.0.0"}"#,
+            r#"{"dependencies":{"lib":"workspace:^1"},"peerDependencies":{"lib":"workspace:*"}}"#,
+            r#"{"dependencies":{"lib":"workspace:^2.1.0"},"peerDependencies":{"lib":"workspace:*"}}"#,
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0'\n",
+            "[project]\ndependencies=['lib ~= 1.0','lib @ file:../lib','lib == 1!1.0rc1']\n",
+            "[project]\ndependencies=['lib ~= 2.1.0','lib @ file:../lib','lib == 2.1.0']\n",
+        ),
+    ] {
+        let lib = format!("lib/{manifest}");
+        let consumer_path = format!("consumer/{manifest}");
+        let repo = repository(&[(&lib, package), (&consumer_path, consumer)]);
+        let result = repo.run("update-versions", &[&format!("{lib}=2.1.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join(consumer_path)).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn stages_only_the_released_package_for_unconstrained_internal_dependencies() {
+    for (manifest, package, consumer) in [
+        (
+            "package.json",
+            r#"{"name":"lib","version":"1.0.0"}"#,
+            r#"{"name":"app","dependencies":{"lib":"*"}}"#,
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname='lib'\nversion='1.0.0'\n",
+            "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nlib = '*'\n",
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+            r#"[project]
+name = "app"
+version = "0.1.0"
+dependencies = ["lib"]
+[project.optional-dependencies]
+cli = ["lib[cli]"]
+legacy = ["lib ; python_version > '3.8'"]
+[tool.uv.sources]
+lib = { workspace = true }
+"#,
+        ),
+    ] {
+        let lib = format!("lib/{manifest}");
+        let app = format!("app/{manifest}");
+        let repo = repository(&[(&lib, package), (&app, consumer)]);
+        let result = repo.run("update-versions", &[&format!("{lib}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), lib);
+        assert_eq!(
+            repo.git(&["show", &format!(":{lib}")]),
+            package.replace("1.0.0", "2.0.0").trim_end()
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(app)).unwrap(), consumer);
+    }
+}
+
+#[test]
+fn selects_cargo_dependencies_by_path_when_a_source_is_explicit() {
+    let repo = repository(&[
+        ("lib/Cargo.toml", "[package]\nname='lib'\nversion='1.0.0'\n"),
+        (
+            "consumer/Cargo.toml",
+            "[dependencies]\nlocal = {package='lib',path='../lib',version='^1.0.0'}\nexternal = {package='lib',path='../../outside',version='1.0.0'}\n",
+        ),
+    ]);
+    let result = repo.run("update-versions", &["lib/Cargo.toml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":consumer/Cargo.toml"]),
+        "[dependencies]\nlocal = {package='lib',path='../lib',version='^2.0.0'}\nexternal = {package='lib',path='../../outside',version='1.0.0'}"
+    );
+}
+
+#[test]
+fn a_release_preserves_unrelated_unstaged_files() {
+    let repo = repository(&[
+        ("package.json", r#"{"version":"1.0.0"}"#),
+        ("notes", "original"),
+    ]);
+    fs::write(repo.0.join("notes"), "working draft").unwrap();
+    let result = repo.run("update-versions", &["package.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]),
+        "package.json"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("notes")).unwrap(),
+        "working draft"
+    );
+}
+
+#[test]
+fn updates_local_cargo_identities_and_disambiguated_edges() {
+    for version in ["1.0.0", "1.1.0"] {
+        let lock = format!(
+            "version = 4\n\n[[package]]\nname = 'app'\nversion = '0.1.0'\ndependencies = ['lib {version}', 'lib 3.0.0']\n\n[[package]]\nname = 'lib'\nversion = '{version}'\n\n[[package]]\nname = 'lib'\nversion = '3.0.0'\nsource = 'registry+example'\nchecksum = 'abc'\n"
+        );
+        let manifest = format!("[package]\nname='lib'\nversion='{version}'\n");
+        let repo = repository(&[
+            ("Cargo.toml", "[workspace]\nmembers=['lib','app']\n"),
+            ("lib/Cargo.toml", &manifest),
+            ("app/Cargo.toml", "[package]\nname='app'\nversion='0.1.0'\n"),
+            ("Cargo.lock", &lock),
+        ]);
+        let output = repo.run("update-versions", &["lib/Cargo.toml=2.0.0"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            repo.git(&["show", ":Cargo.lock"]),
+            lock.replace(version, "2.0.0").trim_end()
+        );
+    }
+}
+
+#[test]
+fn npm_v3_changes_manifest_entries_and_preserves_registry_packages_and_links() {
+    for group in [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ] {
+        let root = format!(
+            r#"{{"name":"app","workspaces":["lib"],"version":"4.0.0","{group}":{{"lib":"^1.0.0"}}}}"#
+        );
+        let lock = format!(
+            r#"{{"name":"app","lockfileVersion":3,"version":"4.0.0","packages":{{"":{root},"lib":{{"version":"1.0.0"}},"node_modules/lib":{{"resolved":"lib","link":true}},"node_modules/x/node_modules/lib":{{"version":"1.0.0","resolved":"registry","integrity":"abc"}}}}}}"#
+        );
+        let repo = repository(&[
+            ("package.json", &root),
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("package-lock.json", &lock),
+        ]);
+        let result = repo.run(
+            "update-versions",
+            &["package.json=4.1.0", "lib/package.json=2.0.0"],
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = lock
+            .replace("4.0.0", "4.1.0")
+            .replace("^1.0.0", "^2.0.0")
+            .replace(r#""lib":{"version":"1.0.0""#, r#""lib":{"version":"2.0.0""#);
+        assert_eq!(repo.git(&["show", ":package-lock.json"]), expected);
+    }
+}
+
+#[test]
+fn pnpm_v9_updates_local_importers_and_injected_package_metadata() {
+    for (group, reference) in [
+        ("dependencies", "link:../lib"),
+        ("devDependencies", "file:lib"),
+    ] {
+        let app = format!(r#"{{"name":"app","{group}":{{"lib":"workspace:^1.0.0"}}}}"#);
+        let lock = format!(
+            "lockfileVersion: '9.0'\nimporters:\n  lib: {{}}\n  app:\n    {group}:\n      lib:\n        specifier: 'workspace:^1.0.0' # pin\n        version: {reference}\npackages:\n  lib@file:lib:\n    resolution: {{directory: lib, type: directory}}\n    version: 1.0.0\n  lib@1.0.0:\n    resolution: {{integrity: sha512-external}}\nsnapshots:\n  lib@file:lib: {{}}\n  lib@1.0.0: {{}}\n"
+        );
+        let repo = repository(&[
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("app/package.json", &app),
+            ("pnpm-lock.yaml", &lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let expected = lock
+            .replace("workspace:^1.0.0", "workspace:^2.0.0")
+            .replace("version: 1.0.0", "version: 2.0.0");
+        assert_eq!(repo.git(&["show", ":pnpm-lock.yaml"]), expected.trim_end());
+    }
+}
+
+#[test]
+fn rejects_governing_unsupported_or_stale_locks_before_staging_any_file() {
+    for (manifest, package, lock, content, format) in [
+        (
+            "Cargo.toml",
+            "[package]\nname='app'\nversion='1.0.0'\n",
+            "Cargo.lock",
+            "version = 3\n",
+            "3",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname='app'\nversion='1.0.0'\n",
+            "Cargo.lock",
+            "version = 4\n[[package]]\nname='app'\nversion='8.0.0'\n",
+            "4",
+        ),
+        (
+            "package.json",
+            r#"{"name":"app","version":"1.0.0"}"#,
+            "package-lock.json",
+            r#"{"lockfileVersion":3,"packages":{}}"#,
+            "3",
+        ),
+        (
+            "package.json",
+            r#"{"name":"app","version":"1.0.0"}"#,
+            "pnpm-lock.yaml",
+            "lockfileVersion: '6.0'\n",
+            "6.0",
+        ),
+        (
+            "package.json",
+            r#"{"name":"app","version":"1.0.0"}"#,
+            "yarn.lock",
+            "# yarn lockfile v1\n",
+            "1",
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname='app'\nversion='1.0.0'\n",
+            "uv.lock",
+            "version = 1\n",
+            "1",
+        ),
+    ] {
+        let repo = repository(&[(manifest, package), (lock, content)]);
+        let output = repo.run("update-versions", &[&format!("{manifest}=2.0.0")]);
+        assert!(!output.status.success(), "{lock}");
+        let message = String::from_utf8_lossy(&output.stderr);
+        for part in [lock, &format!("format version {format}"), manifest] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn rejects_stale_local_references_without_touching_manifests() {
+    for (workspace, file, lock) in [
+        (
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\nimporters:\n  lib: {}\n  app:\n    dependencies:\n      lib: {specifier: ^1.0.0, version: 'link:../other'}\n",
+        ),
+        (
+            ("package.json", r#"{"workspaces":["app","lib"]}"#),
+            "package-lock.json",
+            r#"{"lockfileVersion":3,"packages":{"app":{"dependencies":{"lib":"^1.0.0"}},"lib":{"version":"1.0.0"},"node_modules/lib":{"link":true,"resolved":"other"}}}"#,
+        ),
+    ] {
+        let repo = repository(&[
+            workspace,
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("app/package.json", r#"{"dependencies":{"lib":"^1.0.0"}}"#),
+            (file, lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+        assert!(!result.status.success(), "{file}");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn ignores_ancestor_locks_without_a_workspace_declaration() {
+    let node = r#"{"name":"foo","version":"1.0.0"}"#;
+    let python = "[project]\nname='foo'\nversion='1.0.0'\n";
+    for (lock, content, path, package, root) in [
+        (
+            "package-lock.json",
+            r#"{"lockfileVersion":3,"packages":{"":{}}}"#,
+            "packages/foo/package.json",
+            node,
+            Some(("package.json", r#"{"private":true}"#)),
+        ),
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+            "packages/foo/package.json",
+            node,
+            Some(("package.json", r#"{"private":true}"#)),
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\n",
+            "packages/foo/package.json",
+            node,
+            Some(("package.json", r#"{"private":true}"#)),
+        ),
+        (
+            "uv.lock",
+            "version = 1\n",
+            "tools/foo/pyproject.toml",
+            python,
+            Some((
+                "pyproject.toml",
+                "[project]\nname='tools'\nversion='0.1.0'\n",
+            )),
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\n",
+            "packages/foo/package.json",
+            node,
+            None,
+        ),
+    ] {
+        let mut files = vec![(path, package), (lock, content)];
+        files.extend(root);
+        let repo = repository(&files);
+        let result = repo.run("update-versions", &[&format!("{path}=1.1.0")]);
+        assert!(
+            result.status.success(),
+            "{lock}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), path);
+        assert_eq!(
+            repo.git(&["show", &format!(":{path}")]),
+            package.replace("1.0.0", "1.1.0").trim_end()
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(lock)).unwrap(), content);
+    }
+}
+
+#[test]
+fn uv_lock_governs_declared_workspace_members() {
+    let member = "tools/foo/pyproject.toml";
+    let repo = repository(&[
+        (
+            "pyproject.toml",
+            "[tool.uv.workspace]\nmembers=['tools/*']\n",
+        ),
+        (member, "[project]\nname='foo'\nversion='1.0.0'\n"),
+        ("uv.lock", "version = 1\n"),
+    ]);
+    let result = repo.run("update-versions", &[&format!("{member}=1.1.0")]);
+    assert!(!result.status.success());
+    let message = String::from_utf8_lossy(&result.stderr);
+    for expected in ["uv.lock", "format version 1", member] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn ignores_locks_of_other_workspaces() {
+    for (manifest, root, package, lock, bad) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers=['packages/*']\nexclude=['packages/standalone']\n",
+            "[package]\nname='app'\nversion='1.0.0'\n",
+            "Cargo.lock",
+            "version = 3",
+        ),
+        (
+            "package.json",
+            r#"{"workspaces":["packages/*","!packages/standalone"]}"#,
+            r#"{"name":"app","version":"1.0.0"}"#,
+            "yarn.lock",
+            "# yarn lockfile v1",
+        ),
+        (
+            "pyproject.toml",
+            "[tool.uv.workspace]\nmembers=['packages/*']\nexclude=['packages/standalone']\n",
+            "[project]\nname='app'\nversion='1.0.0'\n",
+            "uv.lock",
+            "version = 1",
+        ),
+    ] {
+        let path = format!("packages/standalone/{manifest}");
+        let repo = repository(&[(manifest, root), (&path, package), (lock, bad)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), path);
+    }
+}
+
+#[test]
+fn updates_independent_cargo_consumer_locks_for_path_dependencies() {
+    for spec in ["path='../lib'", "path='../lib',version='1.0.0'"] {
+        let lock = "version = 4\n[[package]]\nname='app'\nversion='0.1.0'\ndependencies=['lib']\n[[package]]\nname='lib'\nversion='1.0.0'\n";
+        let app =
+            format!("[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nlib={{{spec}}}\n");
+        let repo = repository(&[
+            ("lib/Cargo.toml", "[package]\nname='lib'\nversion='1.0.0'\n"),
+            ("app/Cargo.toml", &app),
+            ("app/Cargo.lock", lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/Cargo.toml=2.0.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            repo.git(&["show", ":app/Cargo.lock"]),
+            lock.replace("version='1.0.0'", "version='2.0.0'")
+                .trim_end()
+        );
+    }
+}
+
+#[test]
+fn rejects_dangling_and_ambiguous_cargo_lock_edges() {
+    for edge in ["lib 8.0.0", "lib", "lib 3.0.0 (registry+wrong)"] {
+        let lock = format!(
+            "version = 4\n[[package]]\nname='app'\nversion='1.0.0'\ndependencies=['{edge}']\n[[package]]\nname='lib'\nversion='1.0.0'\n[[package]]\nname='lib'\nversion='3.0.0'\nsource='registry+example'\n"
+        );
+        let repo = repository(&[
+            ("Cargo.toml", "[workspace]\nmembers=['lib']"),
+            ("lib/Cargo.toml", "[package]\nname='lib'\nversion='1.0.0'"),
+            ("Cargo.lock", &lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/Cargo.toml=2.0.0"]);
+        assert!(!result.status.success(), "{edge}");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn pnpm_uses_the_installed_dependency_when_a_peer_has_the_same_name() {
+    for peer in ["^1.0.0", "^1"] {
+        let app = format!(
+            r#"{{"devDependencies":{{"lib":"^1.0.0"}},"peerDependencies":{{"lib":"{peer}"}}}}"#
+        );
+        let lock = "lockfileVersion: '9.0'\nimporters:\n  lib: {}\n  app:\n    devDependencies:\n      lib: {specifier: ^1.0.0, version: 'link:../lib'}\n";
+        let repo = repository(&[
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("app/package.json", &app),
+            ("pnpm-lock.yaml", lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=12.10.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            repo.git(&["show", ":pnpm-lock.yaml"]),
+            lock.replace("^1.0.0", "^12.10.0").trim_end()
+        );
+    }
+}
+
+#[test]
+fn rejects_shared_pnpm_scalars_that_would_change_external_data() {
+    for other in ["resolution", "settings"] {
+        let lock = format!(
+            "lockfileVersion: '9.0'\n{other}: &shared '^1.0.0'\nimporters:\n  lib: {{}}\n  app:\n    dependencies:\n      lib: {{specifier: *shared, version: 'link:../lib'}}\n"
+        );
+        let repo = repository(&[
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            ("app/package.json", r#"{"dependencies":{"lib":"^1.0.0"}}"#),
+            ("pnpm-lock.yaml", &lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=12.10.0"]);
+        assert!(!result.status.success());
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn stages_only_the_version_before_each_configured_marker() {
+    for (path, marker, before, after) in [
+        (
+            "src/version.rs",
+            "// release",
+            "const OLD: &str = \"1.0.0\";\r\nconst V: &str = \"1.0.0\"; // release\r\n",
+            "const OLD: &str = \"1.0.0\";\r\nconst V: &str = \"2.3.4\"; // release\r\n",
+        ),
+        (
+            "Dockerfile",
+            "# release",
+            "ARG IMAGE=tool:1.0.0-rc.2+build # release",
+            "ARG IMAGE=tool:2.3.4 # release",
+        ),
+    ] {
+        let config = format!("[version-markers]\n'{path}' = ['{marker}']\n");
+        let repo = repository(&[("bumpthis.toml", &config), (path, before)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.3.4")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read(repo.0.join(path)).unwrap(), after.as_bytes());
+        assert_eq!(repo.git(&["show", &format!(":{path}")]), after.trim_end());
+    }
+}
+
+#[test]
+fn invalid_marker_aborts_every_release_target() {
+    for (markers, before, why) in [
+        ("['# api']", "API=1.0.0 # other", "Missing marker"),
+        (
+            "['# api']",
+            "API=1.0.0 # api\nOLD=1.0.0 # api",
+            "Duplicate marker",
+        ),
+        ("['# api']", "API=1.0.0 # api # api", "Duplicate marker"),
+        ("['# api']", "API=current # api 1.0.0", "No version"),
+        ("['# api']", "API=01.0.0 # api", "No version"),
+        ("['# api']", "API=1.2.3.4 # api", "No version"),
+        (
+            "['# api']",
+            "API=1.2.3 OTHER=2.3.4 # api",
+            "Multiple versions",
+        ),
+        ("['# api', 'api']", "API=1.0.0 # api", "same version"),
+        ("['']", "API=1.0.0", "nonempty"),
+        ("[]", "API=1.0.0", "at least one marker"),
+    ] {
+        let config = format!("[version-markers]\n'Dockerfile' = {markers}\n");
+        let repo = repository(&[
+            ("bumpthis.toml", &config),
+            ("package.json", r#"{"version":"1.0.0"}"#),
+            ("Dockerfile", before),
+        ]);
+        let original_index = repo.git(&["write-tree"]);
+        let result = repo.run(
+            "update-versions",
+            &["package.json=2.0.0", "Dockerfile=2.0.0"],
+        );
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{markers}, {before}: {message}"
+        );
+        assert!(
+            message.contains("Dockerfile") && message.contains(why),
+            "{message}"
+        );
+        assert_eq!(repo.git(&["write-tree"]), original_index);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn uses_committed_markers_for_explicit_release_targets() {
+    for path in ["build/versions.txt", "tools/Cargo.toml"] {
+        let config = format!("[version-markers]\n'{path}' = ['# sdk', '# image']\n");
+        let repo = repository(&[
+            ("bumpthis.toml", &config),
+            (path, "sdk='v1.0.0' # sdk\nimage='1.0.0' # image"),
+            ("package.json", r#"{"version":"1.0.0"}"#),
+        ]);
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        let result = repo.run(
+            "update-versions",
+            &["package.json=2.3.4", &format!("{path}=2.3.4")],
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            repo.git(&["show", &format!(":{path}")]),
+            "sdk='v2.3.4' # sdk\nimage='2.3.4' # image"
+        );
+        assert_eq!(
+            repo.git(&["show", ":package.json"]),
+            r#"{"version":"2.3.4"}"#
+        );
+        assert_eq!(fs::read(repo.0.join("bumpthis.toml")).unwrap(), b"");
+    }
+}
