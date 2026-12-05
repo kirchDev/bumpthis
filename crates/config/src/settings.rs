@@ -87,6 +87,7 @@ pub enum Registry {
 
 #[derive(Clone, Debug)]
 pub struct Component {
+    pub initial_version: Option<StableVersion>,
     pub version_scheme: VersionScheme,
     pub path: PathBuf,
     pub rules: Option<BumpRules>,
@@ -151,6 +152,8 @@ pub(crate) struct Settings {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct ComponentSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) initial_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) version_scheme: Option<VersionScheme>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) breaking_as_minor_before_one: Option<bool>,
@@ -182,10 +185,21 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
     )
 }
 
+fn initial_version(value: &str, key: &str) -> Result<StableVersion, Diagnostic> {
+    StableVersion::parse(value).ok_or_else(|| {
+        Diagnostic::new(
+            "config.invalid_setting",
+            format!("{key}: expected a stable version, got '{value}'"),
+            "Set initial-version to a stable version such as 0.1.0.",
+        )
+    })
+}
+
 impl Settings {
     /// Discovery and declarative imports supply release defaults and named components.
     pub(super) fn from_import(config: &Config) -> Self {
         Self {
+            linked_groups: config.linked_groups.clone(),
             version_scheme: config.version_scheme,
             initial_version: Some(config.initial_version.to_string()),
             tag_template: Some(config.tag_template.clone()),
@@ -198,6 +212,7 @@ impl Settings {
                     (
                         name.clone(),
                         ComponentSettings {
+                            initial_version: c.initial_version.as_ref().map(ToString::to_string),
                             version_scheme: (c.version_scheme != config.version_scheme)
                                 .then_some(c.version_scheme),
                             path: Some(c.path.clone()),
@@ -247,13 +262,7 @@ impl Settings {
             ..Config::default()
         };
         if let Some(version) = self.initial_version {
-            config.initial_version = StableVersion::parse(&version).ok_or_else(|| {
-                Diagnostic::new(
-                    "config.invalid_setting",
-                    format!("initial-version: expected a stable version, got '{version}'"),
-                    "Set initial-version to a stable version such as 0.1.0.",
-                )
-            })?;
+            config.initial_version = initial_version(&version, "initial-version")?;
         }
         if let Some(template) = self.tag_template {
             TagFormat::for_component(None, Some(&template))
@@ -339,9 +348,15 @@ impl Settings {
                     Some(rules)
                 }
             };
+            let initial_version = component
+                .initial_version
+                .as_deref()
+                .map(|value| initial_version(value, &format!("components.{name}.initial-version")))
+                .transpose()?;
             config.components.insert(
                 name,
                 Component {
+                    initial_version,
                     path,
                     tag_template,
                     version_scheme: component.version_scheme.unwrap_or(config.version_scheme),
@@ -445,6 +460,15 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    pub fn initial_version_for<'a>(
+        &'a self,
+        component: Option<&'a Component>,
+    ) -> &'a StableVersion {
+        component
+            .and_then(|c| c.initial_version.as_ref())
+            .unwrap_or(&self.initial_version)
     }
 
     pub fn rules_for<'a>(&'a self, component: Option<&'a Component>) -> &'a BumpRules {

@@ -102,24 +102,18 @@ fn preview(
     let mut proposal = BTreeSet::new();
     for (name, state, touched) in affected_history(args, config, paths, line.as_ref())? {
         let baseline = state.last_release.as_ref().map(|r| &r.version);
-        let rules = config.rules_for(config.components.get(name));
-        let patch = StableVersion::next_release(baseline, &config.initial_version, Bump::Patch);
-        let scheme = config
-            .components
-            .get(name)
-            .map_or(config.version_scheme, |c| c.version_scheme);
+        let component = config.components.get(name);
+        let rules = config.rules_for(component);
+        let initial_version = config.initial_version_for(component);
+        let patch = StableVersion::next_release(baseline, initial_version, Bump::Patch);
+        let scheme = component.map_or(config.version_scheme, |c| c.version_scheme);
         let projected =
             |version| crate::prediction::version_for_scheme(version, &state, scheme, None);
         let patch = projected(patch)?;
         let baseline = baseline.cloned();
         let impact = if touched {
-            let mut impact = state.impact_of_change(
-                &args.path,
-                message,
-                &commit,
-                &config.initial_version,
-                rules,
-            )?;
+            let mut impact =
+                state.impact_of_change(&args.path, message, &commit, initial_version, rules)?;
             impact.before = projected(impact.before)?;
             impact.after = projected(impact.after)?;
             impact
@@ -127,7 +121,7 @@ fn preview(
             let prediction = crate::prediction::Prediction::from_state(
                 state,
                 config,
-                config.components.get(name),
+                component,
                 &Default::default(),
             )?;
             ChangeImpact {

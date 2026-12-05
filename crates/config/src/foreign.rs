@@ -4,6 +4,7 @@ use bumpthis_core::{Diagnostic, Location};
 use bumpthis_git::{StableVersion, TagFormat};
 use serde_json::{Map, Value};
 
+mod release_me;
 mod release_please;
 const RP_CONFIG: &str = "release-please-config.json";
 const MANIFEST: &str = ".release-please-manifest.json";
@@ -11,6 +12,7 @@ const MANIFEST: &str = ".release-please-manifest.json";
 pub(crate) const NAMES: &[&str] = &[
     RP_CONFIG,
     MANIFEST,
+    release_me::SOURCE,
     ".releaserc",
     ".releaserc.json",
     ".releaserc.yaml",
@@ -152,6 +154,9 @@ pub(crate) fn parse(files: &Files) -> Result<Config, Diagnostic> {
             "Describe the release rules in a declarative configuration file.").at(Location::File(name.clone())));
     }
     let text = file_text(name, data)?;
+    if name == release_me::SOURCE {
+        return release_me::import(text);
+    }
     let doc: Value = match name.as_str() {
         ".releaserc" | ".releaserc.yaml" | ".releaserc.yml" => {
             serde_yaml_ng::from_str(text).map_err(|e| invalid(name, e))?
@@ -218,6 +223,7 @@ enum Effect {
     DefaultAnalysis,
     Plugins,
     Unknown,
+    Unsupported(&'static str),
 }
 
 impl Unmapped {
@@ -235,6 +241,7 @@ impl Unmapped {
             Effect::DefaultAnalysis => {
                 "uses the default commit analyzer without custom release rules".into()
             }
+            Effect::Unsupported(reason) => reason.into(),
             Effect::Unknown => "unsupported setting could change the predicted version".into(),
             Effect::Plugins => {
                 let names: Vec<_> = value
@@ -258,7 +265,7 @@ impl Unmapped {
             source: source.into(),
             component: component.map(str::to_owned),
             message: format!("{source}: {key}: {reason}"),
-            blocks: matches!(effect, Effect::Unknown | Effect::Plugins),
+            blocks: !matches!(effect, Effect::Output | Effect::DefaultAnalysis),
         }
     }
 }
@@ -276,11 +283,20 @@ impl Config {
             .map(|item| item.message.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        let group = component.and_then(|selected| {
+            self.linked_groups
+                .values()
+                .find(|members| members.iter().any(|name| name == selected))
+        });
         if let Some(blocker) = self.unmapped.iter().find(|item| {
             item.blocks
-                && (component.is_none()
-                    || item.component.is_none()
-                    || item.component.as_deref() == component)
+                && match (&item.component, component) {
+                    (Some(affected), Some(selected)) => {
+                        affected == selected
+                            || group.is_some_and(|members| members.contains(affected))
+                    }
+                    _ => true,
+                }
         }) {
             return Err(Diagnostic::new(
                 "config.unsupported_setting",

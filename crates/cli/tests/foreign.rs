@@ -323,3 +323,131 @@ fn prediction_blockers_still_allow_title_lint_and_a_doctor_report() {
         assert!(!doc["data"]["unavailable"].as_array().unwrap().is_empty());
     }
 }
+
+#[test]
+fn release_me_predicts_from_component_tags_and_preserves_the_rules_in_init() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("release-me.yaml"),
+        r#"initial-version: 1.4.0
+bump-minor-pre-major: true
+components:
+  api:
+    path: services/api
+    bump-patch-for-minor-pre-major: true
+  web: {path: frontend, tag-prefix: client@}
+  worker: {path: worker, initial-version: 2.0.0}
+"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "api/v0.3.2"]);
+    repo.git(&["tag", "client@0.4.0"]);
+    for (path, message) in [
+        ("services/api", "feat: add endpoint"),
+        ("frontend", "fix!: replace interface"),
+        ("worker", "fix: handle timeout"),
+    ] {
+        fs::create_dir_all(repo.0.join(path)).unwrap();
+        fs::write(repo.0.join(path).join("file"), "change").unwrap();
+        repo.git(&["add", path]);
+        repo.commit(message);
+    }
+    let expected = "api  0.3.2 -> 0.3.3 (patch)\nweb  0.4.0 -> 0.5.0 (minor)\nworker  0.0.0 -> 2.0.0 (patch)\nUnassigned path: release-me.yaml";
+    for native in [false, true] {
+        if native {
+            let init = repo.run("init", &["--config-source", "release-me.yaml"]);
+            assert!(init.status.success(), "{init:?}");
+            fs::remove_file(repo.0.join("release-me.yaml")).unwrap();
+        }
+        let components = repo.run("components", &[]);
+        assert!(components.status.success(), "{components:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&components.stdout).trim_end(),
+            expected
+        );
+        let next = repo.run("next", &["--component", "api"]);
+        assert_eq!(
+            String::from_utf8_lossy(&next.stdout).trim_end(),
+            "0.3.3 (patch)"
+        );
+    }
+}
+
+#[test]
+fn release_me_lists_omissions_and_withholds_affected_predictions() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("release-me.yaml"),
+        r#"release-pull-request-title: custom
+components:
+  api: {path: api, exclude-paths: [api/generated]}
+  cli: {path: cli}
+"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for (command, args, succeeds) in [
+        ("next", vec!["--component", "cli"], true),
+        ("next", vec!["--component", "api"], false),
+        ("components", vec![], false),
+        ("init", vec!["--accept-omissions"], false),
+    ] {
+        let out = repo.run(command, &args);
+        assert_eq!(out.status.success(), succeeds, "{out:?}");
+        let findings = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            findings
+                .contains("release-me.yaml: release-pull-request-title: controls release metadata"),
+            "{findings}"
+        );
+        assert!(findings.contains("release-me.yaml: components.api.exclude-paths: unsupported setting could change the predicted version"), "{findings}");
+    }
+}
+
+#[test]
+fn release_me_locked_releases_the_whole_group_and_linked_requires_a_decision() {
+    let repo = Repo::new();
+    let config = repo.0.join("release-me.yaml");
+    let source = "versioning: locked\ncomponents:\n  web: {path: web}\n  api: {path: api}\n";
+    fs::write(&config, source).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in ["api/v1.0.0", "web/v1.0.0"] {
+        repo.git(&["tag", tag]);
+    }
+    fs::create_dir(repo.0.join("api")).unwrap();
+    fs::write(repo.0.join("api/feature"), "feature").unwrap();
+    repo.git(&["add", "api"]);
+    repo.commit("feat: extend API");
+    let expected = "1.1.0 (minor)";
+    let unchanged = repo.run("next", &["--component", "web"]);
+    assert_eq!(
+        String::from_utf8_lossy(&unchanged.stdout).trim_end(),
+        expected
+    );
+    let init = repo.run("init", &[]);
+    assert!(init.status.success(), "{init:?}");
+    let native = repo.run("next", &["--component", "web"]);
+    assert_eq!(String::from_utf8_lossy(&native.stdout).trim_end(), expected);
+    fs::remove_file(repo.0.join("bumpthis.toml")).unwrap();
+    fs::write(
+        &config,
+        source.replace("{path: api}", "{path: api, exclude-paths: [api/generated]}"),
+    )
+    .unwrap();
+    let peer = repo.run("next", &["--component", "web"]);
+    assert!(!peer.status.success(), "{peer:?}");
+    assert!(
+        String::from_utf8_lossy(&peer.stderr).contains("components.api.exclude-paths"),
+        "{peer:?}"
+    );
+    fs::write(&config, source.replace("locked", "linked")).unwrap();
+    let linked = repo.run("components", &[]);
+    assert!(!linked.status.success(), "{linked:?}");
+    assert!(String::from_utf8_lossy(&linked.stderr).contains(
+        "release-me.yaml: versioning: release-me linked mode releases only changed members"
+    ));
+}

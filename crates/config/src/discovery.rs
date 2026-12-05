@@ -363,6 +363,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
             .components
             .entry(name.clone())
             .or_insert_with(|| Component {
+                initial_version: None,
                 path: directory.into(),
                 tag_template: String::new(),
                 version_scheme: config.version_scheme,

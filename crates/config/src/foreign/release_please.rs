@@ -129,6 +129,7 @@ pub(super) fn import(files: &Files) -> Result<Config, Diagnostic> {
         }
         template.push_str("{version}");
         let component = ComponentSettings {
+            initial_version: None,
             version_scheme: None,
             path: Some(path.into()),
             tag_template: Some(template),

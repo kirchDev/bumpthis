@@ -160,7 +160,7 @@ pub fn component_predictions(
             prediction.bump = Bump::Patch;
             let patch = StableVersion::next_release(
                 prediction.state.last_release.as_ref().map(|r| &r.version),
-                &config.initial_version,
+                config.initial_version_for(config.components.get(name)),
                 Bump::Patch,
             );
             prediction.version = version_for_scheme(
@@ -306,7 +306,7 @@ impl Prediction {
         let report = state.bump(current.stage(), config.rules_for(component));
         let version = StableVersion::next_release(
             state.last_release.as_ref().map(|r| &r.version),
-            &config.initial_version,
+            config.initial_version_for(component),
             report.bump,
         );
         let scheme = component.map_or(config.version_scheme, |c| c.version_scheme);

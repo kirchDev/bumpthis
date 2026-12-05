@@ -1,0 +1,161 @@
+//! Translate release-me's declarative keys into the validated native schema.
+use super::{Effect, Unmapped, invalid, object};
+use crate::{Config, Settings};
+use bumpthis_core::{Diagnostic, Location};
+use serde_json::{Map, Value};
+
+pub(super) const SOURCE: &str = "release-me.yaml";
+
+pub(super) fn import(text: &str) -> Result<Config, Diagnostic> {
+    let source: Map<String, Value> =
+        serde_yaml_ng::from_str(text).map_err(|e| invalid(SOURCE, e))?;
+    let locked = source
+        .get("versioning")
+        .is_some_and(|mode| mode == "locked");
+    let mut findings = Vec::new();
+    let mut native = translate(&source, None, &mut findings);
+    // release-me uses a major bump for a breaking change before 1.0 by default.
+    native
+        .entry("breaking-as-minor-before-one")
+        .or_insert(false.into());
+    if let Some(value) = source.get("components") {
+        let mut components = Map::new();
+        for (name, value) in object(SOURCE, "components", value)? {
+            let path = format!("components.{name}");
+            let entry = object(SOURCE, &path, value)?;
+            let mut component = translate(entry, Some(name), &mut findings);
+            if locked {
+                // release-me calculates the family version with the top-level rules.
+                for field in [
+                    "initial-version",
+                    "breaking-as-minor-before-one",
+                    "feature-as-patch-before-one",
+                ] {
+                    component.remove(field);
+                }
+            }
+            if !entry.get("path").is_some_and(Value::is_string) {
+                return Err(invalid(
+                    SOURCE,
+                    format!("{path}.path: expected a component path"),
+                ));
+            }
+            let template = match entry.get("tag-prefix") {
+                None => "{component}/v{version}".to_string(),
+                Some(prefix) => {
+                    let prefix = prefix
+                        .as_str()
+                        .filter(|s| !s.is_empty() && !s.contains(['{', '}']))
+                        .ok_or_else(|| {
+                            invalid(
+                                SOURCE,
+                                format!(
+                                    "{path}.tag-prefix: expected a nonempty literal tag prefix"
+                                ),
+                            )
+                        })?;
+                    format!("{prefix}{{version}}")
+                }
+            };
+            component.insert("tag-template".into(), template.into());
+            components.insert(name.clone(), component.into());
+        }
+        if locked && !components.is_empty() {
+            let members: Vec<_> = components.keys().collect();
+            native.insert(
+                "linked-groups".into(),
+                serde_json::json!({"release-me": members}),
+            );
+        }
+        native.insert("components".into(), components.into());
+    }
+    let settings: Settings =
+        serde_path_to_error::deserialize(Value::Object(native)).map_err(|e| invalid(SOURCE, e))?;
+    let mut config = settings
+        .resolve()
+        .map_err(|e| e.at(Location::File(SOURCE.into())))?;
+    config.unmapped = findings;
+    Ok(config)
+}
+
+fn translate(
+    source: &Map<String, Value>,
+    component: Option<&str>,
+    findings: &mut Vec<Unmapped>,
+) -> Map<String, Value> {
+    let mut native = Map::new();
+    for (key, value) in source {
+        let field = match key.as_str() {
+            "initial-version" => "initial-version",
+            "bump-minor-pre-major" => "breaking-as-minor-before-one",
+            "bump-patch-for-minor-pre-major" => "feature-as-patch-before-one",
+            "path" if component.is_some() => "path",
+            "components" if component.is_none() => continue,
+            "tag-prefix" if component.is_some() => continue,
+            "versioning"
+                if component.is_none() && (value == "independent" || value == "locked") =>
+            {
+                continue;
+            }
+            "versioning-strategy" if value == "default" => continue,
+            _ => {
+                let field = component
+                    .map_or_else(|| key.clone(), |name| format!("components.{name}.{key}"));
+                findings.push(Unmapped::new(
+                    SOURCE,
+                    &field,
+                    value,
+                    component,
+                    effect(key, value),
+                ));
+                continue;
+            }
+        };
+        native.insert(field.into(), value.clone());
+    }
+    native
+}
+
+// Only settings known to govern output or release automation are advisory.
+// Treat new upstream keys as potential prediction inputs until their effect is known.
+fn effect(key: &str, value: &Value) -> Effect {
+    match key {
+        "changelog-path"
+        | "changelog-type"
+        | "skip-changelog"
+        | "hidden-types"
+        | "changelog-sections"
+        | "changelog-sentence-case"
+        | "changelog-authors"
+        | "changelog-commit-links"
+        | "changelog-issue-references"
+        | "changelog-date-format"
+        | "changelog-host"
+        | "files"
+        | "release-pull-request"
+        | "release-pull-request-layout"
+        | "release-pull-request-guide"
+        | "release-pull-request-title"
+        | "release-pull-request-shared-title"
+        | "release-pull-request-draft"
+        | "release-pull-request-header"
+        | "release-pull-request-footer"
+        | "author"
+        | "signoff"
+        | "major-tag"
+        | "include-v-in-release-name"
+        | "skip-github-release"
+        | "github-release-draft"
+        | "github-release-draft-until-assets-attach"
+        | "force-tag-creation"
+        | "delete-release-branch"
+        | "comment-mention"
+        | "token-env"
+        | "forge"
+        | "base-url" => Effect::Output,
+        "versioning" if value == "linked" => Effect::Unsupported(
+            "release-me linked mode releases only changed members of a shared version line",
+        ),
+        _ => Effect::Unknown,
+    }
+}
