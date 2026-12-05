@@ -53,6 +53,8 @@ enum Command {
     Mcp,
     /// Predict the next release version and bump kind.
     Next(next::Args),
+    /// Forecast a squash commit from a JSON message and changed paths on stdin.
+    Impact(impact::Args),
     /// Preview the pending release notes as Markdown.
     Changelog(changelog::ChangelogArgs),
     /// List current and predicted versions for all components.
@@ -139,6 +141,10 @@ fn main() -> ExitCode {
         Some(Command::UpdateVersions(args)) => match update_versions::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("update-versions", error, cli.json),
+        },
+        Some(Command::Impact(args)) => match impact::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failure("impact", error, cli.json),
         },
         Some(Command::Changelog(args)) => match changelog::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,

@@ -15,9 +15,68 @@ use crate::{
 };
 
 pub fn document(request: ImpactRequest) -> Result<Value, Value> {
-    preview(request)
-        .map(|data| output::success_document("impact", data))
-        .map_err(|error| output::failure_document("impact", &error))
+    preview(
+        &request.repository.into(),
+        &request.message,
+        request.paths.as_deref(),
+    )
+    .map(|rows| output::success_document("impact", json!({ "components": rows })))
+    .map_err(|error| output::failure_document("impact", &error))
+}
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Base checkout to inspect.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    #[command(flatten)]
+    maintenance: crate::repository::LineArgs,
+}
+
+#[derive(serde::Deserialize)]
+struct Proposal {
+    message: String,
+    paths: Vec<PathBuf>,
+}
+
+pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+    let proposal: Proposal = serde_json::from_reader(std::io::stdin().lock()).map_err(|error| {
+        Diagnostic::new(
+            "impact.invalid_proposal",
+            error.to_string(),
+            "Provide a JSON object with a message string and an array of changed paths on stdin.",
+        )
+    })?;
+    let repository = RepositoryArgs {
+        path: args.path,
+        component: None,
+        config_source: None,
+        maintenance: args.maintenance,
+    };
+    let rows = preview(&repository, &proposal.message, Some(&proposal.paths))?;
+    if json {
+        output::success("impact", json!({ "components": rows }));
+    } else if rows.is_empty() {
+        println!("No configured component is affected.");
+    } else {
+        for row in rows {
+            let version = row
+                .after_next_version
+                .as_deref()
+                .unwrap_or("no pending release");
+            println!("{}: {version} (proposed bump: {})", row.name, row.bump);
+        }
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComponentImpact {
+    name: String,
+    before_next_version: Option<String>,
+    after_next_version: Option<String>,
+    bump: String,
 }
 
 struct Forecast {
@@ -27,9 +86,12 @@ struct Forecast {
     patch: Option<StableVersion>,
 }
 
-fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
-    let (commit, warning) = lint::checked_message(&request.message)?;
-    let args = RepositoryArgs::from(request.repository);
+fn preview(
+    args: &RepositoryArgs,
+    message: &str,
+    paths: Option<&[PathBuf]>,
+) -> Result<Vec<ComponentImpact>, Diagnostic> {
+    let (commit, warning) = lint::checked_message(message)?;
     let preview = bumpthis_config::load_preview(&args.path)?;
     let config = &preview.config;
     let _advisory = lint::apply_type_policy(warning, config.lint_type_policy)?;
@@ -38,9 +100,7 @@ fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
     let mut before = BTreeSet::new();
     let mut after = BTreeSet::new();
     let mut proposal = BTreeSet::new();
-    for (name, state, touched) in
-        affected_history(&args, config, request.paths.as_deref(), line.as_ref())?
-    {
+    for (name, state, touched) in affected_history(args, config, paths, line.as_ref())? {
         let baseline = state.last_release.as_ref().map(|r| &r.version);
         let rules = config.rules_for(config.components.get(name));
         let patch = StableVersion::next_release(baseline, &config.initial_version, Bump::Patch);
@@ -55,7 +115,7 @@ fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
         let impact = if touched {
             let mut impact = state.impact_of_change(
                 &args.path,
-                &request.message,
+                message,
                 &commit,
                 &config.initial_version,
                 rules,
@@ -154,17 +214,17 @@ fn preview(request: ImpactRequest) -> Result<Value, Diagnostic> {
                 }
             }
         }
-        rows.push(json!({
-            "name": name,
-            "beforeNextVersion": impact.before.map(|v| v.to_string()),
-            "afterNextVersion": impact.after.map(|v| v.to_string()),
-            "bump": impact.bump.to_string(),
-        }));
+        rows.push(ComponentImpact {
+            name: name.to_owned(),
+            before_next_version: impact.before.map(|v| v.to_string()),
+            after_next_version: impact.after.map(|v| v.to_string()),
+            bump: impact.bump.to_string(),
+        });
     }
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
-    Ok(json!({"components":rows}))
+    Ok(rows)
 }
 
 fn affected_history<'a>(

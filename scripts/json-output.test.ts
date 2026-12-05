@@ -52,12 +52,13 @@ test('CLI output validates against schema version 1', (t) => {
     args: readonly string[],
     status: number,
     command: string,
-    ok: boolean
+    ok: boolean,
+    input?: string
   ) {
     const out = spawnSync(
       'cargo',
       ['run', '--quiet', '--locked', '-p', 'bumpthis', '--', ...args],
-      { encoding: 'utf8' }
+      { encoding: 'utf8', input }
     );
     assert.equal(out.status, status, out.stderr);
     const doc = JSON.parse(out.stdout);
@@ -95,6 +96,39 @@ test('CLI output validates against schema version 1', (t) => {
       assert.equal(data.bump, 'none');
     }
   }
+
+  for (const [message, paths, expected] of [
+    [
+      'feat: add search',
+      ['api/new'],
+      [
+        {
+          name: 'api',
+          beforeNextVersion: null,
+          afterNextVersion: '2.2.0',
+          bump: 'minor'
+        }
+      ]
+    ],
+    ['fix: guide', ['docs/guide'], []]
+  ] as const) {
+    const data = run(
+      ['impact', '--json', '--path', repo],
+      0,
+      'impact',
+      true,
+      JSON.stringify({ message, paths })
+    );
+    assert.deepEqual(data.components, expected);
+  }
+  run(
+    ['impact', '--json', '--path', repo],
+    2,
+    'impact',
+    false,
+    JSON.stringify({ message: 'bad title', paths: ['api/new'] })
+  );
+  assert.equal(git('status', '--porcelain').toString(), '');
 
   const standaloneLint = run(
     ['lint', '--path', standalone, '--json', 'feat!: replace API'],
