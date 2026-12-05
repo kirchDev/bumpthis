@@ -1,5 +1,6 @@
 """Rehearse release selection and image publication with local Git and registry fixtures."""
 
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -73,8 +74,9 @@ class ImagePublication(unittest.TestCase):
         cli = Registry()
         base = cli.store(index("2.3.4"))
         cli.tag(base, "2.3.4")
-        for state in ("new", "retry", "no arm64", "wrong pin", "wrong source", "wrong base"):
-            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+        states = ("new", "retry", "no arm64", "wrong pin", "wrong source", "wrong base")
+        for adapter, state in product(("woodpecker", "bitbucket"), states):
+            with self.subTest(adapter=adapter, state=state), tempfile.TemporaryDirectory() as tmp:
                 registry = Registry()
                 raw = index(version, ("amd64",) if state == "no arm64" else ("amd64", "arm64"))
                 digest = registry.store(raw)
@@ -91,8 +93,8 @@ class ImagePublication(unittest.TestCase):
                     self.assertIn("ADAPTER_VERSION=1.2.0", args)
                     self.assertIn("RELEASE_COMMIT=" + commit, args)
                     self.assertIn("CLI_INDEX_DIGEST=" + base, args)
-                    self.assertTrue(str(args[args.index("--file") + 1]).endswith("woodpecker/Dockerfile"))
-                    self.assertIn("type=image,name=ghcr.io/kirchdev/bumpthis-woodpecker,"
+                    self.assertEqual(args[args.index("--file") + 1], Path(tmp) / adapter / "Dockerfile")
+                    self.assertIn(f"type=image,name=ghcr.io/kirchdev/bumpthis-{adapter},"
                                   "push-by-digest=true,push=true,oci-mediatypes=true", args)
                     Path(args[args.index("--metadata-file") + 1]).write_text(
                         json.dumps({"containerimage.digest": digest}))
@@ -101,7 +103,7 @@ class ImagePublication(unittest.TestCase):
                 def config(args):
                     self.assertEqual(args[:3], ["skopeo", "inspect", "--config"])
                     arch = next(arch for arch in ("amd64", "arm64") if args[3] ==
-                                "docker://ghcr.io/kirchdev/bumpthis-woodpecker@" + content_digest(arch.encode()))
+                                f"docker://ghcr.io/kirchdev/bumpthis-{adapter}@" + content_digest(arch.encode()))
                     checked.append(arch)
                     return json.dumps({"architecture": arch, "os": "linux", "config": {"Labels": {
                         "org.opencontainers.image.version": version,
@@ -111,7 +113,7 @@ class ImagePublication(unittest.TestCase):
                     }}})
 
                 with patch("subprocess.run", side_effect=docker), patch("subprocess.check_output", side_effect=config):
-                    args = ("woodpecker", version, cli_tag, commit, Path(tmp), cli, registry)
+                    args = (adapter, version, cli_tag, commit, Path(tmp), cli, registry)
                     if state in ("new", "retry"):
                         self.assertEqual(release.publish_image(*args), digest)
                         self.assertCountEqual(checked, ["amd64", "arm64"])

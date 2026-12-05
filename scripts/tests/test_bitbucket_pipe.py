@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-PIPE = SCRIPTS / "bitbucket-pipe.py"
+PIPE = SCRIPTS.parent / "bitbucket/pipe.py"
 
 
 class BitbucketPipe(unittest.TestCase):
@@ -77,6 +77,23 @@ class BitbucketPipe(unittest.TestCase):
                 self.assertEqual(self.output.read_text(), before +
                                  f"BUMPTHIS_PENDING={pending}\nBUMPTHIS_NEXT_VERSION={version}\n"
                                  f"BUMPTHIS_BUMP={bump}\n")
+
+    def test_pipe_changes_release_the_adapter_independently_of_the_cli(self):
+        self.git("tag", "-d", "v2.1.0")  # The runtime fixture starts with a CLI-only tag.
+        shutil.copy(SCRIPTS.parent / "bumpthis.toml", self.repo)
+        component = self.repo / "bitbucket"
+        component.mkdir()
+        shutil.copy(SCRIPTS.parent / "bitbucket/pyproject.toml", component)
+        self.git("add", ".")
+        self.git("commit", "-qm", "chore: configure components")
+        self.git("tag", "-a", "bumpthis-bitbucket-v1.2.3", "-m", "prior pipe release")
+        shutil.copy(PIPE, self.repo / PIPE.relative_to(SCRIPTS.parent))
+        self.git("add", ".")
+        self.git("commit", "-qm", "fix: support the runner")
+        result = subprocess.check_output([self.cli, "components", "--json"], cwd=self.repo, env=self.env)
+        rows = json.loads(result)["data"]["components"]
+        pending = {row["name"]: row["nextVersion"] for row in rows if row["pending"]}
+        self.assertEqual(pending, {"bumpthis-bitbucket": "1.2.4"})
 
     def test_command_exit_status_and_prediction_only_outputs(self):
         for command, status in [
@@ -166,7 +183,7 @@ class BitbucketPipe(unittest.TestCase):
         producer, consumer = (step["step"] for step in pipeline["pipelines"]["default"])
         call, = producer["script"]
         self.assertEqual(call["pipe"], "docker://" + metadata["image"])
-        self.assertRegex(metadata["image"], r":\d+\.\d+\.\d+$")
+        self.assertEqual(metadata["image"], "ghcr.io/kirchdev/bumpthis-bitbucket:@PIPE_VERSION@")
         for message, expected in [("docs: guide", "No release pending."),
                                   ("feat: search", "Next version: 2.2.0 (minor)")]:
             with self.subTest(message=message):

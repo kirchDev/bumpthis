@@ -126,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        adapter: [woodpecker]
+        adapter: [woodpecker, bitbucket]
     permissions:
       contents: read
       packages: write
@@ -153,3 +153,23 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use --driver docker-container
           python3 scripts/adapter_release.py publish "$ADAPTER" <<< "$RELEASE_JSON"
+
+  bitbucket-metadata:
+    needs: [release, adapter-images]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.adapter-images.result == 'success' &&
+          inputs.operation == 'publish' && inputs.approved && inputs.publish-adapters }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ fromJSON(needs.release.outputs.release-json).data.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Attach the versioned pipe metadata and consumer pipeline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_JSON: ${{ needs.release.outputs.release-json }}
+        run: python3 bitbucket/release_metadata.py <<< "$RELEASE_JSON"

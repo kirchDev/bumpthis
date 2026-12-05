@@ -13,6 +13,9 @@ workspace = [
 path = "crates/cli"
 tag-template = "v{version}"
 
+[components.bumpthis-bitbucket]
+path = "bitbucket"
+
 # Named libraries use the default {component}-v{version} tag.
 [components.bumpthis-config]
 path = "crates/config"
