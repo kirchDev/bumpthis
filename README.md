@@ -173,7 +173,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow.
 
 ## 🛣️ Versioning
 
-[Semantic Versioning](https://semver.org/) via [release-please](https://github.com/googleapis/release-please) — all crates share one version; the release notes land in `crates/cli/CHANGELOG.md` with the first release.
+All crates share one [Semantic Versioning](https://semver.org/) version. bumpthis prepares the release PR and publishes the verified tags and per-crate release notes. See the [release instructions](CONTRIBUTING.md#releases).
 
 ## 📄 License
 

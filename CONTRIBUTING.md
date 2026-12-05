@@ -28,7 +28,22 @@ Agent guidance lives in [`AGENTS.md`](AGENTS.md). Claude Code (v2.1.277+) loads 
 
 ## Releases
 
-release-please cuts releases from `main` once the promotion PR has carried `dev` there; your `feat:` and `fix:` commits decide the version. Don't bump a version or edit a `CHANGELOG.md` yourself.
+bumpthis releases all workspace members together. Merge the promotion PR from `dev` into `main` with a merge commit to preserve its Conventional Commits. The highest member bump determines the shared version. The CLI tag is `v<version>` and the other crates use `<component>-v<version>`. Add each new member to the components and the linked group in `bumpthis.toml`.
+
+### Rehearse locally
+
+With the locked Cargo dependencies cached, run `cargo test --locked --offline -p bumpthis --test release_pr rehearses_the_first_workspace_release`. The rehearsal creates a tagless Git repository with this workspace's sources, manifests, Cargo.lock and native config. A mock GitHub receives the managed PR and release notes. The test merges the PR locally, rebuilds with the generated lockfile, checks every annotated tag at the merge commit and repeats publication to check for duplicate writes.
+
+### Cut a release
+
+**The first public release is on hold.** The maintainer must review the complete implementation and separately approve the first live operation. A passing rehearsal, green CI or a merge grants no publication approval. Live acceptance remains outstanding until the managed PR, its verified tags and forge notes, the publisher handoffs and a repeat run have been checked on GitHub.
+
+1. After approval, open **Actions → Release → Run workflow**, select `main` and choose `prepare`. Leave the PR number empty and confirm approval. Only a repository maintainer or admin can run the writer. It builds the CLI from the reviewed full commit SHA in `release.yml`, using that revision's Rust toolchain and committed Cargo.lock. Updating the bootstrap requires a reviewed change to the pin and another rehearsal.
+2. Review the managed PR from `bumpthis/release/main`. Check the shared versions, path dependencies, Cargo.lock and each crate's dated changelog. Merge the reviewed PR into `main` after CI passes. A second `prepare` before merge refreshes the same PR.
+3. Dispatch **Release** on `main` again, choose `publish`, enter the merged **managed release PR** number and confirm approval. bumpthis verifies the merge and publishes annotated tags and per-crate notes at its exact commit. The binary publisher receives the successful release JSON. Its verified CLI tag also selects the image to publish.
+4. Verify the forge notes, tags, Linux archives, SHA-256 checksums and image for that CLI tag. To resume an interrupted publication, repeat `publish` with the same PR number. bumpthis checks the existing records before completing missing writes.
+
+The built-in workflow token supplies repository contents and pull-request access for the native writer. Branch pushes and merges cannot start either release operation.
 
 ## License
 

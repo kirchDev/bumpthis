@@ -12,11 +12,10 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 ## Rust workspace
 
 - **`crates/core` takes no I/O dependency** — no filesystem, process, network or clock, so the CLI, the MCP server and a WASM build share one result. Reading Git belongs in `crates/git`, reading files in `crates/config`.
-- **Write each member's `version` and `license = "MIT"` as literals** — release-please's `cargo-workspace` plugin rejects `version.workspace = true`.
-- **A path dependency between members also carries `version`** (`{ path = "../core", version = "…" }`); release-please bumps only that form.
-- **A new crate goes into `release-please-config.json`** (`packages` and the `linked-versions` components) and into `.release-please-manifest.json` at the current shared version. All crates share one version; `bumpthis` is tagged `v1.2.3`, the others `<crate>-v1.2.3`.
-- **Never bump a version or edit a `CHANGELOG.md` by hand** — release-please owns both.
-- **Pass the successful native `bumpthis release --json` result to `.github/workflows/publish-cli-binaries.yml`.** Its verified CLI tag gates the SHA-pinned binary publisher.
+- **Write each member’s `version` and `license = "MIT"` as literals.** Give each path dependency between members a `version` so bumpthis can update its requirement.
+- **Add a new crate to `bumpthis.toml`** with a component rooted at its crate directory and membership in the `workspace` linked group. The highest member bump advances the whole group. The CLI uses `v{version}` and the other members use `{component}-v{version}`.
+- **Leave versions, Cargo.lock release edits and dated changelog sections to the managed release PR.** The local `.github/workflows/release.yml` builds a reviewed source pin with its committed lockfile. Maintainers dispatch `prepare` on `main`, then `publish` with the merged managed PR number. See CONTRIBUTING.md for approval and rehearsal.
+- **Pass the successful native `bumpthis release --json` result to `.github/workflows/publish-cli-binaries.yml`.** Its verified CLI tag gates binary and image publication.
 - **The toolchain is pinned in `rust-toolchain.toml`**; raise it there, not in CI. Edition 2024.
 
 ## Meta layer
@@ -30,7 +29,7 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 
 ## Branching
 
-- **Branch off `dev` and open PRs into `dev`.** The promotion PR rolls `dev` into `main`, where release-please releases.
+- **Branch off `dev` and open PRs into `dev`.** The promotion PR rolls `dev` into `main`, from which bumpthis prepares releases.
 - **Merge the promotion PR with a merge commit, never a squash** — a squash turns every `feat:`/`fix:` into one `chore:` and nothing is released.
 
 ## Permission policy
