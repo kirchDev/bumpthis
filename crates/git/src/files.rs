@@ -85,6 +85,31 @@ pub fn read_root_files(
     Ok(files)
 }
 
+/// Find the commit that introduced a numbered line in a committed file.
+pub fn line_origin(root: &Path, revision: &str, path: &str, line: usize) -> Result<String, Error> {
+    let commit = resolve_commit(root, revision)?;
+    let range = format!("{line},{line}");
+    let out = output_bytes(git(
+        root,
+        &[
+            "--literal-pathspecs",
+            "blame",
+            "--no-textconv",
+            "--porcelain",
+            "-L",
+            &range,
+            &commit,
+            "--",
+            path,
+        ],
+    )?)?;
+    let id = out.split(|b| *b == b' ').next().unwrap_or_default();
+    if id.len() != commit.len() || !id.iter().all(u8::is_ascii_hexdigit) {
+        return Err(invalid_object("invalid Git blame commit", revision));
+    }
+    Ok(String::from_utf8(id.to_vec()).expect("validated hexadecimal object id"))
+}
+
 /// Pin a revision for a sequence of reads.
 pub fn resolve_commit(root: &Path, revision: &str) -> Result<String, Error> {
     let target = git(

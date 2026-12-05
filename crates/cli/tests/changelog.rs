@@ -163,6 +163,7 @@ changelog-sentence-case = true
     repo.commit("feat: private addition");
     repo.commit("docs: read this");
     repo.commit("feat!: switch endpoints");
+    repo.commit("breaking: ordinary migration note");
     let out = repo.run("changelog", &["--json"]);
     assert!(out.status.success(), "{out:?}");
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -176,12 +177,31 @@ changelog-sentence-case = true
 }
 
 #[test]
+fn empty_sections_show_only_genuine_breaking_changes() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("bumpthis.toml"), "changelog-sections = []").unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("fix: retry");
+    repo.commit("breaking: ordinary migration note");
+    repo.commit("fix!: remove legacy parser");
+    let out = repo.run("changelog", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        doc["data"]["markdown"],
+        "# 0.1.0\n\n## Breaking changes\n\n- remove legacy parser\n"
+    );
+}
+
+#[test]
 fn offline_entries_credit_authors_and_link_commits_and_closing_references() {
     let repo = Repo::new();
     repo.git(&["remote", "add", "origin", "git@gitlab.com:team/demo.git"]);
     std::fs::write(repo.0.join("bumpthis.toml"), "changelog-authors = true\nchangelog-commit-links = true\nchangelog-issue-references = true\n").unwrap();
     repo.git(&["add", "bumpthis.toml"]);
-    repo.commit("fix: retry\n\nCloses #12. Mentions #13. Resolves #14");
+    repo.commit(
+        "fix: retry\n\nCloses #4, #6, related to #5. Resolves peer/tool#8, issues #12 and #14",
+    );
     let id = repo.git(&["rev-parse", "HEAD"]);
     let out = repo.run("changelog", &["--json"]);
     assert!(out.status.success(), "{out:?}");
@@ -189,8 +209,17 @@ fn offline_entries_credit_authors_and_link_commits_and_closing_references() {
     let markdown = doc["data"]["markdown"].as_str().unwrap();
     assert!(markdown.contains("Tester"));
     assert!(markdown.contains(&format!("https://gitlab.com/team/demo/-/commit/{id}")));
-    assert!(markdown.contains("[#12](https://gitlab.com/team/demo/-/issues/12)"));
+    assert!(markdown.contains("[#4](https://gitlab.com/team/demo/-/issues/4)"));
+    assert!(markdown.contains("[#6](https://gitlab.com/team/demo/-/issues/6)"));
     assert!(markdown.contains("[#14](https://gitlab.com/team/demo/-/issues/14)"));
-    assert!(!markdown.contains("#13"));
+    assert!(!markdown.contains("#5"));
+    let issues = doc["data"]["entries"][0]["issues"].as_array().unwrap();
+    assert_eq!(
+        issues
+            .iter()
+            .map(|issue| issue["number"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [4, 6, 12, 14]
+    );
     assert_eq!(doc["data"]["entries"][0]["author"], "Tester");
 }

@@ -56,15 +56,11 @@ impl LinkBase {
     }
 }
 
-/// Read same-project issue numbers immediately following a closing keyword.
+/// Read same-project issue numbers from a forge's closing clauses.
 fn closing_issues(message: &str, provider: Provider) -> BTreeSet<u64> {
     let mut issues = BTreeSet::new();
-    for (index, _) in message.match_indices('#') {
-        let prefix = &message[..index];
-        let before = prefix.trim_end_matches(char::is_whitespace);
-        if prefix == before {
-            continue;
-        }
+    for (index, space) in message.match_indices(char::is_whitespace) {
+        let before = &message[..index];
         let before = before.strip_suffix(':').unwrap_or(before);
         let keyword = before
             .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
@@ -83,32 +79,90 @@ fn closing_issues(message: &str, provider: Provider) -> BTreeSet<u64> {
                 | "resolves"
                 | "resolved"
         );
-        let extra = matches!(
-            keyword.as_str(),
-            "closing"
-                | "fixing"
-                | "resolving"
-                | "implement"
-                | "implements"
-                | "implemented"
-                | "implementing"
-        );
-        let bitbucket = matches!(provider, Provider::Bitbucket)
-            && matches!(keyword.as_str(), "closing" | "fixing" | "resolving");
-        if closes || matches!(provider, Provider::Gitlab) && extra || bitbucket {
-            let reference = &message[index + 1..];
-            let end = reference
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(reference.len());
-            if !reference[end..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-                && let Ok(number) = reference[..end].parse::<u64>()
-                && number != 0
-            {
+        let extra = match provider {
+            Provider::Gitlab => matches!(
+                keyword.as_str(),
+                "closing"
+                    | "fixing"
+                    | "resolving"
+                    | "implement"
+                    | "implements"
+                    | "implemented"
+                    | "implementing"
+            ),
+            Provider::Bitbucket => matches!(keyword.as_str(), "closing" | "fixing" | "resolving"),
+            _ => false,
+        };
+        if !(closes || extra) {
+            continue;
+        }
+        let mut rest = message[index + space.len()..].trim_start();
+        let gitlab = matches!(provider, Provider::Gitlab);
+        loop {
+            if gitlab {
+                rest = rest
+                    .strip_prefix("issues ")
+                    .or_else(|| rest.strip_prefix("issue "))
+                    .unwrap_or(rest)
+                    .trim_start_matches(' ');
+            }
+            let Some((number, tail)) = issue_reference(rest, gitlab) else {
+                break;
+            };
+            if let Some(number) = number {
                 issues.insert(number);
             }
+            if !gitlab || !tail.starts_with([',', ' ']) {
+                break;
+            }
+            let next = tail.trim_start_matches(' ');
+            let next = next
+                .strip_prefix(',')
+                .unwrap_or(next)
+                .trim_start_matches(' ');
+            rest = next
+                .strip_prefix("and ")
+                .unwrap_or(next)
+                .trim_start_matches(' ');
         }
     }
     issues
+}
+
+/// Return the rest of the clause, skipping references to other GitLab projects.
+fn issue_reference(text: &str, gitlab: bool) -> Option<(Option<u64>, &str)> {
+    let local = text.starts_with('#');
+    let digits = if local {
+        &text[1..]
+    } else if gitlab {
+        let token = text.split([',', ' ', '\n', '\t']).next()?;
+        let digits = if let Some((project, digits)) = token.split_once('#') {
+            if !project
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+            {
+                return None;
+            }
+            digits
+        } else if token.starts_with("https://") || token.starts_with("http://") {
+            token
+                .split_once("/-/issues/")
+                .or_else(|| token.split_once("/-/work_items/"))?
+                .1
+        } else {
+            return None;
+        };
+        &text[token.len() - digits.len()..]
+    } else {
+        return None;
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    let tail = &digits[end..];
+    let number: u64 = digits[..end].parse().ok()?;
+    (number != 0 && !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        .then_some((local.then_some(number), tail))
 }
 
 #[derive(clap::Args)]

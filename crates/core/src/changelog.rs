@@ -60,6 +60,12 @@ impl ChangelogOptions {
     fn section(&self, commit: Option<&Commit>, bump: Bump) -> Option<(usize, String)> {
         let kind = match commit {
             Some(commit) if commit.breaking => "breaking",
+            Some(commit)
+                if commit.kind.eq_ignore_ascii_case("breaking")
+                    && self.changelog_sections.is_some() =>
+            {
+                return None;
+            }
             Some(commit) => &commit.kind,
             None if bump != Bump::None => "revert",
             None => return None,
@@ -75,7 +81,9 @@ impl ChangelogOptions {
                     .unwrap();
                 return Some((index + 1, entry.section.clone()));
             }
-            return (kind == "breaking").then(|| (0, "Breaking changes".into()));
+            return commit
+                .is_some_and(|c| c.breaking)
+                .then(|| (0, "Breaking changes".into()));
         }
         let (rank, name) = match kind.to_ascii_lowercase().as_str() {
             "breaking" if commit.is_some_and(|c| c.breaking) => (0, "Breaking changes"),

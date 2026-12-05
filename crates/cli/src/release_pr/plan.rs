@@ -211,33 +211,49 @@ fn latest_version(
     };
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| invalid(format!("Invalid UTF-8 changelog at '{path}'.")))?;
-    Ok(latest_section_version(text, config, name))
+    latest_section_version(root, revision, path, text, config, name)
 }
 
 pub(crate) fn latest_section_version(
+    root: &Path,
+    revision: &str,
+    path: &str,
     text: &str,
     config: &Config,
     name: &str,
-) -> Option<ReleaseVersion> {
-    text.lines()
-        .filter_map(|line| {
-            let (label, date) = line
-                .strip_prefix("# ")?
-                .strip_suffix(')')?
-                .rsplit_once(" (")?;
-            // A configuration change may have replaced the format of an older heading.
-            // Managed publications validate newly written dates at their own revision.
-            if date.is_empty() {
-                return None;
+) -> Result<Option<ReleaseVersion>, Diagnostic> {
+    for (index, line) in text.lines().enumerate() {
+        let Some((label, date)) = line
+            .strip_prefix("# ")
+            .and_then(|line| line.strip_suffix(')'))
+            .and_then(|line| line.rsplit_once(" ("))
+        else {
+            continue;
+        };
+        let label = if config.changelog_aggregation.is_some() && name != "." {
+            label
+                .strip_prefix(name)
+                .and_then(|label| label.strip_prefix(' '))
+        } else {
+            Some(label)
+        };
+        let Some(version) = label.and_then(ReleaseVersion::parse) else {
+            continue;
+        };
+        if bumpthis_config::changelog::read_date(date, config.changelog_date_format(name)).is_none()
+        {
+            // The repository may have changed formats since it wrote this heading.
+            let origin = bumpthis_git::line_origin(root, revision, path, index + 1)?;
+            let historical = bumpthis_config::load_at_revision(root, &origin)?;
+            if bumpthis_config::changelog::read_date(date, historical.changelog_date_format(name))
+                .is_none()
+            {
+                continue;
             }
-            let label = if config.changelog_aggregation.is_some() && name != "." {
-                label.strip_prefix(name)?.strip_prefix(' ')?
-            } else {
-                label
-            };
-            ReleaseVersion::parse(label)
-        })
-        .next()
+        }
+        return Ok(Some(version));
+    }
+    Ok(None)
 }
 
 fn require_stable_request(

@@ -886,6 +886,42 @@ notifications = { team = "slack" }"#,
         assert!(!repo.0.join("writes").exists());
     }
 
+    #[test]
+    fn stable_preparation_recognizes_only_dated_candidate_headings() {
+        for (original_format, date, is_candidate) in [
+            ("", "unreleased", false),
+            ("", "2026-02-31", false),
+            ("", "2026-02-03", true),
+            ("changelog-date-format = '%d.%m.%Y'", "03.02.2026", true),
+        ] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::write(
+                repo.0.join("package.json"),
+                r#"{"name":"widget","version":"1.0.0"}"#,
+            )
+            .unwrap();
+            fs::write(repo.0.join("bumpthis.toml"), original_format).unwrap();
+            fs::write(
+                repo.0.join("CHANGELOG.md"),
+                format!("# 2.0.0-rc.1 ({date})\n"),
+            )
+            .unwrap();
+            repo.git(&["add", "."]);
+            repo.commit("chore: record previous notes");
+            repo.git(&["tag", "v1.0.0"]);
+            fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+            repo.git(&["add", "bumpthis.toml"]);
+            repo.commit("fix: correct parsing");
+            let path = mock_forge(&repo);
+            let out = release_with(&repo, &path, &["--json"]);
+            assert_eq!(out.status.success(), !is_candidate, "{date}: {out:?}");
+            if is_candidate {
+                let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(doc["error"]["code"], "release.promotion_required");
+            }
+        }
+    }
+
     fn published_candidate() -> (Repo, std::ffi::OsString, Value) {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(

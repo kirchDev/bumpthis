@@ -18,7 +18,8 @@ pub use bumpthis_core::Diagnostic as Error;
 use bumpthis_core::Location;
 pub use bumpthis_core::{StableVersion, VersionLine};
 pub use files::{
-    RootFile, discover_worktree, read_root_files, resolve_commit, workspace_paths, worktree_root,
+    RootFile, discover_worktree, line_origin, read_root_files, resolve_commit, workspace_paths,
+    worktree_root,
 };
 pub use paths::ComponentHistory;
 use std::cmp::Ordering;

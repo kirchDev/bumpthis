@@ -125,9 +125,16 @@ fn sections(
                 None => (added, ""),
             };
             if snapshot.promotion.is_none()
-                && crate::release_pr::plan::latest_section_version(&old, config, name)
-                    .and_then(|v| v.candidate_base())
-                    .is_some_and(|base| base.as_str() == version.as_str())
+                && crate::release_pr::plan::latest_section_version(
+                    snapshot.path(),
+                    &prior,
+                    &path,
+                    &old,
+                    config,
+                    name,
+                )?
+                .and_then(|v| v.candidate_base())
+                .is_some_and(|base| base.as_str() == version.as_str())
             {
                 return Err(invalid(
                     "The stable release must identify its verified candidate PR.",
