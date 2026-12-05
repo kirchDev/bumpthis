@@ -13,3 +13,5 @@ The default command is `next`. A successful prediction sets the following string
 | `bump` | `major`, `minor`, or `patch` | `none` |
 
 Both outcomes exit successfully. Use the `command` input to pass a subcommand and arguments, such as `next --component api` or `explain`. Quote arguments containing spaces. Other commands return the CLI’s exit status and leave the prediction outputs unset.
+
+To run the same action on Forgejo, Gitea, or Codeberg, or to select an HTTPS release-asset mirror with `asset-base-url`, use the action revision pinned in the [Forgejo and Gitea example](../forgejo-gitea-actions/README.md).
