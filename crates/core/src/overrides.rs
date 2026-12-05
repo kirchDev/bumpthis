@@ -57,10 +57,10 @@ pub fn release_component_matches(message: &str, component: &str) -> Option<bool>
     )
 }
 
-/// The version footer selected for this component, including untargeted overrides.
-pub fn release_as_for<'a>(message: &'a str, component: &str) -> Option<&'a str> {
+/// Select a forced version for a changed path owner or an explicitly named component.
+pub fn release_as_for<'a>(message: &'a str, component: &str, owns_path: bool) -> Option<&'a str> {
     trailer(message, "Release-As")
-        .filter(|_| release_component_matches(message, component).unwrap_or(true))
+        .filter(|_| owns_path || release_component_matches(message, component) == Some(true))
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]

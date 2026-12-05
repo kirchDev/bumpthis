@@ -1,6 +1,6 @@
 use bumpthis_config::Config;
 use bumpthis_core::{Bump, ChangeImpact, Diagnostic, StableVersion, pending_releases};
-use bumpthis_git::{CommitKind, ReleaseState, TagFormat, VersionLine};
+use bumpthis_git::{ProposedChange, ReleaseState, TagFormat, VersionLine};
 use bumpthis_mcp::ImpactRequest;
 use serde_json::{Value, json};
 use std::{
@@ -91,7 +91,7 @@ struct Forecast {
 struct ComponentProposal<'a> {
     name: &'a str,
     state: ReleaseState,
-    kind: Option<CommitKind>,
+    change: Option<ProposedChange<'a>>,
 }
 
 fn preview(
@@ -108,8 +108,11 @@ fn preview(
     let mut before = BTreeSet::new();
     let mut after = BTreeSet::new();
     let mut proposal = BTreeSet::new();
-    for ComponentProposal { name, state, kind } in
-        affected_history(args, config, message, paths, line.as_ref())?
+    for ComponentProposal {
+        name,
+        state,
+        change,
+    } in affected_history(args, config, message, paths, line.as_ref())?
     {
         let baseline = state.last_release.as_ref().map(|r| &r.version);
         let component = config.components.get(name);
@@ -122,9 +125,9 @@ fn preview(
         let baseline = baseline.cloned();
         let current = Prediction::from_state(state, config, component, &Default::default())?;
         let forced_before = current.overrides.forced.is_some();
-        let (after_version, bump, forced_after) = if let Some(kind) = kind {
+        let (after_version, bump, forced_after) = if let Some(change) = change {
             let mut state = current.state;
-            state.propose_with_kind(&args.path, message, kind)?;
+            state.propose_change(&args.path, message, change)?;
             let projected = Prediction::from_state(state, config, component, &Default::default())?;
             let bump = projected
                 .report
@@ -157,7 +160,7 @@ fn preview(
         forecasts.insert(
             name,
             Forecast {
-                touched: kind.is_some(),
+                touched: change.is_some(),
                 baseline,
                 impact,
                 patch,
@@ -244,7 +247,7 @@ fn preview(
 fn affected_history<'a>(
     args: &'a RepositoryArgs,
     config: &'a Config,
-    message: &str,
+    message: &'a str,
     paths: Option<&[PathBuf]>,
     line: Option<&VersionLine>,
 ) -> Result<Vec<ComponentProposal<'a>>, Diagnostic> {
@@ -273,30 +276,45 @@ fn affected_history<'a>(
                     .iter()
                     .map(|(name, c)| (name.as_str(), c.path.as_path())),
             )?;
+            let revert = bumpthis_core::revert_markers::revert_markers(message).is_some();
             for (name, settings) in &config.components {
-                let kind = affected.get(name.as_str()).copied();
-                if kind.is_some()
-                    || !config.dependencies.is_empty()
-                    || !config.linked_groups.is_empty()
-                {
+                let mut change = affected.get(name.as_str()).copied();
+                let related = !config.dependencies.is_empty() || !config.linked_groups.is_empty();
+                if change.is_none() && !related && !revert {
+                    continue;
+                }
+                let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
+                let state = history.read_in_line(&format, &settings.path, line)?;
+                if change.is_none() && revert {
+                    change = state.proposed_footer_revert(&args.path, message)?;
+                }
+                if change.is_some() || related {
                     report_import(config, Some(name))?;
-                    let format =
-                        TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
-                    let state = history.read_in_line(&format, &settings.path, line)?;
-                    rows.push(ComponentProposal { name, state, kind });
+                    rows.push(ComponentProposal {
+                        name,
+                        state,
+                        change,
+                    });
                 }
             }
-        } else if !paths.is_empty()
-            || bumpthis_core::overrides::release_as_for(message, ".").is_some()
-        {
-            report_import(config, None)?;
+        } else {
             let format = TagFormat::for_component(None, Some(&config.tag_template))?;
             let state = args.selected_history(config, &format, None, line)?;
-            rows.push(ComponentProposal {
-                name: ".",
-                state,
-                kind: Some(CommitKind::Ordinary),
-            });
+            let ordinary = !paths.is_empty()
+                || bumpthis_core::overrides::trailer(message, "Release-As").is_some();
+            let change = ProposedChange::for_component(message, ".", !paths.is_empty(), ordinary);
+            let change = match change {
+                None => state.proposed_footer_revert(&args.path, message)?,
+                some => some,
+            };
+            if change.is_some() {
+                report_import(config, None)?;
+                rows.push(ComponentProposal {
+                    name: ".",
+                    state,
+                    change,
+                });
+            }
         }
     } else {
         report_import(config, args.component.as_deref())?;
@@ -315,7 +333,7 @@ fn affected_history<'a>(
             rows.push(ComponentProposal {
                 name,
                 state: args.selected_history(config, &format, component, line)?,
-                kind: Some(CommitKind::Ordinary),
+                change: ProposedChange::for_component(message, name, false, true),
             });
         } else {
             let mut history = component_history(&args.path, config)?;
@@ -323,16 +341,19 @@ fn affected_history<'a>(
                 let format =
                     TagFormat::for_component(Some(candidate), Some(&settings.tag_template))?;
                 let state = history.read_in_line(&format, &settings.path, line)?;
-                let kind = if candidate == name {
-                    Some(CommitKind::Ordinary)
-                } else {
-                    bumpthis_core::overrides::release_as_for(message, candidate)
-                        .map(|_| CommitKind::OverrideOnly)
+                let change = match ProposedChange::for_component(
+                    message,
+                    candidate,
+                    false,
+                    candidate == name,
+                ) {
+                    None => state.proposed_footer_revert(&args.path, message)?,
+                    some => some,
                 };
                 rows.push(ComponentProposal {
                     name: candidate,
                     state,
-                    kind,
+                    change,
                 });
             }
         }

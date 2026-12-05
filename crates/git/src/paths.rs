@@ -32,29 +32,80 @@ pub(super) fn git_path(bytes: &[u8]) -> Result<PathBuf, Error> {
     })
 }
 
+// Compare a merge against its first parent for the effective changes delivered by
+// that merge. Ordinary bump scoring separately uses the merge resolution.
 fn changed_paths(directory: &Path, commit: &Commit) -> Result<Vec<PathBuf>, Error> {
-    // A rename is a deletion and an addition for ownership purposes.
-    let bytes = output_bytes(git(
-        directory,
-        &[
-            "diff-tree",
-            "--root",
-            "-r",
-            "--no-commit-id",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--no-relative",
-            "--ignore-submodules=none",
-            &commit.id,
-            "--",
-        ],
-    )?)?;
+    let mut args = vec![
+        "diff-tree",
+        "--root",
+        "-r",
+        "--no-commit-id",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--no-relative",
+        "--ignore-submodules=none",
+    ];
+    if let Some(parent) = commit.parents.first() {
+        args.push(parent);
+    }
+    args.extend([commit.id.as_str(), "--"]);
+    let bytes = output_bytes(git(directory, &args)?)?;
     bytes
         .split(|&b| b == 0)
         .filter(|p| !p.is_empty())
         .map(git_path)
         .collect()
+}
+
+/// A proposed commit's independent contributions to ordinary scoring and forced versioning.
+#[derive(Clone, Copy)]
+pub struct ProposedChange<'a> {
+    pub kind: CommitKind,
+    pub release_as: Option<&'a str>,
+}
+
+impl<'a> ProposedChange<'a> {
+    pub fn for_component(
+        message: &'a str,
+        component: &str,
+        owns_path: bool,
+        ordinary: bool,
+    ) -> Option<Self> {
+        let release_as = bumpthis_core::overrides::release_as_for(message, component, owns_path);
+        if !ordinary && release_as.is_none() {
+            return None;
+        }
+        let kind = if ordinary {
+            CommitKind::Ordinary
+        } else {
+            CommitKind::OverrideOnly
+        };
+        Some(Self { kind, release_as })
+    }
+}
+
+/// A root-only repository keeps every ordinary commit, including fileless ones,
+/// but a version footer still needs a changed path or an explicit root recipient.
+pub(super) fn attribute_root_footers(
+    directory: &Path,
+    state: &mut ReleaseState,
+    name: &str,
+) -> Result<(), Error> {
+    for commit in &mut state.commits {
+        if bumpthis_core::overrides::trailer(&commit.message, "Release-As").is_some() {
+            let owns_path = !changed_paths(directory, commit)?.is_empty();
+            commit.release_as =
+                bumpthis_core::overrides::release_as_for(&commit.message, name, owns_path)
+                    .map(str::to_owned);
+        }
+        if commit.release_as.is_some()
+            || crate::revert::targets_footer(commit.revert.as_ref(), &state.footer_commits)
+        {
+            state.footer_commits.insert(commit.id.clone());
+        }
+    }
+    Ok(())
 }
 
 /// A single snapshot of reachable commits and tag refs for all component predictions.
@@ -93,12 +144,12 @@ impl<'a> ComponentHistory<'a> {
     }
 
     /// Select each component's contribution from the proposed squash message and paths.
-    pub fn proposed_changes<'n, 'p>(
+    pub fn proposed_changes<'m, 'n, 'p>(
         &self,
-        message: &str,
+        message: &'m str,
         paths: &[PathBuf],
         components: impl IntoIterator<Item = (&'n str, &'p Path)>,
-    ) -> Result<BTreeMap<&'n str, CommitKind>, Error> {
+    ) -> Result<BTreeMap<&'n str, ProposedChange<'m>>, Error> {
         let empty = paths.is_empty() && self.ownership.include_empty_commits;
         let owners = if empty {
             Ownership::roots_at(
@@ -120,10 +171,10 @@ impl<'a> ComponentHistory<'a> {
                 path_owner,
                 empty,
             );
-            if owned {
-                changes.insert(name, CommitKind::Ordinary);
-            } else if bumpthis_core::overrides::release_as_for(message, name).is_some() {
-                changes.insert(name, CommitKind::OverrideOnly);
+            if let Some(change) =
+                ProposedChange::for_component(message, name, !paths.is_empty() && path_owner, owned)
+            {
+                changes.insert(name, change);
             }
         }
         Ok(changes)
@@ -160,6 +211,7 @@ pub(super) struct Ownership {
     roots: BTreeMap<PathBuf, PathBuf>,
     merges: MergeReader,
     owners: HashMap<String, BTreeSet<PathBuf>>,
+    merge_footer_owners: HashMap<String, BTreeSet<PathBuf>>,
     include_empty_commits: bool,
     empty_commits: BTreeSet<String>,
     unassigned: BTreeSet<PathBuf>,
@@ -174,6 +226,7 @@ impl Ownership {
                 .map(|root| (normalized(root), root.to_owned()))
                 .collect(),
             owners: HashMap::new(),
+            merge_footer_owners: HashMap::new(),
             include_empty_commits: false,
             empty_commits: BTreeSet::new(),
             unassigned: BTreeSet::new(),
@@ -236,6 +289,20 @@ impl Ownership {
                 } else {
                     changed_paths(directory, commit)?
                 };
+                if commit.parents.len() >= 2
+                    && bumpthis_core::overrides::trailer(&commit.message, "Release-As").is_some()
+                {
+                    let delivered = changed_paths(directory, commit)?;
+                    self.merge_footer_owners.insert(
+                        commit.id.clone(),
+                        delivered
+                            .iter()
+                            .filter_map(|path| {
+                                Self::owner(&self.roots, path).map(|p| normalized(p))
+                            })
+                            .collect(),
+                    );
+                }
                 if self.include_empty_commits
                     && paths.is_empty()
                     && empty_against_first_parent(directory, commit)?
@@ -255,29 +322,28 @@ impl Ownership {
         }
         // Preserve reverts of commits attributed by release footers, even when
         // the revert itself touches only another component’s files.
-        let mut footer_commits = BTreeSet::new();
+        let footer_commits = &mut state.footer_commits;
+        footer_commits.clear();
         state.commits.retain_mut(|commit| {
-            use bumpthis_core::RevertTarget;
-            let targeted =
-                bumpthis_core::overrides::release_as_for(&commit.message, component.unwrap_or("."))
-                    .is_some();
+            let path_owner = self.owners[&commit.id].contains(&root);
+            let owns_version_path = self.merge_footer_owners.get(&commit.id).map_or_else(
+                || path_owner && !self.empty_commits.contains(&commit.id),
+                |owners| owners.contains(&root),
+            );
+            commit.release_as = bumpthis_core::overrides::release_as_for(
+                &commit.message,
+                component.unwrap_or("."),
+                owns_version_path,
+            )
+            .map(str::to_owned);
+            let targeted = commit.release_as.is_some();
             let named = self.explicit_owner(&commit.message, component);
-            let reverts_footer = match &commit.revert {
-                Some(RevertTarget::InRange(id)) => footer_commits.contains(id),
-                Some(RevertTarget::Merge { id, introduced }) => {
-                    footer_commits.contains(id)
-                        || introduced.iter().any(|id| footer_commits.contains(id))
-                }
-                _ => false,
-            };
+            let reverts_footer =
+                crate::revert::targets_footer(commit.revert.as_ref(), footer_commits);
             if targeted || named == Some(true) || reverts_footer {
                 footer_commits.insert(commit.id.clone());
             }
-            let owned = owns_change(
-                named,
-                self.owners[&commit.id].contains(&root),
-                self.empty_commits.contains(&commit.id),
-            );
+            let owned = owns_change(named, path_owner, self.empty_commits.contains(&commit.id));
             if commit.parents.len() >= 2 {
                 commit.kind = CommitKind::Merge {
                     resolution_change: owned,

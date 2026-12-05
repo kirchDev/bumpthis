@@ -21,7 +21,7 @@ pub use files::{
     RootFile, discover_worktree, line_origin, read_root_files, resolve_commit, workspace_paths,
     worktree_root,
 };
-pub use paths::ComponentHistory;
+pub use paths::{ComponentHistory, ProposedChange};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -158,6 +158,8 @@ pub enum CommitKind {
 pub struct Commit {
     pub author: String,
     pub kind: CommitKind,
+    /// A version footer attributed to this component by its paths or explicit name.
+    pub release_as: Option<String>,
     pub id: String,
     pub short_id: String,
     pub subject: String,
@@ -168,6 +170,8 @@ pub struct Commit {
 
 #[derive(Debug)]
 pub struct ReleaseState {
+    component: Option<String>,
+    footer_commits: BTreeSet<String>,
     pub pull_requests: PullRequests,
     /// Target commit and its UTC committer date, before filtering by component.
     pub target: Option<BuildTarget>,
@@ -322,6 +326,7 @@ fn history(path: &Path) -> Result<History, Error> {
             id.to_owned(),
             Commit {
                 kind: CommitKind::Ordinary,
+                release_as: None,
                 author: author.to_owned(),
                 id: id.to_owned(),
                 short_id: short_id.to_owned(),
@@ -631,6 +636,7 @@ pub fn read_release_state_in_line(
 ) -> Result<ReleaseState, Error> {
     let mut state = read_range(path, format, line, &history(path)?, &tag_refs(path)?)?;
     merges::classify(path, &mut state.commits)?;
+    paths::attribute_root_footers(path, &mut state, format.component.as_deref().unwrap_or("."))?;
     Ok(state)
 }
 
@@ -655,6 +661,8 @@ fn read_range(
         history.target.as_ref().map(|head| head.id.as_str()),
     );
     Ok(ReleaseState {
+        component: format.component.clone(),
+        footer_commits: BTreeSet::new(),
         pull_requests,
         last_release: tags.last,
         target: history.target.clone(),

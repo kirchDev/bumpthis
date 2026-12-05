@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use bumpthis_core::{
@@ -13,6 +13,19 @@ type HistoryEntry = (
     Result<bumpthis_core::Commit, bumpthis_core::NonConventional>,
     HistoryEffect<String>,
 );
+
+pub(super) fn targets_footer(
+    target: Option<&RevertTarget<String>>,
+    footers: &BTreeSet<String>,
+) -> bool {
+    match target {
+        Some(RevertTarget::InRange(id)) => footers.contains(id),
+        Some(RevertTarget::Merge { id, introduced }) => {
+            footers.contains(id) || introduced.iter().any(|id| footers.contains(id))
+        }
+        _ => false,
+    }
+}
 
 impl ReleaseState {
     /// Score this release range and retain the evidence for notes and explanation.
@@ -57,6 +70,24 @@ impl ReleaseState {
         message: &str,
         kind: CommitKind,
     ) -> Result<(), Error> {
+        let change = crate::ProposedChange {
+            kind,
+            release_as: bumpthis_core::overrides::release_as_for(
+                message,
+                self.component.as_deref().unwrap_or("."),
+                false,
+            ),
+        };
+        self.propose_change(path, message, change)
+    }
+
+    /// Append the already attributed proposal, including its scoped forced version.
+    pub fn propose_change(
+        &mut self,
+        path: &Path,
+        message: &str,
+        change: crate::ProposedChange<'_>,
+    ) -> Result<(), Error> {
         let revert = self.proposed_revert(path, message)?;
         let subject = message.lines().next().unwrap_or_default();
         let id = String::new(); // No real Git object has this ID.
@@ -65,7 +96,8 @@ impl ReleaseState {
         }
         self.commits.push(Commit {
             author: String::new(),
-            kind,
+            kind: change.kind,
+            release_as: change.release_as.map(str::to_owned),
             short_id: id.clone(),
             id,
             subject: subject.into(),
@@ -74,6 +106,26 @@ impl ReleaseState {
             revert,
         });
         Ok(())
+    }
+
+    /// Reverts of footer-attributed commits also affect recipients outside the proposed paths.
+    pub fn proposed_footer_revert(
+        &self,
+        path: &Path,
+        message: &str,
+    ) -> Result<Option<crate::ProposedChange<'static>>, Error> {
+        if self.footer_commits.is_empty() {
+            return Ok(None);
+        }
+        let target = self.proposed_revert(path, message)?;
+        Ok(
+            targets_footer(target.as_ref(), &self.footer_commits).then_some(
+                crate::ProposedChange {
+                    kind: CommitKind::OverrideOnly,
+                    release_as: None,
+                },
+            ),
+        )
     }
 
     fn proposed_revert(

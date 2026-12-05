@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{
     Bump, BumpReport, CommitDecision, Diagnostic, Location, Rule, StableVersion, bump,
-    overrides::{Blocks, release_as_for},
-    parse,
+    overrides::Blocks, parse,
 };
 use bumpthis_git::{Commit, CommitKind, ReleaseState};
 
@@ -36,7 +35,6 @@ impl Overrides {
     ) -> Result<Self, Diagnostic> {
         let mut result = Self::default();
         let mut versions = BTreeSet::new();
-        let selected = component.map_or(".", |c| c.name.as_str());
         for (commit, decision) in state.commits.iter().zip(&report.commits) {
             if matches!(
                 decision.rule,
@@ -47,7 +45,7 @@ impl Overrides {
             ) {
                 continue;
             }
-            if let Some(value) = release_as_for(&commit.message, selected) {
+            if let Some(value) = commit.release_as.as_deref() {
                 let version = StableVersion::parse(value).ok_or_else(|| {
                     Diagnostic::new(
                         "release.invalid_override",
