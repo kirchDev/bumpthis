@@ -1,0 +1,27 @@
+clone:
+  depth: full
+
+pipelines:
+  default:
+    - step:
+        name: Predict the next release
+        script:
+          # Use a published pipe tag after the first approved publication.
+          - pipe: docker://ghcr.io/kirchdev/bumpthis-bitbucket:1.0.0
+            variables:
+              BUMPTHIS_COMMAND: 'next'
+              # BUMPTHIS_VERSION: 'v1.2.3'
+              BITBUCKET_PIPELINES_VARIABLES_PATH: $BITBUCKET_PIPELINES_VARIABLES_PATH
+        output-variables:
+          - BUMPTHIS_PENDING
+          - BUMPTHIS_NEXT_VERSION
+          - BUMPTHIS_BUMP
+    - step:
+        name: Read the prediction
+        script:
+          - |
+            if [ "$BUMPTHIS_PENDING" = true ]; then
+              printf 'Next version: %s (%s)\n' "$BUMPTHIS_NEXT_VERSION" "$BUMPTHIS_BUMP"
+            else
+              echo 'No release pending.'
+            fi

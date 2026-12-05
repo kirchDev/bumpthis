@@ -65,6 +65,10 @@ docker run --rm -v "$PWD:/repo:ro" --entrypoint sh \
 
 Version tags are immutable. Prereleases have their own tags, and `latest` follows the newest published stable version. For versions with SemVer build metadata, use `_` in place of `+` in the image tag.
 
+### Bitbucket Pipelines pipe
+
+Run a bumpthis command and pass its prediction to later steps with the [Bitbucket pipe and example pipeline](examples/bitbucket/README.md).
+
 ### GitLab CI/CD component
 
 The [example `.gitlab-ci.yml`](examples/gitlab/.gitlab-ci.yml) includes the versioned `bumpthis` component and shows a downstream job that reads its prediction. Replace the example project path and component version after the first Catalog publication. The required `version` input pins the CLI image independently, using its OCI tag (for example `1.2.3` or `1.2.3-rc.1_build.2`). The `image` input selects the image repository and defaults to `ghcr.io/kirchdev/bumpthis`.
