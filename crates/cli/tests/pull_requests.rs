@@ -348,3 +348,75 @@ fn release_please_release_as_survives_init() {
     );
     assert_eq!(data(&repo, "next")["nextVersion"], "2.2.2");
 }
+
+#[test]
+fn targeted_merge_override_tracks_version_separately_from_path_ownership() {
+    let repo = Repo::init(&["-b", "main"]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.api]\npath='api'\n[components.web]\npath='web'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in ["api-v1.0.0", "web-v1.0.0"] {
+        repo.git(&["tag", tag]);
+    }
+    repo.git(&["switch", "-qc", "topic"]);
+    std::fs::create_dir(repo.0.join("web")).unwrap();
+    std::fs::write(repo.0.join("web/change"), "menu").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: repair menu\n\nRelease-As: 3.0.0\nRelease-Component: api");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&[
+        "merge",
+        "--no-ff",
+        "-qm",
+        "Merge pull request #7 from demo/topic",
+        "topic",
+    ]);
+    let component = |command: &str, name: &str| {
+        let out = repo.run(command, &["--json", "--component", name]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+    };
+    assert_eq!(component("next", "api")["nextVersion"], "3.0.0");
+    assert_eq!(component("next", "web")["nextVersion"], "1.0.1");
+    assert!(
+        component("changelog", "api")["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        component("changelog", "web")["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut impact = std::process::Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        .current_dir(&repo.0)
+        .args(["impact", "--json"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut impact.stdin.take().unwrap(),
+        br#"{"message":"fix: api adjustment","paths":["api/foo"]}"#,
+    )
+    .unwrap();
+    let output = impact.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let preview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        preview["data"]["components"],
+        serde_json::json!([{"name":"api","beforeNextVersion":"3.0.0","afterNextVersion":"3.0.0","bump":"patch"}])
+    );
+    repo.git(&["revert", "--no-edit", "-m", "1", "HEAD"]);
+    assert_eq!(component("next", "api")["pending"], false);
+    assert_eq!(component("next", "web")["pending"], false);
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    assert_eq!(component("next", "api")["nextVersion"], "3.0.0");
+}

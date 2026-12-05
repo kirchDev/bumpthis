@@ -150,7 +150,7 @@ tag-template = "v{{version}}"
         repo.commit("chore: configure");
         fs::write(repo.0.join("lib/file"), "feature").unwrap();
         repo.git(&["add", "lib/file"]);
-        repo.commit("feat: introduce filters");
+        repo.commit("feat: introduce filters\n\nBEGIN_RELEASE_NOTES\n# Migration guide\n\nUpgrade the filters.\nEND_RELEASE_NOTES");
         let preview =
             String::from_utf8(repo.run("changelog", &["--component", "lib"]).stdout).unwrap();
         let marker = "\n> **Generated summary:** Filter the result list.\n";
@@ -1003,7 +1003,7 @@ notifications = { team = "slack" }"#,
                 (
                     "lib-v0.1.0",
                     "lib",
-                    "\n> **Generated summary:** Filter the result list.\n\n## Features\n\n- introduce filters\n",
+                    "\n> **Generated summary:** Filter the result list.\n\n## Features\n\n- introduce filters\n\n# Migration guide\n\nUpgrade the filters.\n",
                 ),
             ] {
                 assert_eq!(repo.git(&["cat-file", "-t", tag]), "tag");

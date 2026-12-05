@@ -146,7 +146,11 @@ pub struct Release {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CommitKind {
     Ordinary,
-    Merge { resolution_change: bool },
+    /// Retained for release footers or their reversals outside the selected paths.
+    OverrideOnly,
+    Merge {
+        resolution_change: bool,
+    },
 }
 
 #[derive(Clone, Debug)]

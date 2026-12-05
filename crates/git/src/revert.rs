@@ -30,10 +30,50 @@ impl ReleaseState {
         initial: &crate::StableVersion,
         rules: &BumpRules,
     ) -> Result<bumpthis_core::ChangeImpact, Error> {
-        let effect = match revert_markers(message) {
-            None => HistoryEffect::Ordinary,
+        let effect = self
+            .proposed_revert(path, message)?
+            .map_or(HistoryEffect::Ordinary, HistoryEffect::Revert);
+        // The empty string is distinct from every real Git object ID.
+        Ok(bumpthis_core::impact_of_change(
+            self.scoring_history(),
+            (String::new(), commit.clone(), effect),
+            self.last_release.as_ref().map(|r| &r.version),
+            initial,
+            rules,
+        ))
+    }
+
+    /// Append the proposed child of HEAD in memory so callers can apply the full
+    /// release prediction, including configuration and history overrides.
+    pub fn propose(&mut self, path: &Path, message: &str) -> Result<(), Error> {
+        let revert = self.proposed_revert(path, message)?;
+        let subject = message.lines().next().unwrap_or_default();
+        let id = String::new(); // No real Git object has this ID.
+        if let Some((number, evidence)) = crate::pull_requests::linear_marker(subject, message) {
+            self.pull_requests.add_proposal(number, evidence);
+        }
+        self.commits.push(Commit {
+            author: String::new(),
+            kind: CommitKind::Ordinary,
+            short_id: id.clone(),
+            id,
+            subject: subject.into(),
+            message: message.into(),
+            parents: self.target.iter().map(|t| t.id.clone()).collect(),
+            revert,
+        });
+        Ok(())
+    }
+
+    fn proposed_revert(
+        &self,
+        path: &Path,
+        message: &str,
+    ) -> Result<Option<RevertTarget<String>>, Error> {
+        Ok(match revert_markers(message) {
+            None => None,
             Some(_) if self.last_release.is_none() && self.commits.is_empty() => {
-                HistoryEffect::Revert(RevertTarget::Unresolved)
+                Some(RevertTarget::Unresolved)
             }
             Some(markers) => {
                 let mut released = HashSet::new();
@@ -44,7 +84,7 @@ impl ReleaseState {
                             .map(str::to_owned),
                     );
                 }
-                HistoryEffect::Revert(resolve_target(
+                Some(resolve_target(
                     path,
                     None,
                     &markers,
@@ -52,15 +92,7 @@ impl ReleaseState {
                     &released,
                 )?)
             }
-        };
-        // The empty string is distinct from every real Git object ID.
-        Ok(bumpthis_core::impact_of_change(
-            self.scoring_history(),
-            (String::new(), commit.clone(), effect),
-            self.last_release.as_ref().map(|r| &r.version),
-            initial,
-            rules,
-        ))
+        })
     }
 
     /// Parsed history with the merge and revert evidence used by release predictions.
@@ -75,6 +107,7 @@ impl ReleaseState {
                 }
                 _ => match &c.revert {
                     Some(target) => HistoryEffect::Revert(target.clone()),
+                    None if c.kind == CommitKind::OverrideOnly => HistoryEffect::OverrideOnly,
                     None => HistoryEffect::Ordinary,
                 },
             };

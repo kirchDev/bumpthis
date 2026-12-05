@@ -49,7 +49,18 @@ fn merge_number(commit: &Commit) -> Option<u64> {
     pr_number(marker.split_whitespace().next()?)
 }
 
+pub(super) fn linear_marker(subject: &str, message: &str) -> Option<(u64, &'static str)> {
+    squash_suffix(subject)
+        .map(|(_, n)| (n, "subject suffix"))
+        .or_else(|| pull_request_trailer(message).map(|n| (n, "PR trailer")))
+}
+
 impl PullRequests {
+    pub(super) fn add_proposal(&mut self, number: u64, evidence: &'static str) {
+        self.members.insert(String::new(), (number, evidence));
+        self.groups.entry(number).or_default();
+    }
+
     pub fn introducing_merge(&self, id: &str) -> Option<&str> {
         self.introduced_by.get(id).map(String::as_str)
     }
@@ -191,10 +202,8 @@ pub(super) fn detect(commits: &[Commit], head: Option<&str>) -> PullRequests {
                     strategy: MergeStrategy::Merge,
                 },
             );
-        } else if let Some((_, number)) = squash_suffix(&commit.subject) {
-            pulls.members.insert(id.into(), (number, "subject suffix"));
-        } else if let Some(number) = pull_request_trailer(&commit.message) {
-            pulls.members.insert(id.into(), (number, "PR trailer"));
+        } else if let Some(marker) = linear_marker(&commit.subject, &commit.message) {
+            pulls.members.insert(id.into(), marker);
         }
 
         // Visit the complete first-parent history before claiming newly introduced

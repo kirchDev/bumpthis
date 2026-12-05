@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     lint, output,
-    prediction::linked,
+    prediction::{Prediction, linked},
     repository::{RepositoryArgs, component_history, report_import},
 };
 
@@ -84,6 +84,8 @@ struct Forecast {
     baseline: Option<StableVersion>,
     impact: ChangeImpact,
     patch: Option<StableVersion>,
+    forced_before: bool,
+    forced_after: bool,
 }
 
 fn preview(
@@ -91,7 +93,7 @@ fn preview(
     message: &str,
     paths: Option<&[PathBuf]>,
 ) -> Result<Vec<ComponentImpact>, Diagnostic> {
-    let (commit, warning) = lint::checked_message(message)?;
+    let (_, warning) = lint::checked_message(message)?;
     let preview = bumpthis_config::load_preview(&args.path)?;
     let config = &preview.config;
     let _advisory = lint::apply_type_policy(warning, config.lint_type_policy)?;
@@ -103,7 +105,6 @@ fn preview(
     for (name, state, touched) in affected_history(args, config, paths, line.as_ref())? {
         let baseline = state.last_release.as_ref().map(|r| &r.version);
         let component = config.components.get(name);
-        let rules = config.rules_for(component);
         let initial_version = config.initial_version_for(component);
         let patch = StableVersion::next_release(baseline, initial_version, Bump::Patch);
         let scheme = component.map_or(config.version_scheme, |c| c.version_scheme);
@@ -111,24 +112,30 @@ fn preview(
             |version| crate::prediction::version_for_scheme(version, &state, scheme, None);
         let patch = projected(patch)?;
         let baseline = baseline.cloned();
-        let impact = if touched {
-            let mut impact =
-                state.impact_of_change(&args.path, message, &commit, initial_version, rules)?;
-            impact.before = projected(impact.before)?;
-            impact.after = projected(impact.after)?;
-            impact
+        let current = Prediction::from_state(state, config, component, &Default::default())?;
+        let forced_before = current.overrides.forced.is_some();
+        let (after_version, bump, forced_after) = if touched {
+            let mut state = current.state;
+            state.propose(&args.path, message)?;
+            let projected = Prediction::from_state(state, config, component, &Default::default())?;
+            let bump = projected
+                .report
+                .commits
+                .last()
+                .expect("proposal included")
+                .bump;
+            (
+                projected.version,
+                bump,
+                projected.overrides.forced.is_some(),
+            )
         } else {
-            let prediction = crate::prediction::Prediction::from_state(
-                state,
-                config,
-                component,
-                &Default::default(),
-            )?;
-            ChangeImpact {
-                before: prediction.version.clone(),
-                after: prediction.version,
-                bump: Bump::None,
-            }
+            (current.version.clone(), Bump::None, forced_before)
+        };
+        let impact = ChangeImpact {
+            before: current.version,
+            after: after_version,
+            bump,
         };
         if impact.before.is_some() {
             before.insert(name.to_owned());
@@ -146,6 +153,8 @@ fn preview(
                 baseline,
                 impact,
                 patch,
+                forced_before,
+                forced_after,
             },
         );
     }
@@ -170,16 +179,19 @@ fn preview(
         linked::validate_baselines(group, members, |name| {
             forecasts[name].baseline.as_ref().map(StableVersion::as_str)
         })?;
-        let impacts = || members.iter().map(|name| &forecasts[name.as_str()].impact);
-        let before = impacts()
-            .filter_map(|i| i.before.as_ref())
-            .max_by(|a, b| a.precedence(b))
-            .cloned();
-        let after = impacts()
-            .filter_map(|i| i.after.as_ref())
-            .max_by(|a, b| a.precedence(b))
-            .cloned();
-        let bump = impacts().map(|i| i.bump).max().unwrap_or_default();
+        let group = || members.iter().map(|name| &forecasts[name.as_str()]);
+        let highest = |a: &(bool, &StableVersion), b: &(bool, &StableVersion)| {
+            a.0.cmp(&b.0).then_with(|| a.1.precedence(b.1))
+        };
+        let before = group()
+            .filter_map(|f| Some((f.forced_before, f.impact.before.as_ref()?)))
+            .max_by(highest)
+            .map(|(_, v)| v.clone());
+        let after = group()
+            .filter_map(|f| Some((f.forced_after, f.impact.after.as_ref()?)))
+            .max_by(highest)
+            .map(|(_, v)| v.clone());
+        let bump = group().map(|f| f.impact.bump).max().unwrap_or_default();
         for name in members {
             forecasts
                 .get_mut(name.as_str())

@@ -206,8 +206,9 @@ impl Ownership {
                 && trailer(&commit.message, "Release-Component")
                     .is_none_or(|name| Some(name) == component);
             let reverts_override = match &commit.revert {
-                Some(RevertTarget::InRange(id) | RevertTarget::Merge { id, .. }) => {
-                    overrides.contains(id)
+                Some(RevertTarget::InRange(id)) => overrides.contains(id),
+                Some(RevertTarget::Merge { id, introduced }) => {
+                    overrides.contains(id) || introduced.iter().any(|id| overrides.contains(id))
                 }
                 _ => false,
             };
@@ -223,6 +224,9 @@ impl Ownership {
                 };
                 true
             } else {
+                if !owned {
+                    commit.kind = CommitKind::OverrideOnly;
+                }
                 owned || targeted || reverts_override
             }
         });

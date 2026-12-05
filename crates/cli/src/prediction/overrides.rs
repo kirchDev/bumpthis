@@ -61,6 +61,9 @@ impl Overrides {
                 result.add_version(version, &commit.id, state)?;
                 versions.insert(value.to_owned());
             }
+            if commit.kind == CommitKind::OverrideOnly {
+                continue;
+            }
             let blocks = Blocks::parse(&commit.message);
             if blocks.replacements.is_none() && blocks.notes.is_empty() {
                 continue;
@@ -75,7 +78,9 @@ impl Overrides {
                     }
                 )
                 && !state.commits.iter().any(|member| {
-                    member.id != commit.id && same_contribution(state, commit, member)
+                    member.id != commit.id
+                        && member.kind != CommitKind::OverrideOnly
+                        && same_contribution(state, commit, member)
                 })
             {
                 continue;

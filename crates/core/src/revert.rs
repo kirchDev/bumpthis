@@ -19,6 +19,7 @@ pub enum RevertTarget<Id> {
 pub enum HistoryEffect<Id> {
     Ordinary,
     IgnoredMerge,
+    OverrideOnly,
     Revert(RevertTarget<Id>),
 }
 
@@ -66,9 +67,13 @@ pub fn bump_history<Id: Ord + Clone>(
     for (i, effect) in effects.into_iter().enumerate() {
         let c = &mut report.commits[i];
         let target = match effect {
-            HistoryEffect::Ordinary | HistoryEffect::IgnoredMerge => {
-                if matches!(effect, HistoryEffect::IgnoredMerge) {
-                    c.rule = Rule::IgnoredMerge;
+            HistoryEffect::Ordinary | HistoryEffect::IgnoredMerge | HistoryEffect::OverrideOnly => {
+                if !matches!(effect, HistoryEffect::Ordinary) {
+                    c.rule = if matches!(effect, HistoryEffect::OverrideOnly) {
+                        Rule::OverrideOnly
+                    } else {
+                        Rule::IgnoredMerge
+                    };
                     c.bump = Bump::None;
                 }
                 positions.insert(

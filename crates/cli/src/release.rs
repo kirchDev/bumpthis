@@ -59,6 +59,29 @@ struct Section {
     markdown: String,
 }
 
+/// Parse the full header written by release-pr. Other Markdown headings can
+/// appear verbatim inside a component's release notes.
+fn section_header<'a>(
+    text: &'a str,
+    config: &Config,
+    names: &'a [String],
+) -> Option<(&'a str, ReleaseVersion, String)> {
+    let line = text.lines().next()?.strip_prefix("# ")?;
+    let (label, date) = line.strip_suffix(')')?.rsplit_once(" (")?;
+    let (name, version) = if config.changelog_aggregation.is_some() {
+        label.rsplit_once(' ').unwrap_or((".", label))
+    } else {
+        (names.first()?.as_str(), label)
+    };
+    if !names.iter().any(|n| n == name) {
+        return None;
+    }
+    let version = ReleaseVersion::parse(version)?;
+    let date = bumpthis_config::changelog::read_date(date, config.changelog_date_format(name))?;
+    date.parse::<UtcDate>().ok()?;
+    Some((name, version, date))
+}
+
 fn sections(
     snapshot: &IntegratedRelease,
     config: &Config,
@@ -86,30 +109,21 @@ fn sections(
             added = added.strip_suffix('\n').ok_or_else(malformed)?;
         }
         while !added.is_empty() {
-            // The writer joins complete, newline-terminated sections with one extra newline.
-            let (section, rest) = match added.find("\n\n# ") {
+            let (name, version, date) =
+                section_header(added, config, &names).ok_or_else(malformed)?;
+            // A private changelog has exactly one new section. A shared file
+            // separates its components with a blank line and a dated header.
+            let boundary = if names.len() == 1 {
+                None
+            } else {
+                added.match_indices("\n\n# ").find_map(|(at, _)| {
+                    section_header(&added[at + 2..], config, &names).map(|_| at)
+                })
+            };
+            let (section, rest) = match boundary {
                 Some(at) => (&added[..at + 1], &added[at + 2..]),
                 None => (added, ""),
             };
-            let heading = section
-                .strip_prefix("# ")
-                .and_then(|s| s.split_once('\n'))
-                .map(|(h, _)| h)
-                .ok_or_else(malformed)?;
-            let (label, date) = heading
-                .strip_suffix(')')
-                .and_then(|h| h.rsplit_once(" ("))
-                .ok_or_else(malformed)?;
-            let (name, version) = if config.changelog_aggregation.is_some() {
-                label.rsplit_once(' ').unwrap_or((".", label))
-            } else {
-                (names[0].as_str(), label)
-            };
-            let date =
-                bumpthis_config::changelog::read_date(date, config.changelog_date_format(name))
-                    .ok_or_else(malformed)?;
-            date.parse::<UtcDate>().map_err(|_| malformed())?;
-            let version = ReleaseVersion::parse(version).ok_or_else(malformed)?;
             if snapshot.promotion.is_none()
                 && crate::release_pr::plan::latest_section_version(&old, config, name)
                     .and_then(|v| v.candidate_base())
@@ -119,17 +133,16 @@ fn sections(
                     "The stable release must identify its verified candidate PR.",
                 ));
             }
-            if !names.iter().any(|n| n == name)
-                || sections
-                    .insert(
-                        name.to_owned(),
-                        Section {
-                            date,
-                            version,
-                            markdown: section.to_owned(),
-                        },
-                    )
-                    .is_some()
+            if sections
+                .insert(
+                    name.to_owned(),
+                    Section {
+                        date,
+                        version,
+                        markdown: section.to_owned(),
+                    },
+                )
+                .is_some()
             {
                 return Err(malformed());
             }
