@@ -5,26 +5,44 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
 import subprocess
 import sys
 import tarfile
 import tempfile
+from urllib.parse import urlsplit
 from urllib.request import urlopen
+
+UPSTREAM_ASSETS = "https://github.com/kirchDev/bumpthis/releases/download"
+
+
+def action_file(name):
+    for prefix in ("GITHUB", "FORGEJO", "GITEA"):
+        if path := os.environ.get(f"{prefix}_{name}"):
+            return path
+    raise ValueError(f"runner did not provide an Actions {name} file")
 
 
 def install():
-    system, machine = os.environ["RUNNER_OS"], os.environ["RUNNER_ARCH"]
-    arch = {"X64": "x86_64", "ARM64": "aarch64"}.get(machine)
-    if system != "Linux" or arch is None:
+    system = os.environ.get("RUNNER_OS") or platform.system()
+    machine = os.environ.get("RUNNER_ARCH") or platform.machine()
+    arch = {"x64": "x86_64", "amd64": "x86_64", "x86_64": "x86_64",
+            "arm64": "aarch64", "aarch64": "aarch64"}.get(machine.lower())
+    if system.lower() != "linux" or arch is None:
         raise ValueError(f"unsupported runner {system}/{machine}; use Linux X64 or ARM64")
 
     tag = os.environ["BUMPTHIS_VERSION"]
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?", tag):
         raise ValueError("version must be an exact CLI release tag such as v1.2.3")
     asset = f"bumpthis-{arch}-unknown-linux-musl.tar.gz"
-    base = f"https://github.com/kirchDev/bumpthis/releases/download/{tag}"
+    asset_base = os.environ.get("BUMPTHIS_ASSET_BASE_URL") or UPSTREAM_ASSETS
+    url = urlsplit(asset_base)
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or "?" in asset_base or "#" in asset_base):
+        raise ValueError("asset-base-url must be an HTTPS directory URL without credentials, query or fragment")
+    base = f"{asset_base.rstrip('/')}/{tag}"
     with urlopen(f"{base}/SHA256SUMS") as response:
         sums = response.read().decode("utf-8").splitlines()
     entry = re.compile(rf"([0-9a-fA-F]{{64}}) [ *]{re.escape(asset)}")
@@ -42,7 +60,7 @@ def install():
             raise ValueError(f"{asset} must contain a regular file named bumpthis")
         directory = Path(tempfile.mkdtemp(prefix="bumpthis-", dir=os.environ["RUNNER_TEMP"]))
         tar.extract(member, directory, filter="data")
-    with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as path:
+    with open(action_file("PATH"), "a", encoding="utf-8") as path:
         print(directory, file=path)
     return directory / "bumpthis"
 
@@ -72,7 +90,7 @@ def main():
     elif not (pending is True and isinstance(version, str) and
               re.fullmatch(r"[a-zA-Z0-9.+-]+", version) and bump in ("major", "minor", "patch")):
         raise ValueError("invalid prediction in next result")
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+    with open(action_file("OUTPUT"), "a", encoding="utf-8") as output:
         print(f"pending={str(pending).lower()}\nnext-version={version}\nbump={bump}", file=output)
     return 0
 

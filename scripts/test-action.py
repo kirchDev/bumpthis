@@ -30,7 +30,7 @@ class ActionTest(unittest.TestCase):
         self.path = self.root / "path"
         self.enterContext(patch.dict(os.environ, {
             "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "RUNNER_TEMP": temp.name,
-            "BUMPTHIS_VERSION": "v1.2.3", "BUMPTHIS_COMMAND": "next",
+            "BUMPTHIS_VERSION": "v1.2.3", "BUMPTHIS_COMMAND": "next", "BUMPTHIS_ASSET_BASE_URL": "",
             "GITHUB_OUTPUT": str(self.output), "GITHUB_PATH": str(self.path),
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "FIXTURE_CLI": str(CLI),
@@ -87,12 +87,37 @@ class ActionTest(unittest.TestCase):
                 self.assertEqual(self.invoke(BUMPTHIS_COMMAND=command), status)
                 self.assertEqual(self.output.read_text(), "")
 
+    def test_predictions_on_forges_with_mirrored_release_assets(self):
+        self.git("commit", "-qm", "fix: handle mirrors", "--allow-empty")
+        for server, prefix, base, arch in [
+            ("https://forgejo.example", "FORGEJO", "https://forgejo.example/tools/bumpthis/releases/download", "ARM64"),
+            ("https://gitea.example", "GITEA", "https://gitea.example/git/tools/bumpthis/releases/download/", "X64"),
+            ("https://codeberg.org", "GITHUB", "https://assets.example/bumpthis", "X64"),
+        ]:
+            with self.subTest(server=server):
+                release = base.rstrip("/") + "/v1.2.3/"
+                mirror = {url.replace(BASE, release): content for url, content in self.assets.items()}
+                env = {f"{prefix}_SERVER_URL": server, f"{prefix}_OUTPUT": str(self.output),
+                       f"{prefix}_PATH": str(self.path)}
+                with patch.dict(self.assets, mirror, clear=True), patch.dict(os.environ):
+                    del os.environ["GITHUB_OUTPUT"], os.environ["GITHUB_PATH"]
+                    status = self.invoke(**env, RUNNER_ARCH=arch, BUMPTHIS_ASSET_BASE_URL=base)
+                self.assertEqual(status, 0)
+                self.assertEqual(self.output.read_text(), "pending=true\nnext-version=2.1.1\nbump=patch\n")
+                self.assertTrue(os.access(Path(self.path.read_text().strip()) / "bumpthis", os.X_OK))
+
     def test_rejects_bad_inputs_before_download(self):
         for env, diagnostic in [
             ({"RUNNER_OS": "macOS"}, "macOS/X64"),
             ({"RUNNER_ARCH": "X86"}, "Linux/X86"),
             ({"BUMPTHIS_VERSION": "latest"}, "exact CLI release tag"),
             ({"BUMPTHIS_VERSION": "v1.2.3/../other"}, "exact CLI release tag"),
+            ({"BUMPTHIS_ASSET_BASE_URL": "http://mirror.example/assets"}, "asset-base-url"),
+            ({"BUMPTHIS_ASSET_BASE_URL": "file:///tmp/assets"}, "asset-base-url"),
+            ({"BUMPTHIS_ASSET_BASE_URL": "https:///assets"}, "asset-base-url"),
+            ({"BUMPTHIS_ASSET_BASE_URL": "https://user@mirror.example/assets"}, "asset-base-url"),
+            ({"BUMPTHIS_ASSET_BASE_URL": "https://mirror.example/assets?tag=x"}, "asset-base-url"),
+            ({"BUMPTHIS_ASSET_BASE_URL": "https://mirror.example/assets#v1"}, "asset-base-url"),
         ]:
             with self.subTest(env=env):
                 self.assertIn(diagnostic, str(self.invoke(**env)))
@@ -113,8 +138,9 @@ class ActionTest(unittest.TestCase):
                 self.assertEqual(self.output.read_text(), "")
 
     def test_installs_exact_linux_asset_and_runs_command(self):
-        for arch, triple in (("X64", "x86_64"), ("ARM64", "aarch64")):
-            with self.subTest(arch=arch):
+        for arch, triple in [("X64", "x86_64"), ("ARM64", "aarch64"),
+                             ("amd64", "x86_64"), ("arm64", "aarch64"), ("", "aarch64")]:
+            with self.subTest(arch=arch), patch("platform.machine", return_value="aarch64"):
                 self.download.reset_mock()
                 self.assertEqual(self.invoke(RUNNER_ARCH=arch, BUMPTHIS_COMMAND="explain"), 0)
                 urls = [call.args[0] for call in self.download.call_args_list]
