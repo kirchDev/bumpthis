@@ -1,6 +1,6 @@
 use bumpthis_config::Config;
 use bumpthis_core::{Bump, ChangeImpact, Diagnostic, StableVersion, pending_releases};
-use bumpthis_git::{ReleaseState, TagFormat, VersionLine};
+use bumpthis_git::{CommitKind, ReleaseState, TagFormat, VersionLine};
 use bumpthis_mcp::ImpactRequest;
 use serde_json::{Value, json};
 use std::{
@@ -88,6 +88,12 @@ struct Forecast {
     forced_after: bool,
 }
 
+struct ComponentProposal<'a> {
+    name: &'a str,
+    state: ReleaseState,
+    kind: Option<CommitKind>,
+}
+
 fn preview(
     args: &RepositoryArgs,
     message: &str,
@@ -102,7 +108,9 @@ fn preview(
     let mut before = BTreeSet::new();
     let mut after = BTreeSet::new();
     let mut proposal = BTreeSet::new();
-    for (name, state, touched) in affected_history(args, config, paths, line.as_ref())? {
+    for ComponentProposal { name, state, kind } in
+        affected_history(args, config, message, paths, line.as_ref())?
+    {
         let baseline = state.last_release.as_ref().map(|r| &r.version);
         let component = config.components.get(name);
         let initial_version = config.initial_version_for(component);
@@ -114,9 +122,9 @@ fn preview(
         let baseline = baseline.cloned();
         let current = Prediction::from_state(state, config, component, &Default::default())?;
         let forced_before = current.overrides.forced.is_some();
-        let (after_version, bump, forced_after) = if touched {
+        let (after_version, bump, forced_after) = if let Some(kind) = kind {
             let mut state = current.state;
-            state.propose(&args.path, message)?;
+            state.propose_with_kind(&args.path, message, kind)?;
             let projected = Prediction::from_state(state, config, component, &Default::default())?;
             let bump = projected
                 .report
@@ -149,7 +157,7 @@ fn preview(
         forecasts.insert(
             name,
             Forecast {
-                touched,
+                touched: kind.is_some(),
                 baseline,
                 impact,
                 patch,
@@ -236,9 +244,10 @@ fn preview(
 fn affected_history<'a>(
     args: &'a RepositoryArgs,
     config: &'a Config,
+    message: &str,
     paths: Option<&[PathBuf]>,
     line: Option<&VersionLine>,
-) -> Result<Vec<(&'a str, ReleaseState, bool)>, Diagnostic> {
+) -> Result<Vec<ComponentProposal<'a>>, Diagnostic> {
     let mut rows = Vec::new();
     if let Some(paths) = paths {
         for path in paths {
@@ -256,22 +265,38 @@ fn affected_history<'a>(
         }
         if !config.components.is_empty() {
             let mut history = component_history(&args.path, config)?;
-            let affected = history.affected_roots(paths);
+            let affected = history.proposed_changes(
+                message,
+                paths,
+                config
+                    .components
+                    .iter()
+                    .map(|(name, c)| (name.as_str(), c.path.as_path())),
+            )?;
             for (name, settings) in &config.components {
-                let touched = affected.contains(&settings.path);
-                if touched || !config.dependencies.is_empty() || !config.linked_groups.is_empty() {
+                let kind = affected.get(name.as_str()).copied();
+                if kind.is_some()
+                    || !config.dependencies.is_empty()
+                    || !config.linked_groups.is_empty()
+                {
                     report_import(config, Some(name))?;
                     let format =
                         TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
                     let state = history.read_in_line(&format, &settings.path, line)?;
-                    rows.push((name.as_str(), state, touched));
+                    rows.push(ComponentProposal { name, state, kind });
                 }
             }
-        } else if !paths.is_empty() {
+        } else if !paths.is_empty()
+            || bumpthis_core::overrides::release_as_for(message, ".").is_some()
+        {
             report_import(config, None)?;
             let format = TagFormat::for_component(None, Some(&config.tag_template))?;
             let state = args.selected_history(config, &format, None, line)?;
-            rows.push((".", state, true));
+            rows.push(ComponentProposal {
+                name: ".",
+                state,
+                kind: Some(CommitKind::Ordinary),
+            });
         }
     } else {
         report_import(config, args.component.as_deref())?;
@@ -287,18 +312,28 @@ fn affected_history<'a>(
             .or_else(|| config.components.keys().next())
             .map_or(".", String::as_str);
         if config.dependencies.is_empty() && config.linked_groups.is_empty() {
-            rows.push((
+            rows.push(ComponentProposal {
                 name,
-                args.selected_history(config, &format, component, line)?,
-                true,
-            ));
+                state: args.selected_history(config, &format, component, line)?,
+                kind: Some(CommitKind::Ordinary),
+            });
         } else {
             let mut history = component_history(&args.path, config)?;
             for (candidate, settings) in &config.components {
                 let format =
                     TagFormat::for_component(Some(candidate), Some(&settings.tag_template))?;
                 let state = history.read_in_line(&format, &settings.path, line)?;
-                rows.push((candidate.as_str(), state, candidate == name));
+                let kind = if candidate == name {
+                    Some(CommitKind::Ordinary)
+                } else {
+                    bumpthis_core::overrides::release_as_for(message, candidate)
+                        .map(|_| CommitKind::OverrideOnly)
+                };
+                rows.push(ComponentProposal {
+                    name: candidate,
+                    state,
+                    kind,
+                });
             }
         }
     }

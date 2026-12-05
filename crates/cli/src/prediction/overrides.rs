@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{
     Bump, BumpReport, CommitDecision, Diagnostic, Location, Rule, StableVersion, bump,
-    overrides::{Blocks, trailer},
+    overrides::{Blocks, release_as_for},
     parse,
 };
 use bumpthis_git::{Commit, CommitKind, ReleaseState};
@@ -47,9 +47,7 @@ impl Overrides {
             ) {
                 continue;
             }
-            if let Some(value) = trailer(&commit.message, "Release-As")
-                && trailer(&commit.message, "Release-Component").is_none_or(|name| name == selected)
-            {
+            if let Some(value) = release_as_for(&commit.message, selected) {
                 let version = StableVersion::parse(value).ok_or_else(|| {
                     Diagnostic::new(
                         "release.invalid_override",

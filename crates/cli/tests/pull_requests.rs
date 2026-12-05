@@ -349,6 +349,27 @@ fn release_please_release_as_survives_init() {
     assert_eq!(data(&repo, "next")["nextVersion"], "2.2.2");
 }
 
+fn impact(repo: &Repo, message: &str, paths: &[&str]) -> Value {
+    let mut impact = std::process::Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        .current_dir(&repo.0)
+        .args(["impact", "--json"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut impact.stdin.take().unwrap(),
+        serde_json::to_string(&serde_json::json!({"message":message,"paths":paths}))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let output = impact.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let preview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    preview["data"]["components"].clone()
+}
+
 #[test]
 fn targeted_merge_override_tracks_version_separately_from_path_ownership() {
     let repo = Repo::init(&["-b", "main"]);
@@ -366,7 +387,9 @@ fn targeted_merge_override_tracks_version_separately_from_path_ownership() {
     std::fs::create_dir(repo.0.join("web")).unwrap();
     std::fs::write(repo.0.join("web/change"), "menu").unwrap();
     repo.git(&["add", "."]);
-    repo.commit("fix: repair menu\n\nRelease-As: 3.0.0\nRelease-Component: api");
+    let message = "fix: repair menu\n\nRelease-As: 3.0.0\nRelease-Component: api";
+    let planned = impact(&repo, message, &["web/change"]);
+    repo.commit(message);
     repo.git(&["switch", "-q", "main"]);
     repo.git(&[
         "merge",
@@ -380,6 +403,19 @@ fn targeted_merge_override_tracks_version_separately_from_path_ownership() {
         assert!(out.status.success(), "{out:?}");
         serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
     };
+    assert_eq!(
+        planned,
+        serde_json::json!([
+            {"name":"api","beforeNextVersion":null,"afterNextVersion":"3.0.0","bump":"none"},
+            {"name":"web","beforeNextVersion":null,"afterNextVersion":"1.0.1","bump":"patch"}
+        ])
+    );
+    for row in planned.as_array().unwrap() {
+        assert_eq!(
+            row["afterNextVersion"],
+            component("next", row["name"].as_str().unwrap())["nextVersion"]
+        );
+    }
     assert_eq!(component("next", "api")["nextVersion"], "3.0.0");
     assert_eq!(component("next", "web")["nextVersion"], "1.0.1");
     assert!(
@@ -395,23 +431,9 @@ fn targeted_merge_override_tracks_version_separately_from_path_ownership() {
             .len(),
         1
     );
-    let mut impact = std::process::Command::new(env!("CARGO_BIN_EXE_bumpthis"))
-        .current_dir(&repo.0)
-        .args(["impact", "--json"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(
-        &mut impact.stdin.take().unwrap(),
-        br#"{"message":"fix: api adjustment","paths":["api/foo"]}"#,
-    )
-    .unwrap();
-    let output = impact.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let preview: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let preview = impact(&repo, "fix: api adjustment", &["api/foo"]);
     assert_eq!(
-        preview["data"]["components"],
+        preview,
         serde_json::json!([{"name":"api","beforeNextVersion":"3.0.0","afterNextVersion":"3.0.0","bump":"patch"}])
     );
     repo.git(&["revert", "--no-edit", "-m", "1", "HEAD"]);
@@ -419,4 +441,42 @@ fn targeted_merge_override_tracks_version_separately_from_path_ownership() {
     assert_eq!(component("next", "web")["pending"], false);
     repo.git(&["revert", "--no-edit", "HEAD"]);
     assert_eq!(component("next", "api")["nextVersion"], "3.0.0");
+}
+
+#[test]
+fn impact_preserves_release_me_fileless_ownership_with_a_version_override() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("release-me.yaml"),
+        "components:\n  api:\n    path: api\n  web:\n    path: web\n",
+    )
+    .unwrap();
+    std::fs::create_dir(repo.0.join("web")).unwrap();
+    std::fs::write(repo.0.join("web/file"), "menu").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in ["api/v1.0.0", "web/v1.0.0"] {
+        repo.git(&["tag", tag]);
+    }
+    let message = "fix: rebuild\n\nRelease-As: 3.0.0";
+    let planned = impact(&repo, message, &[]);
+    repo.commit(message);
+    assert_eq!(
+        planned,
+        serde_json::json!([
+            {"name":"api","beforeNextVersion":null,"afterNextVersion":"3.0.0","bump":"none"},
+            {"name":"web","beforeNextVersion":null,"afterNextVersion":"3.0.0","bump":"patch"}
+        ])
+    );
+    for row in planned.as_array().unwrap() {
+        let out = repo.run(
+            "next",
+            &["--json", "--component", row["name"].as_str().unwrap()],
+        );
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            row["afterNextVersion"],
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["nextVersion"]
+        );
+    }
 }

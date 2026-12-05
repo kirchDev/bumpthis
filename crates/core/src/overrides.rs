@@ -57,6 +57,12 @@ pub fn release_component_matches(message: &str, component: &str) -> Option<bool>
     )
 }
 
+/// The version footer selected for this component, including untargeted overrides.
+pub fn release_as_for<'a>(message: &'a str, component: &str) -> Option<&'a str> {
+    trailer(message, "Release-As")
+        .filter(|_| release_component_matches(message, component).unwrap_or(true))
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Blocks {
     pub replacements: Option<Vec<String>>,

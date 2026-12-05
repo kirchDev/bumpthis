@@ -46,6 +46,17 @@ impl ReleaseState {
     /// Append the proposed child of HEAD in memory so callers can apply the full
     /// release prediction, including configuration and history overrides.
     pub fn propose(&mut self, path: &Path, message: &str) -> Result<(), Error> {
+        self.propose_with_kind(path, message, CommitKind::Ordinary)
+    }
+
+    /// Append the contribution selected for this component, retaining a version
+    /// override without scoring a change that belongs to another component.
+    pub fn propose_with_kind(
+        &mut self,
+        path: &Path,
+        message: &str,
+        kind: CommitKind,
+    ) -> Result<(), Error> {
         let revert = self.proposed_revert(path, message)?;
         let subject = message.lines().next().unwrap_or_default();
         let id = String::new(); // No real Git object has this ID.
@@ -54,7 +65,7 @@ impl ReleaseState {
         }
         self.commits.push(Commit {
             author: String::new(),
-            kind: CommitKind::Ordinary,
+            kind,
             short_id: id.clone(),
             id,
             subject: subject.into(),

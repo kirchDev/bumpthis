@@ -92,6 +92,43 @@ impl<'a> ComponentHistory<'a> {
             .collect()
     }
 
+    /// Select each component's contribution from the proposed squash message and paths.
+    pub fn proposed_changes<'n, 'p>(
+        &self,
+        message: &str,
+        paths: &[PathBuf],
+        components: impl IntoIterator<Item = (&'n str, &'p Path)>,
+    ) -> Result<BTreeMap<&'n str, CommitKind>, Error> {
+        let empty = paths.is_empty() && self.ownership.include_empty_commits;
+        let owners = if empty {
+            Ownership::roots_at(
+                &self.ownership.roots,
+                self.directory,
+                self.history.target.as_ref().map(|head| head.id.as_str()),
+            )?
+        } else {
+            self.affected_roots(paths)
+                .iter()
+                .map(|root| normalized(root))
+                .collect()
+        };
+        let mut changes = BTreeMap::new();
+        for (name, root) in components {
+            let path_owner = owners.contains(&normalized(root));
+            let owned = owns_change(
+                self.ownership.explicit_owner(message, Some(name)),
+                path_owner,
+                empty,
+            );
+            if owned {
+                changes.insert(name, CommitKind::Ordinary);
+            } else if bumpthis_core::overrides::release_as_for(message, name).is_some() {
+                changes.insert(name, CommitKind::OverrideOnly);
+            }
+        }
+        Ok(changes)
+    }
+
     /// Paths outside all configured roots in the release ranges read so far.
     pub fn unassigned(&self) -> &BTreeSet<PathBuf> {
         &self.ownership.unassigned
@@ -147,6 +184,40 @@ impl Ownership {
         path.ancestors().find_map(|ancestor| roots.get(ancestor))
     }
 
+    fn roots_at(
+        roots: &BTreeMap<PathBuf, PathBuf>,
+        directory: &Path,
+        revision: Option<&str>,
+    ) -> Result<BTreeSet<PathBuf>, Error> {
+        // The repository root exists even before its first commit.
+        let mut owners = BTreeSet::from([PathBuf::new()]);
+        if let Some(revision) = revision {
+            let dirs = output_bytes(git(
+                directory,
+                &["ls-tree", "--full-tree", "-drz", "--name-only", revision],
+            )?)?;
+            for name in dirs
+                .split(|&byte| byte == 0)
+                .filter(|name| !name.is_empty())
+            {
+                let path = git_path(name)?;
+                if roots.contains_key(&path) {
+                    owners.insert(path);
+                }
+            }
+        }
+        Ok(owners)
+    }
+
+    fn explicit_owner(&self, message: &str, component: Option<&str>) -> Option<bool> {
+        if self.include_empty_commits {
+            component
+                .and_then(|name| bumpthis_core::overrides::release_component_matches(message, name))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn retain(
         &mut self,
         state: &mut ReleaseState,
@@ -170,22 +241,7 @@ impl Ownership {
                     && empty_against_first_parent(directory, commit)?
                 {
                     self.empty_commits.insert(commit.id.clone());
-                    // Read directory names from the historical tree, including nested
-                    // roots. The repository root itself always exists.
-                    let dirs = output_bytes(git(
-                        directory,
-                        &["ls-tree", "--full-tree", "-drz", "--name-only", &commit.id],
-                    )?)?;
-                    owners.insert(PathBuf::new());
-                    for name in dirs
-                        .split(|&byte| byte == 0)
-                        .filter(|name| !name.is_empty())
-                    {
-                        let path = git_path(name)?;
-                        if self.roots.contains_key(&path) {
-                            owners.insert(path);
-                        }
-                    }
+                    owners = Self::roots_at(&self.roots, directory, Some(&commit.id))?;
                 }
                 for path in paths {
                     if let Some(owner) = Self::owner(&self.roots, &path) {
@@ -201,18 +257,11 @@ impl Ownership {
         // the revert itself touches only another component’s files.
         let mut footer_commits = BTreeSet::new();
         state.commits.retain_mut(|commit| {
-            use bumpthis_core::{
-                RevertTarget,
-                overrides::{release_component_matches, trailer},
-            };
-            let targeted = trailer(&commit.message, "Release-As").is_some()
-                && trailer(&commit.message, "Release-Component")
-                    .is_none_or(|name| Some(name) == component);
-            let named = if self.include_empty_commits {
-                component.and_then(|name| release_component_matches(&commit.message, name))
-            } else {
-                None
-            };
+            use bumpthis_core::RevertTarget;
+            let targeted =
+                bumpthis_core::overrides::release_as_for(&commit.message, component.unwrap_or("."))
+                    .is_some();
+            let named = self.explicit_owner(&commit.message, component);
             let reverts_footer = match &commit.revert {
                 Some(RevertTarget::InRange(id)) => footer_commits.contains(id),
                 Some(RevertTarget::Merge { id, introduced }) => {
@@ -224,12 +273,11 @@ impl Ownership {
             if targeted || named == Some(true) || reverts_footer {
                 footer_commits.insert(commit.id.clone());
             }
-            let path_owner = self.owners[&commit.id].contains(&root);
-            let owned = if self.empty_commits.contains(&commit.id) {
-                named.unwrap_or(path_owner)
-            } else {
-                path_owner || named == Some(true)
-            };
+            let owned = owns_change(
+                named,
+                self.owners[&commit.id].contains(&root),
+                self.empty_commits.contains(&commit.id),
+            );
             if commit.parents.len() >= 2 {
                 commit.kind = CommitKind::Merge {
                     resolution_change: owned,
@@ -243,6 +291,14 @@ impl Ownership {
             }
         });
         Ok(())
+    }
+}
+
+fn owns_change(named: Option<bool>, path_owner: bool, empty: bool) -> bool {
+    if empty {
+        named.unwrap_or(path_owner)
+    } else {
+        path_owner || named == Some(true)
     }
 }
 
