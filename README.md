@@ -83,6 +83,27 @@ Other commands return their CLI exit status. Reserve `.bumpthis-gitlab.env` in t
 
 **First publication.** The owner will create the external GitLab project, enable it as a Catalog resource and publish its first version after release approval. Release verification still requires finding that version in the Catalog, resolving its versioned include in a consumer pipeline, pulling the released image, and confirming that GitLab delivers the three dotenv values to the downstream job for pending and empty histories. Repeat the include, image pull and downstream checks on a self-managed instance using the mirrored project and registry.
 
+### Woodpecker CI plugin
+
+The [example Woodpecker pipeline](examples/woodpecker/.woodpecker.yml) checks out the full history and tags, then runs `next --json` in the workspace. Its image tag identifies the **plugin** version. Replace the illustrative tag with a published plugin tag after the first approved publication.
+
+| Step setting | Default | Behavior |
+| :--- | :--- | :--- |
+| `command` | `next` | CLI command and arguments, such as `next --json` or `lint "feat: add search"`. Quotes group arguments. The plugin passes them directly to the CLI and returns its output and exit status. |
+| `version` | CLI bundled in the image | Exact CLI tag including `v`, such as `v1.2.3`. Selecting a different tag downloads its Linux amd64 or arm64 release archive and verifies it against that release’s `SHA256SUMS` before execution. |
+
+The default and an explicit match for the bundled tag work offline. An unavailable or unverified override fails the step. The pipeline needs network access to the upstream release assets only when selecting a different CLI.
+
+Maintainers can build the [plugin image](woodpecker/Dockerfile) locally from the repository root. Set `PLUGIN_VERSION` to the independent plugin version and `CLI_IMAGE_TAG` to the exact CLI image tag (for example `1.2.3`, using `_` for SemVer build metadata). The build checks that the bundled executable reports the selected CLI version.
+
+```sh
+docker build -f woodpecker/Dockerfile \
+  --build-arg "PLUGIN_VERSION=${PLUGIN_VERSION:?}" --build-arg "CLI_IMAGE_TAG=${CLI_IMAGE_TAG:?}" \
+  -t "ghcr.io/kirchdev/bumpthis-woodpecker:${PLUGIN_VERSION}" .
+```
+
+Registry publication and external plugin catalog listing await separate approval.
+
 ### Build from source
 
 With the [Rust toolchain](https://rustup.rs/) installed, run
