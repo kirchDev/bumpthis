@@ -163,6 +163,32 @@ class RegistryTransport(unittest.TestCase):
 
 
 class MountedCheckout(unittest.TestCase):
+    def test_build_needs_no_target_execution(self):
+        instructions = [line.split()[0].upper() for line in image.DOCKERFILE.read_text().splitlines()
+                        if line.strip() and not line.lstrip().startswith("#")]
+        self.assertNotIn("RUN", instructions)
+
+    def test_verification_requires_python_in_each_child_without_starting_it(self):
+        for arch in image.ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                assets = Path(tmp)
+                (assets / arch).mkdir()
+                (assets / arch / "bumpthis").write_bytes(b"fixture")
+
+                def docker(args, *, check):
+                    if args[1] == "cp" and args[-2].endswith(":/usr/bin/python3"):
+                        self.assertIn("-L", args)
+                        raise subprocess.CalledProcessError(1, args)
+                    if args[1] == "cp":
+                        Path(args[-1]).write_bytes(b"fixture")
+
+                with patch("release_image.subprocess.check_output", return_value="container"), \
+                        patch("release_image.subprocess.run", side_effect=docker) as run, \
+                        patch("release_image.smoke_mount"):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        image.verify_binary(assets, arch, "fixture-digest")
+                    run.assert_called_with(["docker", "rm", "container"], check=True)
+
     def test_image_commands_predict_from_a_generated_checkout(self):
         # Model only Docker's bind mount and process launch. Git and the built
         # CLI read the actual temporary checkout, including the shell override.
@@ -185,8 +211,19 @@ class MountedCheckout(unittest.TestCase):
             self.assertEqual((target, mode), (workdir, "ro"))
             argv = args[args.index("fixture-image") + 1:]
             program = [args[args.index("--entrypoint") + 1]] if "--entrypoint" in args else entrypoint
-            env = dict(os.environ, PATH=str(binary.parent) + os.pathsep + os.environ["PATH"])
+            env = dict(os.environ, PATH=path)
             return execute([*program, *argv], cwd=checkout, env=env)
 
-        with patch("release_image.subprocess.check_output", side_effect=local_docker):
-            image.smoke_mount("fixture-image")
+        with tempfile.TemporaryDirectory() as tmp:
+            # A failing interpreter models a missing standard library in the image.
+            (Path(tmp) / "python3").symlink_to("/bin/false")
+            for working in [True, False]:
+                path = os.pathsep.join([str(binary.parent), os.environ["PATH"]])
+                if not working:
+                    path = tmp + os.pathsep + path
+                with self.subTest(python=working), patch("release_image.subprocess.check_output", side_effect=local_docker):
+                    if working:
+                        image.smoke_mount("fixture-image")
+                    else:
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            image.smoke_mount("fixture-image")

@@ -163,6 +163,10 @@ def verify_binary(assets, arch, child):
         subprocess.run(["docker", "cp", f"{container}:/usr/local/bin/bumpthis", binary], check=True)
         if binary.read_bytes() != (assets / arch / "bumpthis").read_bytes():
             raise ValueError(f"{ref} does not contain the released {arch} binary")
+        # Debian's python3 is a symlink. Follow it in the stopped child so the
+        # arm64 check verifies the interpreter without executing target code.
+        subprocess.run(["docker", "cp", "-L", f"{container}:/usr/bin/python3",
+                        assets / "installed-python3"], check=True)
     finally:
         subprocess.run(["docker", "rm", container], check=True)
     if arch == "amd64":
@@ -176,7 +180,9 @@ def smoke_mount(ref):
                         "-c", "commit.gpgsign=false",
                         "commit", "-q", "--allow-empty", "-m", "feat: fixture"], check=True)
         run = ["docker", "run", "--rm", "--network=none", "-v", f"{tmp}:/repo:ro"]
-        for cmd in ([ref, "next", "--json"], ["--entrypoint", "sh", ref, "-ec", "bumpthis next --json"]):
+        shell_check = """python3 -I -c 'import json, os, pathlib, re, shlex, subprocess, sys'
+bumpthis next --json"""
+        for cmd in ([ref, "next", "--json"], ["--entrypoint", "sh", ref, "-ec", shell_check]):
             report = json.loads(subprocess.check_output([*run, *cmd]))
             if report["data"]["nextVersion"] != "0.1.0":
                 raise ValueError("Image could not predict the fixture's next version")
