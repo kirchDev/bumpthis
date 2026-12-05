@@ -16,13 +16,3 @@ jobs:
     uses: kirchDev/workflows/.github/workflows/_release-please.yml@3995195beb58b6c51fd5c03dea29fdf99cad488a # v0.22.0
     secrets:
       BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
-
-  binaries:
-    needs: release-please
-    if: needs.release-please.outputs.release-created == 'true'
-    permissions:
-      contents: write
-    uses: kirchDev/workflows/.github/workflows/_publish-rust-binaries.yml@3995195beb58b6c51fd5c03dea29fdf99cad488a # v0.22.0
-    with:
-      tag-name: ${{ needs.release-please.outputs.tag-name }}
-      working-directory: crates/cli

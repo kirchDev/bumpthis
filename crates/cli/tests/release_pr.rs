@@ -162,6 +162,11 @@ tag-template = "v{{version}}"
         let path = mock_forge(&repo);
         let prepared = release_with(&repo, &path, &["--accept-summary", "lib=accepted.md"]);
         assert!(prepared.status.success(), "{prepared:?}");
+        let pull = merge_prepared(&repo, method);
+        (repo, path, pull)
+    }
+
+    fn merge_prepared(repo: &Repo, method: MergeMethod) -> Value {
         let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
         match method {
             MergeMethod::MergeCommit => {
@@ -193,8 +198,77 @@ tag-template = "v{{version}}"
             "base": {"ref":"main","repo":{"full_name":"org/repo"}}
         });
         fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
-        (repo, path, pull)
+        executable(repo, "curl", include_str!("fixtures/release-curl.py"));
+        pull
+    }
+
+    #[test]
+    fn hands_only_the_verified_cli_tag_to_the_binary_publisher() {
+        for (group, expected) in [
+            (
+                "[linked-groups]\nworkspace = ['cli', 'lib']",
+                "cli-tag=v0.1.0\n",
+            ),
+            ("", "cli-tag=\n"),
+        ] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::write(repo.0.join("bumpthis.toml"), format!(
+                "{group}\n[components.cli]\npath = 'crates/cli'\ntag-template = 'v{{version}}'\n[components.lib]\ntag-template = 'validation-v{{version}}'\n"
+            )).unwrap();
+            for (dir, name) in [("crates/cli", "bumpthis"), ("lib", "lib")] {
+                fs::create_dir_all(repo.0.join(dir)).unwrap();
+                fs::write(
+                    repo.0.join(dir).join("Cargo.toml"),
+                    format!("[package]\nname = '{name}'\nversion = '0.0.0'\n"),
+                )
+                .unwrap();
+            }
+            repo.git(&["add", "."]);
+            repo.commit("chore: configure");
+            if group.is_empty() {
+                repo.git(&["tag", "-a", "v0.0.0", "-m", "prior CLI release"]);
+            }
+            fs::write(repo.0.join("lib/file"), "feature").unwrap();
+            repo.git(&["add", "."]);
+            repo.commit("feat: introduce filters");
+            let path = mock_forge(&repo);
+            let prepared = release(&repo, &path);
+            assert!(prepared.status.success(), "{prepared:?}");
+            merge_prepared(&repo, MergeMethod::MergeCommit);
+
+            let select = |document: &[u8]| {
+                let input = repo.0.join("result.json");
+                fs::write(&input, document).unwrap();
+                Command::new("python3")
+                    .arg(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../scripts/release-cli-tag.py"
+                    ))
+                    .stdin(fs::File::open(input).unwrap())
+                    .current_dir(&repo.0)
+                    .output()
+                    .unwrap()
+            };
+            let publish_and_select = || {
+                let out = publish_with(&repo, &path, "17", &["--json"]);
+                assert!(out.status.success(), "{out:?}");
+                let selection = select(&out.stdout);
+                assert!(selection.status.success(), "{selection:?}");
+                assert_eq!(String::from_utf8(selection.stdout).unwrap(), expected);
+                out.stdout
+            };
+            let report = publish_and_select();
+            let writes = fs::read(repo.0.join("writes")).unwrap();
+            publish_and_select();
+            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+
+            if !group.is_empty() {
+                repo.git(&["tag", "-f", "-a", "v0.1.0", "-m", "moved tag", "HEAD"]);
+                let stale = select(&report);
+                assert!(!stale.status.success());
+                assert!(stale.stdout.is_empty());
+            }
+        }
     }
 
     fn publish(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
