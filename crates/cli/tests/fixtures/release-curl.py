@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """A local forge backed by a temporary Git repository and release records."""
 import json
+import os
+import tempfile
 import subprocess
 import sys
 from pathlib import Path
@@ -57,11 +59,57 @@ if method == "POST":
 
 if not path:
     respond({"permissions": {"push": not (root / "read-only").exists()}})
+fault_file = root / "signing-fault"
+fault = fault_file.read_text() if fault_file.exists() else ""
+if path == "/git/trees" and method == "POST":
+    if fault == "tree":
+        respond({"sha": "0" * 40}, 201)
+    with tempfile.TemporaryDirectory() as scratch:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch) / "index"))
+        def index(*args):
+            return subprocess.check_output(["git", "-C", root, *args], env=env, text=True).strip()
+        index("read-tree", payload["base_tree"])
+        for entry in payload["tree"]:
+            assert entry["type"] == "blob"
+            blob = git("hash-object", "-w", "--stdin", data=entry["content"])
+            index("update-index", "--add", "--cacheinfo", entry["mode"], blob, entry["path"])
+        respond({"sha": index("write-tree")}, 201)
+if path == "/git/commits" and method == "POST":
+    assert set(payload) == {"tree", "parents", "message"}
+    parent, = payload["parents"]
+    author = "41898282+github-actions[bot]@users.noreply.github.com"
+    headers = (f'tree {payload["tree"]}\nparent {parent}\n'
+               f'author github-actions[bot] <{author}> 1700000000 +0000\n'
+               'committer GitHub <noreply@github.com> 1700000000 +0000')
+    signature = "-----BEGIN PGP SIGNATURE-----\n\nfixture\n-----END PGP SIGNATURE-----\n"
+    body = "unexpected message" if fault == "message" else payload["message"]
+    signed = headers + "\ngpgsig " + signature.replace("\n", "\n ") + "\n\n" + body
+    oid = git("hash-object", "-t", "commit", "--stdin", data=signed)
+    commit = {"sha": oid, "author": {"email": author}, "committer": {"email": "noreply@github.com"},
+              "verification": {"verified": True, "reason": "valid", "signature": signature,
+                               "payload": headers + "\n\n" + body}}
+    if fault == "unsigned":
+        commit["verification"].update(verified=False, reason="unsigned", signature=None)
+    if fault == "author":
+        commit["author"]["email"] = "another-bot@example.invalid"
+    if fault == "object":
+        commit["sha"] = "0" * 40
+    (root / ("signature-" + oid)).write_text(json.dumps(commit))
+    respond(commit, 201)
+if path.startswith("/git/commits/") and method == "GET":
+    record = root / ("signature-" + path.split("/")[-1])
+    respond(json.loads(record.read_text()) if record.exists() else {}, 200 if record.exists() else 404)
 if path.startswith("/pulls?") or path == "/pulls":
     if method == "POST":
         (root / "promotion-open").touch()
     if not (root / "promotion-open").exists():
         respond([])
+    if not (root / "pull.json").exists():
+        pr = {"number": 17, "title": "chore: release main", "body": "Managed by bumpthis for main.",
+              "state": "open", "head": {"ref": "bumpthis/release/main",
+              "sha": git("rev-parse", "bumpthis/release/main"), "repo": {"full_name": "org/repo"}},
+              "base": {"ref": "main"}}
+        respond(pr if method == "POST" else [pr])
     pr = json.loads((root / "pull.json").read_text())
     pr.update(number=18, state="open", merged_at=None)
     pr["head"]["sha"] = git("rev-parse", "bumpthis/release/main")

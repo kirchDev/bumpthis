@@ -14,6 +14,7 @@ mod tests;
 pub struct GitHub {
     api: Rest,
     repository: Repository,
+    actions_signing: bool,
 }
 
 impl GitHub {
@@ -48,7 +49,13 @@ impl GitHub {
                 "Bearer",
             ),
             repository,
+            actions_signing: false,
         })
+    }
+    /// Require a verified github-actions[bot] commit for prepare and publication.
+    pub fn with_actions_signing(mut self, enabled: bool) -> Self {
+        self.actions_signing = enabled;
+        self
     }
 }
 
@@ -306,12 +313,19 @@ impl crate::ReleasePulls for GitHub {
         crate::publication::verify_candidate(self, tag, target, body)
     }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
-        crate::GitRemote::new(
+        let mut remote = crate::GitRemote::new(
             &self.repository,
             &self.api.token,
             None,
             "x-access-token".into(),
-        )
+        )?;
+        if self.actions_signing {
+            if self.repository.host != "github.com" {
+                return Err(Error::Invalid("GitHub Actions signing requires github.com"));
+            }
+            remote.actions_api = Some(&self.api);
+        }
+        Ok(remote)
     }
     fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error> {
         self.find_pull(head, base)?

@@ -70,6 +70,9 @@ pub(crate) struct Connection {
     /// Trusted token host, chosen independently of repository discovery.
     #[arg(long)]
     host: Option<String>,
+    /// Require GitHub to sign the managed commit as the github.com Actions bot.
+    #[arg(long)]
+    github_actions_signing: bool,
     /// Complete HTTPS API base for a self-hosted instance.
     #[arg(long)]
     api_base: Option<String>,
@@ -96,8 +99,16 @@ impl Connection {
             None => Repository::from_git(&self.path, self.remote.as_deref())?,
         };
         let base = self.api_base.as_deref();
+        if self.github_actions_signing
+            && (!matches!(self.forge, Provider::Github) || host != "github.com")
+        {
+            return Err(Error::Invalid("GitHub Actions signing requires github.com"));
+        }
         Ok(match self.forge {
-            Provider::Github => Box::new(GitHub::new(repo, base, Token::from_env(host)?)?),
+            Provider::Github => Box::new(
+                GitHub::new(repo, base, Token::from_env(host)?)?
+                    .with_actions_signing(self.github_actions_signing),
+            ),
             Provider::Gitlab => Box::new(GitLab::new(repo, base, GitLabToken::from_env(host)?)?),
             Provider::Gitea => Box::new(Gitea::new(repo, base, GiteaToken::from_env(host)?)?),
             Provider::Bitbucket if base.is_none() && host == "bitbucket.org" => {
@@ -282,7 +293,9 @@ pub(crate) fn reconcile(
                 ("idle", None, snapshot.previous.clone())
             }
         } else {
-            let commit = snapshot.prepare_for(&edits, promote).map_err(forge_error)?;
+            let commit = remote
+                .prepare_commit(&snapshot, &edits, promote)
+                .map_err(forge_error)?;
             if !snapshot.publish(&remote, &commit).map_err(forge_error)? {
                 continue;
             }

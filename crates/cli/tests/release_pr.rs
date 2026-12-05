@@ -203,6 +203,68 @@ tag-template = "v{{version}}"
     }
 
     #[test]
+    fn actions_signing_rejects_bad_objects_before_moving_the_managed_ref() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"fixture","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let prepare = || release_with(&repo, &path, &["--github-actions-signing"]);
+        for (fault, error) in [
+            ("tree", "tree differs"),
+            ("unsigned", "verified Actions bot signature"),
+            ("author", "verified Actions bot signature"),
+            ("object", "payload differs"),
+            ("message", "commit differs"),
+        ] {
+            fs::write(repo.0.join("signing-fault"), fault).unwrap();
+            let result = prepare();
+            assert!(!result.status.success(), "{fault}");
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(error),
+                "{result:?}"
+            );
+            assert!(
+                repo.git(&["branch", "--list", "bumpthis/release/main"])
+                    .is_empty()
+            );
+            assert!(!repo.0.join("promotion-open").exists());
+        }
+        fs::remove_file(repo.0.join("signing-fault")).unwrap();
+        assert!(prepare().status.success());
+        let previous = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        repo.commit("fix: another change");
+        assert!(prepare().status.success());
+        let current = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        assert_ne!(previous, current);
+        assert_eq!(
+            repo.git(&["rev-parse", "bumpthis/release/main^"]),
+            repo.git(&["rev-parse", "main"])
+        );
+        // Revoke the mock verification after preparation. Both refresh and
+        // publication must authenticate the historical head again.
+        let record = repo.0.join(format!("signature-{current}"));
+        let mut commit: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        commit["verification"]["verified"] = json!(false);
+        fs::write(record, commit.to_string()).unwrap();
+        assert!(!prepare().status.success());
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        assert!(
+            !publish_with(&repo, &path, "17", &["--github-actions-signing"])
+                .status
+                .success()
+        );
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        assert!(repo.git(&["tag", "--list"]).is_empty());
+    }
+
+    #[test]
     fn rehearses_the_first_workspace_release_from_the_repository_configuration() {
         let repo = Repo::init(&["-b", "main"]);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -236,14 +298,20 @@ tag-template = "v{{version}}"
         assert!(repo.git(&["tag", "--list"]).is_empty());
 
         let path = mock_forge(&repo);
-        let prepared = release(&repo, &path);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let prepare = || release_with(&repo, &path, &["--github-actions-signing"]);
+        let prepared = prepare();
         assert!(prepared.status.success(), "{prepared:?}");
-        assert_eq!(
-            fs::read_to_string(repo.0.join("creates")).unwrap(),
-            "create\n"
-        );
+        let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        assert!(repo.git(&["cat-file", "-p", &head]).contains("\ngpgsig "));
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        assert!(prepare().status.success());
+        assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), head);
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
         let pull = merge_prepared(&repo, MergeMethod::MergeCommit);
-        let published = publish_with(&repo, &path, "17", &["--json"]);
+        let publish_signed =
+            || publish_with(&repo, &path, "17", &["--json", "--github-actions-signing"]);
+        let published = publish_signed();
         assert!(published.status.success(), "{published:?}");
         let report: Value = serde_json::from_slice(&published.stdout).unwrap();
         assert_eq!(report["data"]["commit"], pull["merge_commit_sha"]);
@@ -301,7 +369,7 @@ tag-template = "v{{version}}"
         }
         let tags = repo.git(&["show-ref", "--tags"]);
         let writes = fs::read(repo.0.join("writes")).unwrap();
-        assert!(publish(&repo, &path).status.success());
+        assert!(publish_signed().status.success());
         assert_eq!(repo.git(&["show-ref", "--tags"]), tags);
         assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
     }

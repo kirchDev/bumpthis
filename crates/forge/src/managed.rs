@@ -9,12 +9,14 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+mod actions;
 mod tag;
 
 pub struct GitRemote<'a> {
     url: String,
     username: String,
     token: &'a Token,
+    pub(super) actions_api: Option<&'a crate::http::Rest>,
 }
 
 impl<'a> GitRemote<'a> {
@@ -35,6 +37,7 @@ impl<'a> GitRemote<'a> {
             url,
             token,
             username,
+            actions_api: None,
         })
     }
 
@@ -112,7 +115,9 @@ impl<'a> GitRemote<'a> {
             base: base.clone(),
             head: head.clone(),
         };
-        snapshot.check_managed_head()?;
+        if let Some(id) = &snapshot.previous {
+            managed_parent(self, snapshot.path(), base, id)?;
+        }
         Ok(Some(snapshot))
     }
 }
@@ -157,6 +162,17 @@ fn checked(cmd: &mut Command) -> Result<String, Error> {
     stdout(cmd.output().map_err(|_| Error::Transport)?)
 }
 
+fn managed_message(base: &Branch, tree: &str, promotion: Option<u64>) -> String {
+    let mut message = format!(
+        "chore: prepare release for {}\n\nBumpthis-Tree: {tree}",
+        base.as_str()
+    );
+    if let Some(number) = promotion {
+        message.push_str(&format!("\nBumpthis-Promote: {number}"));
+    }
+    message
+}
+
 fn managed_commit(
     dir: &Path,
     base: &Branch,
@@ -166,13 +182,7 @@ fn managed_commit(
 ) -> Result<ObjectId, Error> {
     let timestamp = checked(git(dir).args(["show", "-s", "--format=%ct", parent]))?;
     let date = format!("@{} +0000", timestamp.trim_end());
-    let mut message = format!(
-        "chore: prepare release for {}\n\nBumpthis-Tree: {tree}",
-        base.as_str()
-    );
-    if let Some(number) = promotion {
-        message.push_str(&format!("\nBumpthis-Promote: {number}"));
-    }
+    let message = managed_message(base, tree, promotion);
     let id = checked(
         git(dir)
             .env("GIT_AUTHOR_DATE", &date)
@@ -183,6 +193,7 @@ fn managed_commit(
 }
 
 fn managed_parent(
+    remote: &GitRemote,
     dir: &Path,
     base: &Branch,
     head: &ObjectId,
@@ -196,10 +207,16 @@ fn managed_parent(
         .and_then(|n| n.parse().ok());
     let info = checked(git(dir).args(["show", "-s", "--format=%T %P", head.as_str()]))?;
     let fields: Vec<_> = info.split_whitespace().collect();
-    if let [tree, parent] = fields.as_slice()
-        && managed_commit(dir, base, tree, parent, promotion)? == *head
-    {
-        return Ok((ObjectId::new(parent)?, promotion));
+    if let [tree, parent] = fields.as_slice() {
+        let recognized = if let Some(api) = remote.actions_api {
+            body.trim_end_matches('\n') == managed_message(base, tree, promotion)
+                && actions::verified_head(api, head)?
+        } else {
+            managed_commit(dir, base, tree, parent, promotion)? == *head
+        };
+        if recognized {
+            return Ok((ObjectId::new(parent)?, promotion));
+        }
     }
     Err(Error::Invalid(
         "Unrecognised manual edit on the managed release branch. Preserve or remove the edit before retrying.",
@@ -273,7 +290,7 @@ impl GitRemote<'_> {
             &format!("{}:refs/heads/target", branch_ref(base)),
             pull.head.as_str(),
         ]))?;
-        let (parent, promotion) = managed_parent(root, base, &pull.head)?;
+        let (parent, promotion) = managed_parent(self, root, base, &pull.head)?;
         let integrated = pull.integrated.as_str();
         let prior = format!("{integrated}^1");
         // The integration must be on the target's first-parent line, even if its tip advanced.
@@ -331,13 +348,6 @@ pub struct ReleaseSnapshot {
 impl ReleaseSnapshot {
     pub fn path(&self) -> &Path {
         &self.dir.0
-    }
-
-    fn check_managed_head(&self) -> Result<(), Error> {
-        if let Some(id) = &self.previous {
-            managed_parent(self.path(), &self.base, id)?;
-        }
-        Ok(())
     }
 
     pub fn prepare(&self, edits: &BTreeMap<String, String>) -> Result<ObjectId, Error> {
@@ -400,6 +410,19 @@ impl ReleaseSnapshot {
     }
 }
 
+fn write_object(root: &Path, kind: &str, text: &str) -> Result<ObjectId, Error> {
+    let mut child = git(root)
+        .args(["hash-object", "-t", kind, "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| Error::Transport)?;
+    let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
+    let hash = stdout(child.wait_with_output().map_err(|_| Error::Transport)?)?;
+    sent.map_err(|_| Error::Transport)?;
+    ObjectId::new(hash.trim_end())
+}
+
 /// Write exact blobs in a private index, preserving existing modes and rejecting symlinks.
 fn edited_tree(
     root: &Path,
@@ -452,21 +475,13 @@ fn edited_tree(
                 }
             }
         }
-        let mut child = git(root)
-            .args(["hash-object", "-w", "--stdin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| Error::Transport)?;
-        let sent = child.stdin.take().unwrap().write_all(text.as_bytes());
-        let blob = stdout(child.wait_with_output().map_err(|_| Error::Transport)?)?;
-        sent.map_err(|_| Error::Transport)?;
+        let blob = write_object(root, "blob", text)?;
         checked(index().args([
             "update-index",
             "--add",
             "--cacheinfo",
             &mode,
-            blob.trim_end(),
+            blob.as_str(),
             path,
         ]))?;
     }
