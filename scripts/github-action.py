@@ -1,21 +1,18 @@
 """Install the selected bumpthis release and run it in the caller's checkout."""
 
-import hashlib
-import io
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-from urllib.parse import urlsplit
-from urllib.request import urlopen
-
-UPSTREAM_ASSETS = "https://github.com/kirchDev/bumpthis/releases/download"
+# Isolated Python omits the entry point's directory from the module path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_binary import UPSTREAM_ASSETS, install_release
 
 
 def action_file(name):
@@ -26,43 +23,19 @@ def action_file(name):
 
 
 def install():
-    system = os.environ.get("RUNNER_OS") or platform.system()
-    machine = os.environ.get("RUNNER_ARCH") or platform.machine()
-    arch = {"x64": "x86_64", "amd64": "x86_64", "x86_64": "x86_64",
-            "arm64": "aarch64", "aarch64": "aarch64"}.get(machine.lower())
-    if system.lower() != "linux" or arch is None:
-        raise ValueError(f"unsupported runner {system}/{machine}; use Linux X64 or ARM64")
-
-    tag = os.environ["BUMPTHIS_VERSION"]
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?", tag):
-        raise ValueError("version must be an exact CLI release tag such as v1.2.3")
-    asset = f"bumpthis-{arch}-unknown-linux-musl.tar.gz"
-    asset_base = os.environ.get("BUMPTHIS_ASSET_BASE_URL") or UPSTREAM_ASSETS
-    url = urlsplit(asset_base)
-    if (url.scheme != "https" or not url.hostname or url.username is not None
-            or "?" in asset_base or "#" in asset_base):
-        raise ValueError("asset-base-url must be an HTTPS directory URL without credentials, query or fragment")
-    base = f"{asset_base.rstrip('/')}/{tag}"
-    with urlopen(f"{base}/SHA256SUMS") as response:
-        sums = response.read().decode("utf-8").splitlines()
-    entry = re.compile(rf"([0-9a-fA-F]{{64}}) [ *]{re.escape(asset)}")
-    hashes = [match[1].lower() for line in sums if (match := entry.fullmatch(line))]
-    if len(hashes) != 1:
-        raise ValueError(f"expected one SHA256SUMS entry for {asset}")
-    with urlopen(f"{base}/{asset}") as response:
-        archive = response.read()
-    if hashlib.sha256(archive).hexdigest() != hashes[0]:
-        raise ValueError(f"SHA256SUMS mismatch for {asset}")
-
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        member = tar.getmember("bumpthis")
-        if not member.isfile():
-            raise ValueError(f"{asset} must contain a regular file named bumpthis")
-        directory = Path(tempfile.mkdtemp(prefix="bumpthis-", dir=os.environ["RUNNER_TEMP"]))
-        tar.extract(member, directory, filter="data")
+    directory = Path(tempfile.mkdtemp(prefix="bumpthis-", dir=os.environ["RUNNER_TEMP"]))
+    try:
+        executable = install_release(
+            os.environ["BUMPTHIS_VERSION"], directory,
+            system=os.environ.get("RUNNER_OS"), machine=os.environ.get("RUNNER_ARCH"),
+            asset_base=os.environ.get("BUMPTHIS_ASSET_BASE_URL") or UPSTREAM_ASSETS,
+        )
+    except Exception:
+        shutil.rmtree(directory)
+        raise
     with open(action_file("PATH"), "a", encoding="utf-8") as path:
         print(directory, file=path)
-    return directory / "bumpthis"
+    return executable
 
 
 def main():

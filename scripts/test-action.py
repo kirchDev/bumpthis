@@ -174,6 +174,7 @@ class ActionTest(unittest.TestCase):
         for env, diagnostic in [
             ({"RUNNER_OS": "macOS"}, "macOS/X64"),
             ({"RUNNER_ARCH": "X86"}, "Linux/X86"),
+            ({"BUMPTHIS_VERSION": "v1.2.3-rc..1"}, "exact CLI release tag"),
             ({"BUMPTHIS_VERSION": "latest"}, "exact CLI release tag"),
             ({"BUMPTHIS_VERSION": "v1.2.3/../other"}, "exact CLI release tag"),
             ({"BUMPTHIS_ASSET_BASE_URL": "http://mirror.example/assets"}, "asset-base-url"),
