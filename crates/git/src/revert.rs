@@ -169,6 +169,9 @@ impl ReleaseState {
                     HistoryEffect::IgnoredMerge
                 }
                 _ => match &c.revert {
+                    Some(RevertTarget::Released(id)) if c.kind == CommitKind::OverrideOnly => {
+                        HistoryEffect::ReleasedRevertOverrideOnly(id.clone())
+                    }
                     Some(target) => {
                         let blocks = bumpthis_core::overrides::Blocks::parse(&c.message);
                         if c.release_as.is_some()

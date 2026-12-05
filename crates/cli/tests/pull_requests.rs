@@ -646,6 +646,65 @@ fn revert_instructions_apply_to_a_new_recipient_with_no_original_change() {
 }
 
 #[test]
+fn revert_of_released_change_keeps_ordinary_patch_with_path_owner() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.api]\n[components.web]\n",
+    )
+    .unwrap();
+    std::fs::create_dir(repo.0.join("web")).unwrap();
+    std::fs::write(repo.0.join("web/file"), "menu").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: update menu");
+    for tag in ["api-v1.0.0", "web-v1.0.0"] {
+        repo.git(&["tag", tag]);
+    }
+
+    let rollback = format!(
+        "revert: {}\n\nRelease-As: 2.0.0\nRelease-Component: api",
+        repo.git(&["rev-parse", "HEAD"])
+    );
+    let preview = impact(&repo, &rollback, &["web/file"]);
+    assert_eq!(
+        preview,
+        serde_json::json!([
+            {"name":"api","beforeNextVersion":null,"afterNextVersion":"2.0.0","bump":"none"},
+            {"name":"web","beforeNextVersion":null,"afterNextVersion":"2.0.0","bump":"patch"}
+        ])
+    );
+    repo.git(&["rm", "web/file"]);
+    repo.commit(&rollback);
+    let changelog = |name| {
+        let out = repo.run("changelog", &["--json", "--component", name]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+    };
+    for (name, count) in [("api", 0), ("web", 1)] {
+        let notes = changelog(name);
+        assert_eq!(notes["nextVersion"], "2.0.0");
+        assert_eq!(notes["entries"].as_array().unwrap().len(), count);
+    }
+
+    let undo = format!("revert: {}", repo.git(&["rev-parse", "HEAD"]));
+    let preview = impact(&repo, &undo, &["web/file"]);
+    assert_eq!(
+        preview,
+        serde_json::json!([
+            {"name":"api","beforeNextVersion":"2.0.0","afterNextVersion":null,"bump":"none"},
+            {"name":"web","beforeNextVersion":"2.0.0","afterNextVersion":null,"bump":"none"}
+        ])
+    );
+    repo.git(&["checkout", "HEAD^", "--", "web/file"]);
+    repo.commit(&undo);
+    for name in ["api", "web"] {
+        let notes = changelog(name);
+        assert!(notes["nextVersion"].is_null());
+        assert!(notes["entries"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn implicit_root_requires_a_changed_path_or_a_named_root_for_release_as() {
     let repo = Repo::new();
     let message = "chore: align\n\nRelease-As: 3.0.0";

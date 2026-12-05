@@ -20,6 +20,9 @@ pub enum HistoryEffect<Id> {
     Ordinary,
     IgnoredMerge,
     OverrideOnly,
+    /// Only the footer of this rollback belongs to the component. Its released
+    /// target has no pending contribution for this component to cancel.
+    ReleasedRevertOverrideOnly(Id),
     Revert(RevertTarget<Id>),
     /// A revert that also carries its own release instruction for this component.
     RevertWithInstructions(RevertTarget<Id>),
@@ -95,12 +98,17 @@ pub fn bump_history<Id: Ord + Clone>(
         }
         let target = match effect {
             HistoryEffect::Ordinary => continue,
-            HistoryEffect::IgnoredMerge | HistoryEffect::OverrideOnly => {
-                c.rule = if matches!(effect, HistoryEffect::OverrideOnly) {
-                    Rule::OverrideOnly
-                } else {
+            HistoryEffect::IgnoredMerge
+            | HistoryEffect::OverrideOnly
+            | HistoryEffect::ReleasedRevertOverrideOnly(_) => {
+                c.rule = if matches!(effect, HistoryEffect::IgnoredMerge) {
                     Rule::IgnoredMerge
+                } else {
+                    Rule::OverrideOnly
                 };
+                if let HistoryEffect::ReleasedRevertOverrideOnly(target) = effect {
+                    c.revert_target = Some(target);
+                }
                 c.bump = Bump::None;
                 continue;
             }
