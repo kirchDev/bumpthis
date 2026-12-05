@@ -143,6 +143,7 @@ fn issue_reference<'a>(
         (digits, true)
     } else {
         let repository = gitlab?;
+        let scoped_project;
         let (host, project, digits) = if let Some(url) = token
             .strip_prefix("https://")
             .or_else(|| token.strip_prefix("http://"))
@@ -155,7 +156,14 @@ fn issue_reference<'a>(
             (host, project, digits)
         } else {
             let (project, digits) = token.split_once('#')?;
-            (repository.host(), project, digits)
+            let path = if project.contains('/') {
+                project
+            } else {
+                let (namespace, _) = repository.project().rsplit_once('/')?;
+                scoped_project = format!("{namespace}/{project}");
+                &scoped_project
+            };
+            (repository.host(), path, digits)
         };
         let target = Repository::new(host, project).ok()?;
         (digits, &target == repository)

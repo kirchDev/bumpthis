@@ -246,14 +246,16 @@ fn gitlab_closing_clauses_only_link_issues_in_the_remote_project() {
         "Resolves https://gitlab.com/team/tools/demo/-/issues/9, #10.\n",
         "Fixes https://gitlab.com/team/tools/demo/-/work_items/11.\n",
         "Closes team/other/demo#12, https://gitlab.com/team/other/demo/-/issues/12, #13.\n",
-        "Closes https://other.example/team/tools/demo/-/issues/12, #14."
+        "Closes https://other.example/team/tools/demo/-/issues/12, #14.\n",
+        "Closes demo#15, #16.\n",
+        "Closes other-project#17, #18."
     ));
     let out = repo.run("changelog", &["--json"]);
     assert!(out.status.success(), "{out:?}");
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let data = &doc["data"];
     let issues = data["entries"][0]["issues"].as_array().unwrap();
-    let expected = [7, 8, 9, 10, 11, 13, 14];
+    let expected = [7, 8, 9, 10, 11, 13, 14, 15, 16, 18];
     assert_eq!(
         issues
             .iter()
