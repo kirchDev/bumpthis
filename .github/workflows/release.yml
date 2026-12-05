@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.repository == 'kirchDev/bumpthis' && github.ref == 'refs/heads/main' && inputs.approved
+    if: github.repository == 'kirchDev/bumpthis' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -39,10 +39,12 @@ jobs:
       - name: Check maintainer dispatch and inputs
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVED: ${{ inputs.approved }}
           OPERATION: ${{ inputs.operation }}
           PR: ${{ inputs.pr }}
         shell: bash
         run: |
+          [[ "$APPROVED" == true ]] || { echo "::error::This live operation requires explicit approval"; exit 1; }
           for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
             role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .role_name)
             case "$role" in
@@ -59,7 +61,7 @@ jobs:
       - name: Check out the reviewed bootstrap source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 74a457a976bb05aa9b6af4f7718eeb7615e6c617
+          ref: c5349ae3c2a41ea84c89142b68c94379f1e80fc4
           persist-credentials: false
 
       - name: Build the pinned CLI with its committed lockfile
@@ -69,7 +71,7 @@ jobs:
         if: inputs.operation == 'prepare'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: target/release/bumpthis release-pr --write --project "$GITHUB_REPOSITORY" --target main
+        run: target/release/bumpthis release-pr --github-actions-signing --write --project "$GITHUB_REPOSITORY" --target main
 
       - name: Publish the verified managed merge
         id: publish
@@ -79,7 +81,7 @@ jobs:
           PR: ${{ inputs.pr }}
         shell: bash
         run: |
-          result=$(target/release/bumpthis release --pr "$PR" --target main --project "$GITHUB_REPOSITORY" --write --json) || {
+          result=$(target/release/bumpthis release --github-actions-signing --pr "$PR" --target main --project "$GITHUB_REPOSITORY" --write --json) || {
             printf '%s\n' "$result" >&2
             exit 1
           }
