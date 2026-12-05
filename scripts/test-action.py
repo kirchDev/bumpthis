@@ -67,6 +67,70 @@ class ActionTest(unittest.TestCase):
             runpy.run_path(str(ACTION), run_name="__main__")
         return result.exception.code
 
+    def test_pull_request_calculation_uses_the_installed_cli_and_base(self):
+        preview = runpy.run_path(str(ACTION.with_name("pr-preview.py")))
+        self.assertEqual(self.invoke(BUMPTHIS_COMMAND="--version"), 0)
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        branch = subprocess.check_output(["git", "branch", "--show-current"], text=True).strip()
+        pr = {"number": 43, "state": "open", "base": {"sha": base, "ref": branch},
+              "head": {"sha": "f" * 40}, "changed_files": 101}
+        def forge(path):
+            if path == "pulls/43":
+                return pr
+            if path == "pulls/43/files?per_page=100&page=1":
+                return [{"filename": f"file-{i}"} for i in range(100)]
+            if path == "pulls/43/files?per_page=100&page=2":
+                return [{"filename": "new/path", "previous_filename": "old/path"}]
+            self.fail(path)
+        with patch.dict(os.environ, {"PATH": self.path.read_text().strip() + os.pathsep + os.environ["PATH"]}):
+            for title, state, summary in [
+                ("feat: add search", "success", "2.2.0"),
+                ("docs: guide", "success", "No release pending"),
+                ("not a conventional title", "failure", "Conventional Commit"),
+            ]:
+                with self.subTest(title=title):
+                    pr["title"] = title
+                    report = preview["calculate"](forge, pr)
+                    self.assertEqual(report["state"], state)
+                    self.assertIn(summary, report["summary"])
+            pr["changed_files"] += 1
+            for title, state, detail in [("fix: search", "success", "incomplete"),
+                                         ("missing type", "failure", "Conventional Commit")]:
+                with self.subTest(incomplete=True, title=title):
+                    pr["title"] = title
+                    report = preview["calculate"](forge, pr)
+                    self.assertEqual(report["state"], state)
+                    self.assertIn(detail, report["summary"])
+        self.assertEqual(subprocess.check_output(["git", "status", "--porcelain"]), b"")
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), base)
+
+    def test_rename_on_later_files_page_selects_both_components(self):
+        preview = runpy.run_path(str(ACTION.with_name("pr-preview.py")))
+        self.assertEqual(self.invoke(BUMPTHIS_COMMAND="--version"), 0)
+        Path("bumpthis.toml").write_text("[components.api]\npath='api'\n[components.ui]\npath='ui'\n")
+        self.git("add", "bumpthis.toml")
+        self.git("commit", "-qm", "chore: configure components")
+        self.git("tag", "api-v1.2.0")
+        self.git("tag", "ui-v2.0.0")
+        Path("api").mkdir()
+        Path("api/old").write_text("base feature")
+        self.git("add", "api/old")
+        self.git("commit", "-qm", "feat: pending endpoint")
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        self.git("checkout", "--detach", "-q", base)
+        pr = {"number": 43, "state": "open", "base": {"sha": base, "ref": "dev"},
+              "head": {"sha": "f" * 40}, "title": "fix: move endpoint", "changed_files": 101}
+        responses = {
+            "pulls/43": pr,
+            "pulls/43/files?per_page=100&page=1": [{"filename": f"docs/{i}"} for i in range(100)],
+            "pulls/43/files?per_page=100&page=2": [{"filename": "ui/new", "previous_filename": "api/old"}],
+        }
+        with patch.dict(os.environ, {"PATH": self.path.read_text().strip() + os.pathsep + os.environ["PATH"]}):
+            report = preview["calculate"](responses.__getitem__, pr)
+        self.assertEqual(report["state"], "success")
+        self.assertIn("1.3.0", report["summary"])
+        self.assertIn("2.0.1", report["summary"])
+
     def test_next_outputs_follow_the_checked_out_history(self):
         for message, command, expected in [
             ("docs: guide", "next", "pending=false\nnext-version=\nbump=none\n"),
