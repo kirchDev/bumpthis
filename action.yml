@@ -1,0 +1,29 @@
+name: bumpthis
+description: Install a pinned bumpthis CLI release and run it in your checkout
+inputs:
+  version:
+    description: Exact bumpthis CLI release tag, including the v prefix
+    required: true
+  command:
+    description: CLI subcommand and optional arguments
+    required: false
+    default: next
+outputs:
+  pending:
+    description: Whether next found a pending release
+    value: ${{ steps.run.outputs.pending }}
+  next-version:
+    description: Predicted version, empty when no release is pending
+    value: ${{ steps.run.outputs.next-version }}
+  bump:
+    description: Predicted bump kind (major, minor, patch or none)
+    value: ${{ steps.run.outputs.bump }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        BUMPTHIS_VERSION: ${{ inputs.version }}
+        BUMPTHIS_COMMAND: ${{ inputs.command }}
+      run: python3 -I "$GITHUB_ACTION_PATH/scripts/github-action.py"
