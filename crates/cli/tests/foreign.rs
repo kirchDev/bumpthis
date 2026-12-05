@@ -687,6 +687,26 @@ fn release_me_explicit_attribution_adds_owners_and_can_precede_a_root() {
     }
 }
 
+fn tagged_release_me_components() -> Repo {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("release-me.yaml"),
+        "components:\n  api: {path: packages/api}\n  sdk: {path: packages/sdk}\n  web: {path: packages/web}\n",
+    )
+    .unwrap();
+    let packages = repo.0.join("packages");
+    for name in ["api", "sdk", "web"] {
+        fs::create_dir_all(packages.join(name)).unwrap();
+        fs::write(packages.join(name).join("file"), "initial").unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for name in ["api", "sdk", "web"] {
+        repo.git(&["tag", &format!("{name}/v1.0.0")]);
+    }
+    repo
+}
+
 #[test]
 fn release_me_forced_versions_follow_the_same_recipients_after_init() {
     let names = ["api", "sdk", "web"];
@@ -698,22 +718,8 @@ fn release_me_forced_versions_follow_the_same_recipients_after_init() {
         (&[], Some("web"), &["web"]),
         (&[], None, &[]),
     ] {
-        let repo = Repo::new();
-        fs::write(
-            repo.0.join("release-me.yaml"),
-            "components:\n  api: {path: packages/api}\n  sdk: {path: packages/sdk}\n  web: {path: packages/web}\n",
-        )
-        .unwrap();
+        let repo = tagged_release_me_components();
         let packages = repo.0.join("packages");
-        for name in names {
-            fs::create_dir_all(packages.join(name)).unwrap();
-            fs::write(packages.join(name).join("file"), "initial").unwrap();
-        }
-        repo.git(&["add", "."]);
-        repo.commit("chore: configure");
-        for name in names {
-            repo.git(&["tag", &format!("{name}/v1.0.0")]);
-        }
         for path in paths {
             fs::write(packages.join(path).join("file"), "changed").unwrap();
         }
@@ -765,5 +771,53 @@ fn release_me_forced_versions_follow_the_same_recipients_after_init() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn release_me_revert_override_survives_init_and_undoing_it_restores_the_original() {
+    for native in [false, true] {
+        let repo = tagged_release_me_components();
+        if native {
+            let init = repo.run("init", &[]);
+            assert!(init.status.success(), "{init:?}");
+            fs::remove_file(repo.0.join("release-me.yaml")).unwrap();
+        }
+        let assert_forecast = |version: &str| {
+            let output = repo.run("components", &["--json"]);
+            assert!(output.status.success(), "{output:?}");
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let rows = json["data"]["components"].as_array().unwrap();
+            let forecasts: Vec<_> = rows
+                .iter()
+                .map(|r| (r["name"].as_str().unwrap(), r["nextVersion"].as_str()))
+                .collect();
+            assert_eq!(
+                forecasts,
+                [
+                    ("api", Some(version)),
+                    ("sdk", None),
+                    ("web", Some(version))
+                ],
+                "native={native}"
+            );
+        };
+
+        fs::write(repo.0.join("packages/web/file"), "changed").unwrap();
+        repo.git(&["add", "packages/web/file"]);
+        repo.commit("fix: update web\n\nRelease-As: 3.0.0\nRelease-Component: api");
+        assert_forecast("3.0.0");
+
+        let original = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["revert", "--no-commit", &original]);
+        repo.commit(&format!(
+            "revert: {original}\n\nRelease-As: 2.0.0\nRelease-Component: api"
+        ));
+        assert_forecast("2.0.0");
+
+        let rollback = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["revert", "--no-commit", &rollback]);
+        repo.commit(&format!("revert: {rollback}"));
+        assert_forecast("3.0.0");
     }
 }
