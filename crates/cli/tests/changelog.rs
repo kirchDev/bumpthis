@@ -223,3 +223,54 @@ fn offline_entries_credit_authors_and_link_commits_and_closing_references() {
     );
     assert_eq!(doc["data"]["entries"][0]["author"], "Tester");
 }
+
+#[test]
+fn gitlab_closing_clauses_only_link_issues_in_the_remote_project() {
+    let repo = Repo::new();
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@gitlab.com:team/tools/demo.git",
+    ]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "changelog-issue-references = true\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit(concat!(
+        "fix: retry\n\nHere is what it fixes\n\n#42 is still open.\n",
+        "Fixes  \n#43 is still open.\n",
+        "Closes team/tools/demo#7, #8.\n",
+        "Resolves https://gitlab.com/team/tools/demo/-/issues/9, #10.\n",
+        "Fixes https://gitlab.com/team/tools/demo/-/work_items/11.\n",
+        "Closes team/other/demo#12, https://gitlab.com/team/other/demo/-/issues/12, #13.\n",
+        "Closes https://other.example/team/tools/demo/-/issues/12, #14."
+    ));
+    let out = repo.run("changelog", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let data = &doc["data"];
+    let issues = data["entries"][0]["issues"].as_array().unwrap();
+    let expected = [7, 8, 9, 10, 11, 13, 14];
+    assert_eq!(
+        issues
+            .iter()
+            .map(|issue| issue["number"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let markdown = data["markdown"].as_str().unwrap();
+    assert_eq!(
+        markdown
+            .matches("](https://gitlab.com/team/tools/demo/-/issues/")
+            .count(),
+        expected.len()
+    );
+    for id in expected {
+        assert!(markdown.contains(&format!(
+            "[#{id}](https://gitlab.com/team/tools/demo/-/issues/{id})"
+        )));
+    }
+}

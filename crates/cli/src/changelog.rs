@@ -19,6 +19,7 @@ pub struct LinkBase {
     commits: String,
     issues: String,
     provider: Provider,
+    repository: Repository,
 }
 
 impl LinkBase {
@@ -52,14 +53,17 @@ impl LinkBase {
             commits: format!("{base}/{path}"),
             issues: format!("{base}/issues"),
             provider,
+            repository: repo.clone(),
         }
     }
 }
 
 /// Read same-project issue numbers from a forge's closing clauses.
-fn closing_issues(message: &str, provider: Provider) -> BTreeSet<u64> {
+fn closing_issues(message: &str, base: &LinkBase) -> BTreeSet<u64> {
+    let gitlab = matches!(base.provider, Provider::Gitlab);
     let mut issues = BTreeSet::new();
-    for (index, space) in message.match_indices(char::is_whitespace) {
+    let keyword_space = |c: char| if gitlab { c == ' ' } else { c.is_whitespace() };
+    for (index, space) in message.match_indices(keyword_space) {
         let before = &message[..index];
         let before = before.strip_suffix(':').unwrap_or(before);
         let keyword = before
@@ -79,7 +83,7 @@ fn closing_issues(message: &str, provider: Provider) -> BTreeSet<u64> {
                 | "resolves"
                 | "resolved"
         );
-        let extra = match provider {
+        let extra = match base.provider {
             Provider::Gitlab => matches!(
                 keyword.as_str(),
                 "closing"
@@ -96,8 +100,7 @@ fn closing_issues(message: &str, provider: Provider) -> BTreeSet<u64> {
         if !(closes || extra) {
             continue;
         }
-        let mut rest = message[index + space.len()..].trim_start();
-        let gitlab = matches!(provider, Provider::Gitlab);
+        let mut rest = message[index + space.len()..].trim_start_matches(keyword_space);
         loop {
             if gitlab {
                 rest = rest
@@ -106,7 +109,8 @@ fn closing_issues(message: &str, provider: Provider) -> BTreeSet<u64> {
                     .unwrap_or(rest)
                     .trim_start_matches(' ');
             }
-            let Some((number, tail)) = issue_reference(rest, gitlab) else {
+            let Some((number, tail)) = issue_reference(rest, gitlab.then_some(&base.repository))
+            else {
                 break;
             };
             if let Some(number) = number {
@@ -130,39 +134,42 @@ fn closing_issues(message: &str, provider: Provider) -> BTreeSet<u64> {
 }
 
 /// Return the rest of the clause, skipping references to other GitLab projects.
-fn issue_reference(text: &str, gitlab: bool) -> Option<(Option<u64>, &str)> {
-    let local = text.starts_with('#');
-    let digits = if local {
-        &text[1..]
-    } else if gitlab {
-        let token = text.split([',', ' ', '\n', '\t']).next()?;
-        let digits = if let Some((project, digits)) = token.split_once('#') {
-            if !project
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
-            {
-                return None;
-            }
-            digits
-        } else if token.starts_with("https://") || token.starts_with("http://") {
-            token
-                .split_once("/-/issues/")
-                .or_else(|| token.split_once("/-/work_items/"))?
-                .1
-        } else {
-            return None;
-        };
-        &text[token.len() - digits.len()..]
+fn issue_reference<'a>(
+    text: &'a str,
+    gitlab: Option<&Repository>,
+) -> Option<(Option<u64>, &'a str)> {
+    let token = text.split(|c: char| c == ',' || c.is_whitespace()).next()?;
+    let (digits, local) = if let Some(digits) = token.strip_prefix('#') {
+        (digits, true)
     } else {
-        return None;
+        let repository = gitlab?;
+        let (host, project, digits) = if let Some(url) = token
+            .strip_prefix("https://")
+            .or_else(|| token.strip_prefix("http://"))
+        {
+            let (host, path) = url.split_once('/')?;
+            let (project, issue) = path.split_once("/-/")?;
+            let digits = issue
+                .strip_prefix("issues/")
+                .or_else(|| issue.strip_prefix("work_items/"))?;
+            (host, project, digits)
+        } else {
+            let (project, digits) = token.split_once('#')?;
+            (repository.host(), project, digits)
+        };
+        let target = Repository::new(host, project).ok()?;
+        (digits, &target == repository)
     };
     let end = digits
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(digits.len());
-    let tail = &digits[end..];
-    let number: u64 = digits[..end].parse().ok()?;
-    (number != 0 && !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
-        .then_some((local.then_some(number), tail))
+    let (number, suffix) = digits.split_at(end);
+    let number: u64 = number.parse().ok()?;
+    if number == 0 || suffix.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let consumed = token.len() - suffix.len();
+    Some((local.then_some(number), &text[consumed..]))
 }
 
 #[derive(clap::Args)]
@@ -213,9 +220,9 @@ pub(super) fn notes<'a>(
                     details.commit_url = Some(format!("{}/{id}", base.commits));
                 }
                 if options.changelog_issue_references == Some(true) {
-                    let mut numbers = closing_issues(&commit.message, base.provider);
+                    let mut numbers = closing_issues(&commit.message, base);
                     if let Some(body) = pulls.body(id) {
-                        numbers.extend(closing_issues(body, base.provider));
+                        numbers.extend(closing_issues(body, base));
                     }
                     details.issues = numbers
                         .into_iter()
