@@ -100,12 +100,15 @@ fn sections(
                 .strip_suffix(')')
                 .and_then(|h| h.rsplit_once(" ("))
                 .ok_or_else(malformed)?;
-            date.parse::<UtcDate>().map_err(|_| malformed())?;
             let (name, version) = if config.changelog_aggregation.is_some() {
                 label.rsplit_once(' ').unwrap_or((".", label))
             } else {
                 (names[0].as_str(), label)
             };
+            let date =
+                bumpthis_config::changelog::read_date(date, config.changelog_date_format(name))
+                    .ok_or_else(malformed)?;
+            date.parse::<UtcDate>().map_err(|_| malformed())?;
             let version = ReleaseVersion::parse(version).ok_or_else(malformed)?;
             if snapshot.promotion.is_none()
                 && crate::release_pr::plan::latest_section_version(&old, config, name)
@@ -121,7 +124,7 @@ fn sections(
                     .insert(
                         name.to_owned(),
                         Section {
-                            date: date.into(),
+                            date,
                             version,
                             markdown: section.to_owned(),
                         },

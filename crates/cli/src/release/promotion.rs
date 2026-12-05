@@ -75,6 +75,8 @@ pub(crate) fn plan(
         let path = paths
             .get(name)
             .ok_or_else(|| invalid("Candidate component is missing at the promotion revision."))?;
+        let date =
+            bumpthis_config::changelog::format_date(date, config.changelog_date_format(name))?;
         notes
             .entry(path)
             .or_default()

@@ -894,7 +894,11 @@ notifications = { team = "slack" }"#,
         )
         .unwrap();
         fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
-        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'\n").unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "changelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+        )
+        .unwrap();
         repo.git(&["add", "."]);
         repo.commit("feat: introduce widget");
         let path = mock_forge(&repo);
@@ -921,6 +925,12 @@ notifications = { team = "slack" }"#,
                 serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0-rc.1")).unwrap())
                     .unwrap();
             assert_eq!(record["prerelease"], true);
+            assert!(
+                record["body"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("# 0.1.0-rc.1 (03/02/2026)")
+            );
             assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0-rc.1");
             assert_eq!(repo.git(&["rev-parse", "v0.1.0-rc.1^{}"]), prepared);
         }

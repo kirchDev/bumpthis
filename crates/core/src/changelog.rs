@@ -5,38 +5,104 @@ use std::{collections::HashMap, fmt::Write};
 
 use crate::{Bump, BumpReport, Commit};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(into = "&'static str")]
-enum Section {
-    Breaking,
-    Features,
-    Fixes,
-    Performance,
-    Other,
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct ChangelogOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_sections: Option<Vec<Section>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_sentence_case: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_authors: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_date_format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_commit_links: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_issue_references: Option<bool>,
 }
 
-impl Section {
-    fn for_commit(commit: &Commit) -> Self {
-        match commit {
-            c if c.breaking => Self::Breaking,
-            c if c.kind.eq_ignore_ascii_case("feat") => Self::Features,
-            c if c.kind.eq_ignore_ascii_case("fix") => Self::Fixes,
-            c if c.kind.eq_ignore_ascii_case("perf") => Self::Performance,
-            _ => Self::Other,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+impl ChangelogOptions {
+    pub fn inherit(&self, parent: &Self) -> Self {
+        Self {
+            changelog_sections: self
+                .changelog_sections
+                .clone()
+                .or_else(|| parent.changelog_sections.clone()),
+            changelog_date_format: self
+                .changelog_date_format
+                .clone()
+                .or_else(|| parent.changelog_date_format.clone()),
+            changelog_authors: self.changelog_authors.or(parent.changelog_authors),
+            changelog_commit_links: self
+                .changelog_commit_links
+                .or(parent.changelog_commit_links),
+            changelog_issue_references: self
+                .changelog_issue_references
+                .or(parent.changelog_issue_references),
+            changelog_sentence_case: self
+                .changelog_sentence_case
+                .or(parent.changelog_sentence_case),
         }
+    }
+
+    fn section(&self, commit: Option<&Commit>, bump: Bump) -> Option<(usize, String)> {
+        let kind = match commit {
+            Some(commit) if commit.breaking => "breaking",
+            Some(commit) => &commit.kind,
+            None if bump != Bump::None => "revert",
+            None => return None,
+        };
+        if let Some(sections) = &self.changelog_sections {
+            if let Some(entry) = sections.iter().find(|e| e.kind.eq_ignore_ascii_case(kind)) {
+                if entry.hidden {
+                    return None;
+                }
+                let index = sections
+                    .iter()
+                    .position(|e| !e.hidden && e.section == entry.section)
+                    .unwrap();
+                return Some((index + 1, entry.section.clone()));
+            }
+            return (kind == "breaking").then(|| (0, "Breaking changes".into()));
+        }
+        let (rank, name) = match kind.to_ascii_lowercase().as_str() {
+            "breaking" if commit.is_some_and(|c| c.breaking) => (0, "Breaking changes"),
+            "feat" => (1, "Features"),
+            "fix" => (2, "Bug fixes"),
+            "perf" => (3, "Performance"),
+            _ => (4, "Other changes"),
+        };
+        (bump != Bump::None).then(|| (rank, name.into()))
     }
 }
 
-impl From<Section> for &'static str {
-    fn from(section: Section) -> Self {
-        match section {
-            Section::Breaking => "Breaking changes",
-            Section::Features => "Features",
-            Section::Fixes => "Bug fixes",
-            Section::Performance => "Performance",
-            Section::Other => "Other changes",
-        }
-    }
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_url: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<IssueLink>,
+}
+
+#[derive(Serialize)]
+pub struct IssueLink {
+    pub number: u64,
+    pub url: String,
 }
 
 #[derive(Serialize)]
@@ -44,9 +110,13 @@ pub struct ChangelogEntry<'a, Id> {
     pub id: &'a Id,
     #[serde(rename = "pullRequest", skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<u64>,
-    section: Section,
+    section: String,
+    #[serde(skip)]
+    rank: usize,
     pub scope: Option<&'a str>,
-    pub subject: &'a str,
+    pub subject: String,
+    #[serde(flatten)]
+    pub details: EntryDetails,
 }
 
 pub struct Changelog<'a, Id> {
@@ -70,62 +140,105 @@ pub fn render_grouped_changelog<'a, Id>(
     report: &'a BumpReport<Id>,
     membership: impl Fn(&Id) -> Option<(u64, Option<&'a str>)>,
 ) -> Changelog<'a, Id> {
+    configured_changelog(
+        version,
+        report,
+        &ChangelogOptions::default(),
+        membership,
+        |_| EntryDetails::default(),
+    )
+}
+
+pub fn configured_changelog<'a, Id>(
+    version: Option<&str>,
+    report: &'a BumpReport<Id>,
+    options: &ChangelogOptions,
+    membership: impl Fn(&Id) -> Option<(u64, Option<&'a str>)>,
+    details: impl Fn(&Id) -> EntryDetails,
+) -> Changelog<'a, Id> {
     let Some(version) = version else {
         return Changelog {
             markdown: "No release pending.\n".into(),
             entries: Vec::new(),
         };
     };
-    let mut entries = Vec::new();
-    let mut groups = HashMap::<u64, (usize, Bump)>::new();
-    for decision in report.release_commits().filter(|c| c.bump != Bump::None) {
-        let (section, scope, subject) = match &decision.commit {
-            Ok(commit) => (
-                Section::for_commit(commit),
-                commit.scope.as_deref(),
-                commit.description.as_str(),
-            ),
-            // Git's generated revert has a subject but no conventional header.
-            Err(raw) => (
-                Section::Other,
-                None,
-                raw.message.lines().next().unwrap_or_default(),
-            ),
+    let mut entries = Vec::<ChangelogEntry<Id>>::new();
+    let mut groups = HashMap::<u64, (usize, (bool, Bump))>::new();
+    for decision in report.release_commits() {
+        let Some((rank, section)) = options.section(decision.commit.as_ref().ok(), decision.bump)
+        else {
+            continue;
+        };
+        let (scope, subject) = match &decision.commit {
+            Ok(commit) => (commit.scope.as_deref(), commit.description.as_str()),
+            Err(raw) => (None, raw.message.lines().next().unwrap_or_default()),
         };
         let pull = membership(&decision.id);
         let title = pull.and_then(|(_, title)| title);
-        let entry = ChangelogEntry {
+        let subject = title.unwrap_or(subject);
+        let subject = if options.changelog_sentence_case == Some(true) {
+            let mut chars = subject.chars();
+            chars.next().map_or_else(String::new, |c| {
+                c.to_uppercase().collect::<String>() + chars.as_str()
+            })
+        } else {
+            subject.to_owned()
+        };
+        let mut entry = ChangelogEntry {
             id: &decision.id,
             section,
+            rank,
             pull_request: pull.map(|(number, _)| number),
             scope: if title.is_some() { None } else { scope },
-            subject: title.unwrap_or(subject),
+            subject,
+            details: details(&decision.id),
         };
+        let priority = (
+            options.changelog_sections.is_some()
+                && decision.commit.as_ref().is_ok_and(|c| c.breaking),
+            decision.bump,
+        );
         if let Some((number, _)) = pull {
             if let Some((index, highest)) = groups.get_mut(&number) {
-                if decision.bump > *highest {
-                    entries[*index] = entry;
-                    *highest = decision.bump;
+                if priority > *highest {
+                    std::mem::swap(&mut entries[*index], &mut entry);
+                    *highest = priority;
+                }
+                for issue in entry.details.issues {
+                    let links = &mut entries[*index].details.issues;
+                    if !links.iter().any(|link| link.number == issue.number) {
+                        links.push(issue);
+                    }
                 }
                 continue;
             }
-            groups.insert(number, (entries.len(), decision.bump));
+            groups.insert(number, (entries.len(), priority));
         }
         entries.push(entry);
     }
-    entries.sort_by_key(|entry| entry.section);
+    entries.sort_by_key(|entry| entry.rank);
     let mut markdown = format!("# {version}\n");
     let mut previous = None;
     for entry in &entries {
-        if previous != Some(entry.section) {
-            writeln!(markdown, "\n## {}\n", <&str>::from(entry.section)).unwrap();
-            previous = Some(entry.section);
+        if previous != Some(&entry.section) {
+            writeln!(markdown, "\n## {}\n", entry.section).unwrap();
+            previous = Some(&entry.section);
         }
         markdown.push_str("- ");
         if let Some(scope) = entry.scope {
             write!(markdown, "**{scope}:** ").unwrap();
         }
-        writeln!(markdown, "{}", entry.subject).unwrap();
+        markdown.push_str(&entry.subject);
+        if let Some(author) = &entry.details.author {
+            write!(markdown, " ({author})").unwrap();
+        }
+        if let Some(url) = &entry.details.commit_url {
+            write!(markdown, " [commit]({url})").unwrap();
+        }
+        for issue in &entry.details.issues {
+            write!(markdown, " [#{}]({})", issue.number, issue.url).unwrap();
+        }
+        markdown.push('\n');
     }
     Changelog { markdown, entries }
 }

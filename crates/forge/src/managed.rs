@@ -13,6 +13,7 @@ mod actions;
 mod tag;
 
 pub struct GitRemote<'a> {
+    pub repository: Repository,
     url: String,
     username: String,
     token: &'a Token,
@@ -34,6 +35,7 @@ impl<'a> GitRemote<'a> {
             .unwrap_or_else(|| format!("https://{repo}.git"));
         repo.checked_clone_url(Some(&url))?;
         Ok(Self {
+            repository: repo.clone(),
             url,
             token,
             username,

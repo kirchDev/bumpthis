@@ -472,3 +472,65 @@ fn release_me_release_as_imports_a_stable_target_including_a_v_prefix() {
             .contains("release-as = \"4.2.1\"")
     );
 }
+
+#[test]
+fn imported_changelog_options_survive_init_and_format_the_release_heading() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("release-please-config.json"),
+        r#"{
+        "include-commit-authors": true, "date-format": "%d/%m/%Y",
+        "changelog-sections": [{"type":"fix","section":"Repairs"}],
+        "packages": {".": {}}
+    }"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.git_with_env(
+        &["commit", "-qm", "fix: correct typo"],
+        &[("GIT_COMMITTER_DATE", "2026-03-07T12:00:00Z")],
+    );
+    for native in [false, true] {
+        if native {
+            let init = repo.run("init", &[]);
+            assert!(init.status.success(), "{init:?}");
+        }
+        let out = repo.run("changelog", &[]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "# 0.1.0 (07/03/2026)\n\n## Repairs\n\n- correct typo (Tester)\n"
+        );
+    }
+}
+
+#[test]
+fn release_me_changelog_can_replace_inherited_sections_for_one_component() {
+    let repo = Repo::new();
+    fs::create_dir(repo.0.join("cli")).unwrap();
+    fs::write(
+        repo.0.join("release-me.yaml"),
+        r#"
+changelog-authors: true
+changelog-sections: [{type: fix, section: Repairs}]
+components:
+  cli:
+    path: cli
+    changelog-sections: [{type: fix, section: Corrections}]
+"#,
+    )
+    .unwrap();
+    fs::write(repo.0.join("cli/file"), "changed").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: retry");
+    let out = repo.run("changelog", &["--component", "cli"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "# 0.1.0\n\n## Corrections\n\n- retry (Tester)\n"
+    );
+    let init = repo.run("init", &[]);
+    assert!(init.status.success(), "{init:?}");
+    let out = repo.run("changelog", &["--component", "cli"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("## Corrections\n\n- retry (Tester)"));
+}

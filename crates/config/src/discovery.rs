@@ -366,6 +366,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
                 initial_version: None,
                 name: name.to_owned(),
                 release_as: None,
+                changelog: Default::default(),
                 path: directory.into(),
                 tag_template: String::new(),
                 version_scheme: config.version_scheme,

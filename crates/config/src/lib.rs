@@ -1,5 +1,6 @@
 //! Repository settings shared by previews and release writes.
 
+pub mod changelog;
 mod discovery;
 mod foreign;
 pub mod init;

@@ -220,6 +220,7 @@ pub(crate) struct Unmapped {
 
 enum Effect {
     Output,
+    Presentation(String),
     DefaultAnalysis,
     Plugins,
     Unknown,
@@ -241,6 +242,7 @@ impl Unmapped {
             Effect::DefaultAnalysis => {
                 "uses the default commit analyzer without custom release rules".into()
             }
+            Effect::Presentation(ref reason) => reason.clone(),
             Effect::Unsupported(reason) => reason.into(),
             Effect::Unknown => "unsupported setting could change the predicted version".into(),
             Effect::Plugins => {
@@ -265,7 +267,10 @@ impl Unmapped {
             source: source.into(),
             component: component.map(str::to_owned),
             message: format!("{source}: {key}: {reason}"),
-            blocks: !matches!(effect, Effect::Output | Effect::DefaultAnalysis),
+            blocks: !matches!(
+                effect,
+                Effect::Output | Effect::DefaultAnalysis | Effect::Presentation(_)
+            ),
         }
     }
 }

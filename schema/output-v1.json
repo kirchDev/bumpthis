@@ -366,14 +366,19 @@
             "properties": {
               "id": { "type": "string" },
               "pullRequest": { "type": "integer", "minimum": 1 },
-              "section": {
-                "enum": [
-                  "Breaking changes",
-                  "Features",
-                  "Bug fixes",
-                  "Performance",
-                  "Other changes"
-                ]
+              "section": { "type": "string" },
+              "author": { "type": "string" },
+              "commitUrl": { "type": "string" },
+              "issues": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["number", "url"],
+                  "properties": {
+                    "number": { "type": "integer", "minimum": 1 },
+                    "url": { "type": "string" }
+                  }
+                }
               },
               "scope": { "type": ["string", "null"] },
               "subject": { "type": "string" }

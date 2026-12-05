@@ -151,6 +151,7 @@ pub enum CommitKind {
 
 #[derive(Clone, Debug)]
 pub struct Commit {
+    pub author: String,
     pub kind: CommitKind,
     pub id: String,
     pub short_id: String,
@@ -278,7 +279,7 @@ fn history(path: &Path) -> Result<History, Error> {
             "--no-patch",
             "--encoding=UTF-8",
             "--date=format-local:%Y-%m-%d",
-            "--format=%H%x00%cd%x00%h%x00%P%x00%s%x00%B",
+            "--format=%H%x00%cd%x00%h%x00%an%x00%P%x00%s%x00%B",
             &head,
             "--",
         ]),
@@ -300,6 +301,9 @@ fn history(path: &Path) -> Result<History, Error> {
         let short_id = fields
             .next()
             .ok_or_else(|| invalid_object("missing abbreviated Git id", id))?;
+        let author = fields
+            .next()
+            .ok_or_else(|| invalid_object("missing Git author", id))?;
         let parents = fields
             .next()
             .ok_or_else(|| invalid_object("missing Git parents", id))?;
@@ -313,6 +317,7 @@ fn history(path: &Path) -> Result<History, Error> {
             id.to_owned(),
             Commit {
                 kind: CommitKind::Ordinary,
+                author: author.to_owned(),
                 id: id.to_owned(),
                 short_id: short_id.to_owned(),
                 subject: subject.to_owned(),

@@ -107,6 +107,40 @@ fn translate(
                 native.insert(key.clone(), target);
                 continue;
             }
+            "changelog-sections"
+            | "changelog-sentence-case"
+            | "changelog-authors"
+            | "changelog-commit-links"
+            | "changelog-issue-references" => key,
+            "changelog-date-format" => {
+                if let Some(format) = value.as_str()
+                    && let Err(why) = crate::changelog::validate_date_format(format)
+                {
+                    let field = component
+                        .map_or_else(|| key.clone(), |name| format!("components.{name}.{key}"));
+                    findings.push(Unmapped::new(
+                        SOURCE,
+                        &field,
+                        value,
+                        component,
+                        Effect::Presentation(why.message),
+                    ));
+                    continue;
+                }
+                key
+            }
+            "hidden-types" if source.contains_key("changelog-sections") => continue,
+            "hidden-types"
+                if component.is_none()
+                    && value
+                        .as_array()
+                        .is_some_and(|types| types.iter().all(Value::is_string)) =>
+            {
+                let hidden = value.as_array().expect("checked array");
+                let sections = default_sections(hidden);
+                native.insert("changelog-sections".into(), sections.into());
+                continue;
+            }
             "initial-version" => "initial-version",
             "bump-minor-pre-major" => "breaking-as-minor-before-one",
             "bump-patch-for-minor-pre-major" => "feature-as-patch-before-one",
@@ -137,6 +171,22 @@ fn translate(
     native
 }
 
+fn default_sections(hidden: &[Value]) -> Vec<Value> {
+    let sections = [
+        ("feat", "Features"),
+        ("fix", "Bug Fixes"),
+        ("perf", "Performance"),
+        ("revert", "Reverts"),
+    ];
+    sections
+        .into_iter()
+        .map(|(kind, section)| {
+            let hidden = hidden.iter().any(|name| name == kind);
+            serde_json::json!({ "type": kind, "section": section, "hidden": hidden })
+        })
+        .collect()
+}
+
 // Only settings known to govern output or release automation are advisory.
 // Treat new upstream keys as potential prediction inputs until their effect is known.
 fn effect(key: &str, value: &Value) -> Effect {
@@ -145,12 +195,6 @@ fn effect(key: &str, value: &Value) -> Effect {
         | "changelog-type"
         | "skip-changelog"
         | "hidden-types"
-        | "changelog-sections"
-        | "changelog-sentence-case"
-        | "changelog-authors"
-        | "changelog-commit-links"
-        | "changelog-issue-references"
-        | "changelog-date-format"
         | "changelog-host"
         | "files"
         | "release-pull-request"

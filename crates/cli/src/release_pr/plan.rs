@@ -178,6 +178,7 @@ pub(super) fn edits(
         let version = ReleaseVersion::parse(text).expect("stable or numbered candidate");
         let path = &files[&name];
         versions.insert(name.clone(), version.clone());
+        let date = prediction.note_date.as_deref().unwrap_or(date);
         let heading = if config.changelog_aggregation.is_some() && name != "." {
             format!("{name} {version} ({date})")
         } else {
@@ -189,6 +190,7 @@ pub(super) fn edits(
             path,
             accepted.get(&name).copied(),
             version.as_str(),
+            prediction.changelog.changelog_date_format.as_deref(),
             &mut section,
         )?;
         notes.entry(path).or_default().push(section);
@@ -223,7 +225,11 @@ pub(crate) fn latest_section_version(
                 .strip_prefix("# ")?
                 .strip_suffix(')')?
                 .rsplit_once(" (")?;
-            date.parse::<UtcDate>().ok()?;
+            // A configuration change may have replaced the format of an older heading.
+            // Managed publications validate newly written dates at their own revision.
+            if date.is_empty() {
+                return None;
+            }
             let label = if config.changelog_aggregation.is_some() && name != "." {
                 label.strip_prefix(name)?.strip_prefix(' ')?
             } else {

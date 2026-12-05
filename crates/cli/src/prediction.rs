@@ -78,6 +78,13 @@ pub fn predict_with_config(
         eprintln!("{notice}");
     }
     prediction.detection = preview.config.detection.clone();
+    if prediction.changelog.changelog_commit_links == Some(true)
+        || prediction.changelog.changelog_issue_references == Some(true)
+    {
+        prediction.note_links = bumpthis_forge::Repository::from_git(&args.path, None)
+            .ok()
+            .map(crate::changelog::LinkBase::from_remote);
+    }
     prediction.check_line(line.as_ref())?;
     Ok((prediction, preview.config))
 }
@@ -206,6 +213,9 @@ pub fn component_predictions(
 
 pub struct Prediction {
     pub overrides: overrides::Overrides,
+    pub note_date: Option<String>,
+    pub note_links: Option<crate::changelog::LinkBase>,
+    pub changelog: bumpthis_core::changelog::ChangelogOptions,
     pub deciding_member: Option<String>,
     pub dependency_paths: Vec<Vec<String>>,
     pub detection: Vec<String>,
@@ -325,8 +335,26 @@ impl Prediction {
                 report.bump,
             )
         };
+        let changelog = component.map_or_else(
+            || config.changelog.clone(),
+            |c| c.changelog.inherit(&config.changelog),
+        );
+        let note_date = changelog
+            .changelog_date_format
+            .as_deref()
+            .and_then(|format| {
+                let date = build
+                    .date
+                    .map(|d| d.to_string())
+                    .or_else(|| state.target.as_ref().map(|t| t.utc_date.clone()))?;
+                Some(bumpthis_config::changelog::format_date(&date, format))
+            })
+            .transpose()?;
         Ok(Self {
             overrides,
+            note_date,
+            note_links: None,
+            changelog,
             candidate: None,
             deciding_member: None,
             dependency_paths: Vec::new(),

@@ -143,3 +143,54 @@ fn json_returns_the_rendered_markdown_and_entries_in_the_same_order() {
         );
     }
 }
+
+#[test]
+fn configured_sections_expose_quiet_types_and_keep_breaking_hidden_types_visible() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        r#"
+changelog-sections = [
+  { type = "docs", section = "Manual" },
+  { type = "breaking", section = "Upgrade" },
+  { type = "feat", section = "Features", hidden = true },
+]
+changelog-sentence-case = true
+"#,
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("feat: private addition");
+    repo.commit("docs: read this");
+    repo.commit("feat!: switch endpoints");
+    let out = repo.run("changelog", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        doc["data"]["markdown"],
+        "# 0.1.0\n\n## Manual\n\n- Read this\n\n## Upgrade\n\n- Switch endpoints\n"
+    );
+    assert_eq!(doc["data"]["entries"][0]["section"], "Manual");
+    let explain = repo.run("explain", &[]);
+    assert!(String::from_utf8_lossy(&explain.stdout).contains("private addition"));
+}
+
+#[test]
+fn offline_entries_credit_authors_and_link_commits_and_closing_references() {
+    let repo = Repo::new();
+    repo.git(&["remote", "add", "origin", "git@gitlab.com:team/demo.git"]);
+    std::fs::write(repo.0.join("bumpthis.toml"), "changelog-authors = true\nchangelog-commit-links = true\nchangelog-issue-references = true\n").unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("fix: retry\n\nCloses #12. Mentions #13. Resolves #14");
+    let id = repo.git(&["rev-parse", "HEAD"]);
+    let out = repo.run("changelog", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let markdown = doc["data"]["markdown"].as_str().unwrap();
+    assert!(markdown.contains("Tester"));
+    assert!(markdown.contains(&format!("https://gitlab.com/team/demo/-/commit/{id}")));
+    assert!(markdown.contains("[#12](https://gitlab.com/team/demo/-/issues/12)"));
+    assert!(markdown.contains("[#14](https://gitlab.com/team/demo/-/issues/14)"));
+    assert!(!markdown.contains("#13"));
+    assert_eq!(doc["data"]["entries"][0]["author"], "Tester");
+}

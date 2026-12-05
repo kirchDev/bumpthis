@@ -26,6 +26,8 @@ impl MergeStrategy {
 
 #[derive(Debug, Default)]
 struct PullGroup {
+    body: String,
+    login: Option<String>,
     pub title: Option<String>,
     pub strategy: MergeStrategy,
 }
@@ -55,6 +57,22 @@ impl PullRequests {
     pub fn entry(&self, id: &str) -> Option<(u64, Option<&str>)> {
         let &(number, _) = self.members.get(id)?;
         Some((number, self.groups[&number].title.as_deref()))
+    }
+
+    pub fn body(&self, id: &str) -> Option<&str> {
+        let (number, _) = self.members.get(id)?;
+        Some(&self.groups.get(number)?.body)
+    }
+
+    pub fn login(&self, id: &str) -> Option<&str> {
+        let (number, _) = self.members.get(id)?;
+        self.groups.get(number)?.login.as_deref()
+    }
+
+    pub fn set_details(&mut self, number: u64, body: String, login: Option<String>) {
+        let group = self.groups.entry(number).or_default();
+        group.body = body;
+        group.login = login.map(|login| format!("@{login}"));
     }
 
     /// Apply confirmed associations only to attribution, after bump decisions.
@@ -161,6 +179,8 @@ pub(super) fn detect(commits: &[Commit], head: Option<&str>) -> PullRequests {
             pulls.groups.insert(
                 number,
                 PullGroup {
+                    body: commit.message.clone(),
+                    login: None,
                     title: commit
                         .message
                         .lines()

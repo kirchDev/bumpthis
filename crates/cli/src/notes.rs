@@ -23,7 +23,11 @@ impl Args {
         if let Some(path) = path
             && let Some(hub) = github(&path)
         {
-            enrich(&hub, &mut prediction.state);
+            enrich(
+                &hub,
+                &mut prediction.state,
+                prediction.changelog.changelog_authors == Some(true),
+            );
         }
         Ok(prediction)
     }
@@ -35,15 +39,23 @@ pub(super) fn github(path: &Path) -> Option<GitHub> {
     GitHub::new(repository, None, token).ok()
 }
 
-fn enrich(hub: &GitHub, state: &mut ReleaseState) {
+fn enrich(hub: &GitHub, state: &mut ReleaseState, credit: bool) {
     let mut associations = HashMap::new();
-    for commit in &state.commits {
+    for commit in &mut state.commits {
         let Ok(id) = ObjectId::new(&commit.id) else {
             continue;
         };
-        match hub.merged_pull_for_commit(&id) {
-            Ok(Some((number, title))) => {
-                associations.insert(commit.id.clone(), (number, title));
+        match hub.merged_pull_details(&id) {
+            Ok(Some(pull)) => {
+                state
+                    .pull_requests
+                    .set_details(pull.number, pull.body, pull.login);
+                associations.insert(commit.id.clone(), (pull.number, pull.title));
+            }
+            Ok(None) if credit => {
+                if let Ok(Some(login)) = hub.commit_author_login(&id) {
+                    commit.author = format!("@{login}");
+                }
             }
             Ok(None) | Err(Error::Http(404)) => {}
             Err(_) => break,

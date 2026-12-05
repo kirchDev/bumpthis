@@ -106,6 +106,12 @@ fn github_refines_notes_without_changing_the_forecast() {
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
     let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "changelog-authors = true\nchangelog-issue-references = true\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
     repo.commit("chore: base");
     repo.git(&["tag", "v2.0.0"]);
     repo.git(&[
@@ -142,7 +148,7 @@ printf '%s\n200' "$FIXTURE"
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let pull = serde_json::json!({"number":91, "title":"fix!: PR title", "merged_at":"2026-01-01", "base":{"repo":{"full_name":"demo/widgets"}}});
+    let pull = serde_json::json!({"number":91, "title":"fix!: PR title", "user":{"login":"tester"}, "body":"Resolves #12; see #31", "merged_at":"2026-01-01", "base":{"repo":{"full_name":"demo/widgets"}}});
     for (response, count) in [
         (serde_json::json!([pull]), 1),
         (
@@ -171,6 +177,11 @@ printf '%s\n200' "$FIXTURE"
                 if count == 1 {
                     assert_eq!(online["entries"][0]["subject"], "fix!: PR title");
                     assert_eq!(online["entries"][0]["section"], "Features");
+                    assert_eq!(online["entries"][0]["author"], "@tester");
+                    assert_eq!(
+                        online["entries"][0]["issues"],
+                        serde_json::json!([{"number":12,"url":"https://github.com/demo/widgets/issues/12"}])
+                    );
                 }
             } else if count == 1 {
                 assert_eq!(online["commits"][0]["strategy"], "rebase");

@@ -62,12 +62,21 @@ impl Summaries {
         path: &str,
         preview: Option<&str>,
         version: &str,
+        date_format: Option<&str>,
         markdown: &mut String,
     ) -> Result<(), Diagnostic> {
         let (heading, entries) = markdown.split_once('\n').expect("dated release heading");
         let text = if let Some(preview) = preview {
+            let matches_version = |heading: &str| match date_format {
+                None => heading == format!("# {version}"),
+                Some(format) => heading
+                    .strip_prefix(&format!("# {version} ("))
+                    .and_then(|h| h.strip_suffix(')'))
+                    .and_then(|date| bumpthis_config::changelog::read_date(date, format))
+                    .is_some(),
+            };
             let summary = preview.split_once('\n')
-                .filter(|(h, _)| *h == format!("# {version}"))
+                .filter(|(heading, _)| matches_version(heading))
                 .and_then(|(_, body)| summary::matching_paragraph(body, entries))
                 .ok_or_else(|| invalid(format!("Accepted preview differs from the pending notes for '{path}' or lacks a generated summary.")))?;
             Some(summary.to_owned())

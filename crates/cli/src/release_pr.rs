@@ -9,7 +9,7 @@ use bumpthis_forge::{
 use std::{path::PathBuf, thread, time::Duration};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum Provider {
+pub(crate) enum Provider {
     Github,
     Gitlab,
     #[value(alias = "forgejo")]
@@ -254,7 +254,12 @@ pub(crate) fn reconcile(
             )?
             .edits
         } else {
-            let plan = plan::Plan::load(&snapshot, base.as_str(), &date, args.prerelease.as_ref())?;
+            let mut plan =
+                plan::Plan::load(&snapshot, base.as_str(), &date, args.prerelease.as_ref())?;
+            let links = crate::changelog::LinkBase::new(&remote.repository, connection.forge);
+            for prediction in plan.predictions.values_mut() {
+                prediction.note_links = Some(links.clone());
+            }
             if let Some(confirm) = confirm {
                 if !confirm(&snapshot, pull.as_ref(), &plan)? {
                     return Ok(());

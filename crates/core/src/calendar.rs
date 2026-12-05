@@ -38,6 +38,12 @@ pub struct UtcDate {
     day: u8,
 }
 
+impl std::fmt::Display for UtcDate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
 impl FromStr for UtcDate {
     type Err = &'static str;
 

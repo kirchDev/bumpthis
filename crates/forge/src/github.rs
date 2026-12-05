@@ -258,6 +258,21 @@ impl GitHub {
             .map(|pr| (pr.number, pr.title)))
     }
 
+    pub fn commit_author_login(&self, id: &ObjectId) -> Result<Option<String>, Error> {
+        #[derive(Deserialize)]
+        struct Author {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Commit {
+            author: Option<Author>,
+        }
+        let commit: Commit = self
+            .api
+            .request("GET", &format!("/commits/{}", id.as_str()), None)?;
+        Ok(commit.author.map(|a| a.login))
+    }
+
     pub fn merged_pull_details(&self, id: &ObjectId) -> Result<Option<CommitPull>, Error> {
         #[derive(Deserialize)]
         struct User {

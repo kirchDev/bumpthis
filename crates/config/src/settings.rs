@@ -5,12 +5,14 @@ use std::{
     path::{Component as PathComponent, PathBuf},
 };
 
+use bumpthis_core::changelog::ChangelogOptions;
 use bumpthis_core::{Bump, BumpRules, Diagnostic, VersionScheme};
 use bumpthis_git::{StableVersion, TagFormat, VersionLine};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub changelog: ChangelogOptions,
     pub verification: Verification,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
@@ -41,6 +43,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            changelog: ChangelogOptions::default(),
             verification: Verification::default(),
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
@@ -92,6 +95,7 @@ pub struct Component {
     pub initial_version: Option<StableVersion>,
     pub name: String,
     pub release_as: Option<StableVersion>,
+    pub changelog: ChangelogOptions,
     pub version_scheme: VersionScheme,
     pub path: PathBuf,
     pub rules: Option<BumpRules>,
@@ -119,6 +123,8 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    #[serde(flatten)]
+    pub(super) changelog: ChangelogOptions,
     #[serde(skip_serializing_if = "is_default")]
     verification: Verification,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -157,6 +163,8 @@ pub(crate) struct Settings {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct ComponentSettings {
+    #[serde(flatten)]
+    pub(super) changelog: ChangelogOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) initial_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,6 +230,7 @@ impl Settings {
     pub(super) fn from_import(config: &Config) -> Self {
         Self {
             linked_groups: config.linked_groups.clone(),
+            changelog: config.changelog.clone(),
             version_scheme: config.version_scheme,
             release_as: config.release_as.as_ref().map(ToString::to_string),
             initial_version: Some(config.initial_version.to_string()),
@@ -237,6 +246,7 @@ impl Settings {
                         ComponentSettings {
                             initial_version: c.initial_version.as_ref().map(ToString::to_string),
                             release_as: c.release_as.as_ref().map(ToString::to_string),
+                            changelog: c.changelog.clone(),
                             version_scheme: (c.version_scheme != config.version_scheme)
                                 .then_some(c.version_scheme),
                             path: Some(c.path.clone()),
@@ -271,8 +281,10 @@ impl Settings {
                 ));
             }
         }
+        crate::changelog::validate(&self.changelog)?;
         let mut config = Config {
             release_as: release_as(self.release_as.as_deref())?,
+            changelog: self.changelog,
             verification: self.verification,
             notifications: self.notifications,
             publish: self.publish,
@@ -320,6 +332,7 @@ impl Settings {
         let mut paths = BTreeSet::new();
         let mut formats = Vec::new();
         for (name, component) in self.components {
+            crate::changelog::validate(&component.changelog)?;
             if name.trim().is_empty() {
                 return Err(Diagnostic::new(
                     "config.invalid_setting",
@@ -384,6 +397,7 @@ impl Settings {
                     initial_version,
                     name,
                     release_as: release_as(component.release_as.as_deref())?,
+                    changelog: component.changelog,
                     path,
                     tag_template,
                     version_scheme: component.version_scheme.unwrap_or(config.version_scheme),
@@ -454,6 +468,14 @@ fn matches_branch(pattern: &str, branch: &str) -> bool {
 }
 
 impl Config {
+    pub fn changelog_date_format(&self, name: &str) -> &str {
+        self.components
+            .get(name)
+            .and_then(|component| component.changelog.changelog_date_format.as_deref())
+            .or(self.changelog.changelog_date_format.as_deref())
+            .unwrap_or("%Y-%m-%d")
+    }
+
     fn validate_linked_groups(&self) -> Result<(), Diagnostic> {
         let mut assigned = BTreeSet::new();
         for (group, members) in &self.linked_groups {

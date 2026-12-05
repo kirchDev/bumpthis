@@ -19,6 +19,46 @@ struct Package {
     bump_patch_for_minor_pre_major: bool,
 }
 
+fn changelog(
+    map: &Map<String, Value>,
+    component: Option<(&str, &str)>,
+    findings: &mut Vec<Unmapped>,
+) -> Result<bumpthis_core::changelog::ChangelogOptions, Diagnostic> {
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "kebab-case")]
+    struct Rendering {
+        changelog_sections: Option<Vec<bumpthis_core::changelog::Section>>,
+        include_commit_authors: Option<bool>,
+        date_format: Option<String>,
+    }
+    let rendering: Rendering =
+        serde_json::from_value(Value::Object(map.clone())).map_err(|e| invalid(RP_CONFIG, e))?;
+    let date_format = rendering.date_format.filter(|format| {
+        if let Err(why) = crate::changelog::validate_date_format(format) {
+            let field = component.map_or_else(
+                || "date-format".into(),
+                |(path, _)| format!("packages[{path}].date-format"),
+            );
+            findings.push(Unmapped::new(
+                RP_CONFIG,
+                &field,
+                &map["date-format"],
+                component.map(|(_, name)| name),
+                Effect::Presentation(why.message),
+            ));
+            false
+        } else {
+            true
+        }
+    });
+    Ok(bumpthis_core::changelog::ChangelogOptions {
+        changelog_sections: rendering.changelog_sections,
+        changelog_authors: rendering.include_commit_authors,
+        changelog_date_format: date_format,
+        ..Default::default()
+    })
+}
+
 fn read_object(files: &Files, name: &str) -> Result<Map<String, Value>, Diagnostic> {
     match files.get(name) {
         None => Ok(Map::new()),
@@ -31,7 +71,10 @@ fn unmapped(settings: &Map<String, Value>, package: Option<(&str, &str)>) -> Vec
         .iter()
         .filter_map(|(key, value)| {
             let effect = match key.as_str() {
-                "component"
+                "changelog-sections"
+                | "include-commit-authors"
+                | "date-format"
+                | "component"
                 | "release-as"
                 | "package-name"
                 | "tag-separator"
@@ -46,7 +89,6 @@ fn unmapped(settings: &Map<String, Value>, package: Option<(&str, &str)>) -> Vec
                 }
                 "$schema"
                 | "changelog-path"
-                | "changelog-sections"
                 | "draft"
                 | "draft-pull-request"
                 | "pull-request-title-pattern"
@@ -105,6 +147,7 @@ pub(super) fn import(files: &Files) -> Result<Config, Diagnostic> {
     }
     let mut findings = unmapped(&defaults, None);
     let mut settings = Settings::default();
+    settings.changelog = changelog(&defaults, None, &mut findings)?;
     for (path, overrides) in packages {
         let mut effective = defaults.clone();
         effective.extend(overrides.clone());
@@ -133,6 +176,7 @@ pub(super) fn import(files: &Files) -> Result<Config, Diagnostic> {
         let component = ComponentSettings {
             initial_version: None,
             release_as: package.release_as.filter(|s| !s.is_empty()),
+            changelog: changelog(&overrides, Some((&path, &name)), &mut findings)?,
             version_scheme: None,
             path: Some(path.into()),
             tag_template: Some(template),
