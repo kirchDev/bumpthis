@@ -197,27 +197,39 @@ impl Ownership {
                 entry.insert(owners);
             }
         }
-        // A release footer can select a component without touching a file.
-        // Keep its revert chain too, even for empty administrative commits.
-        let mut overrides = BTreeSet::new();
+        // Preserve reverts of commits attributed by release footers, even when
+        // the revert itself touches only another component’s files.
+        let mut footer_commits = BTreeSet::new();
         state.commits.retain_mut(|commit| {
-            use bumpthis_core::{RevertTarget, overrides::trailer};
+            use bumpthis_core::{
+                RevertTarget,
+                overrides::{release_component_matches, trailer},
+            };
             let targeted = trailer(&commit.message, "Release-As").is_some()
                 && trailer(&commit.message, "Release-Component")
                     .is_none_or(|name| Some(name) == component);
-            let reverts_override = match &commit.revert {
-                Some(RevertTarget::InRange(id)) => overrides.contains(id),
+            let named = if self.include_empty_commits {
+                component.and_then(|name| release_component_matches(&commit.message, name))
+            } else {
+                None
+            };
+            let reverts_footer = match &commit.revert {
+                Some(RevertTarget::InRange(id)) => footer_commits.contains(id),
                 Some(RevertTarget::Merge { id, introduced }) => {
-                    overrides.contains(id) || introduced.iter().any(|id| overrides.contains(id))
+                    footer_commits.contains(id)
+                        || introduced.iter().any(|id| footer_commits.contains(id))
                 }
                 _ => false,
             };
-            if targeted || reverts_override {
-                overrides.insert(commit.id.clone());
+            if targeted || named == Some(true) || reverts_footer {
+                footer_commits.insert(commit.id.clone());
             }
-            let owned = self.owners[&commit.id].contains(&root)
-                && (!self.empty_commits.contains(&commit.id)
-                    || empty_applies_to(&commit.message, component));
+            let path_owner = self.owners[&commit.id].contains(&root);
+            let owned = if self.empty_commits.contains(&commit.id) {
+                named.unwrap_or(path_owner)
+            } else {
+                path_owner || named == Some(true)
+            };
             if commit.parents.len() >= 2 {
                 commit.kind = CommitKind::Merge {
                     resolution_change: owned,
@@ -227,7 +239,7 @@ impl Ownership {
                 if !owned {
                     commit.kind = CommitKind::OverrideOnly;
                 }
-                owned || targeted || reverts_override
+                owned || targeted || reverts_footer
             }
         });
         Ok(())
@@ -255,13 +267,4 @@ fn empty_against_first_parent(directory: &Path, commit: &Commit) -> Result<bool,
         ],
     )?)?;
     Ok(changes.is_empty())
-}
-
-fn empty_applies_to(message: &str, component: Option<&str>) -> bool {
-    let targets = bumpthis_core::overrides::trailers(message, "Release-Component");
-    targets.is_empty()
-        || targets
-            .iter()
-            .flat_map(|value| value.split(','))
-            .any(|name| Some(name.trim()) == component)
 }

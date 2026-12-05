@@ -621,3 +621,68 @@ fn release_me_empty_commits_follow_historical_roots_and_visibility_survives_init
         );
     }
 }
+
+#[test]
+fn release_me_explicit_attribution_adds_owners_and_can_precede_a_root() {
+    let repo = Repo::new();
+    for dir in ["api", "web"] {
+        fs::create_dir(repo.0.join(dir)).unwrap();
+        fs::write(repo.0.join(dir).join("file"), "").unwrap();
+    }
+    fs::write(
+        repo.0.join("release-me.yaml"),
+        "components:\n  api: {path: api}\n  web: {path: web}\n  sdk: {path: sdk}\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in ["api/v1.0.0", "web/v1.0.0", "sdk/v1.0.0"] {
+        repo.git(&["tag", tag]);
+    }
+    fs::write(repo.0.join("api/file"), "capability").unwrap();
+    repo.git(&["add", "api/file"]);
+    repo.commit(
+        "feat: share capability\n\nRelease-Component: unknown\nrelease-component: other, web",
+    );
+    repo.commit("fix: announce sdk\n\nRelease-Component: sdk");
+    fs::create_dir(repo.0.join("sdk")).unwrap();
+    fs::write(repo.0.join("sdk/file"), "").unwrap();
+    repo.git(&["add", "sdk/file"]);
+    repo.commit("chore: create sdk directory");
+    for native in [false, true] {
+        if native {
+            let init = repo.run("init", &[]);
+            assert!(init.status.success(), "{init:?}");
+            fs::remove_file(repo.0.join("release-me.yaml")).unwrap();
+        }
+        let components = repo.run("components", &[]);
+        assert!(components.status.success(), "{components:?}");
+        for (name, prediction) in [
+            ("api", "1.1.0 (minor)"),
+            ("web", "1.1.0 (minor)"),
+            ("sdk", "1.0.1 (patch)"),
+        ] {
+            assert!(
+                String::from_utf8_lossy(&components.stdout)
+                    .contains(&format!("{name}  1.0.0 -> {prediction}")),
+                "{components:?}"
+            );
+            let next = repo.run("next", &["--component", name]);
+            assert!(next.status.success(), "{next:?}");
+            assert_eq!(String::from_utf8_lossy(&next.stdout).trim(), prediction);
+            let notes = repo.run("changelog", &["--component", name]);
+            assert!(notes.status.success(), "{notes:?}");
+            let markdown = String::from_utf8_lossy(&notes.stdout);
+            assert_eq!(
+                markdown.contains("share capability"),
+                name != "sdk",
+                "{markdown}"
+            );
+            assert_eq!(
+                markdown.contains("announce sdk"),
+                name == "sdk",
+                "{markdown}"
+            );
+        }
+    }
+}

@@ -42,6 +42,21 @@ pub fn trailers<'a>(message: &'a str, key: &str) -> Vec<&'a str> {
     result
 }
 
+/// Whether the final trailer block explicitly names this component. A missing
+/// footer leaves attribution to the caller's path and empty-commit rules.
+pub fn release_component_matches(message: &str, component: &str) -> Option<bool> {
+    let targets = trailers(message, "Release-Component");
+    if targets.is_empty() {
+        return None;
+    }
+    Some(
+        targets
+            .into_iter()
+            .flat_map(|value| value.split(','))
+            .any(|name| name.trim() == component),
+    )
+}
+
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Blocks {
     pub replacements: Option<Vec<String>>,
