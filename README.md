@@ -110,10 +110,26 @@ With the [Rust toolchain](https://rustup.rs/) installed, run
 cargo install --git https://github.com/kirchDev/bumpthis --locked bumpthis
 ```
 
-Agents can use the [bumpthis CLI skill](skills/bumpthis/SKILL.md) without MCP. For a source build, install the skill from the same checkout with `pnpm dlx skills add /path/to/bumpthis/skills/bumpthis`. For a tagged release, replace `vX.Y.Z` with the tag matching `bumpthis --version`:
+### Agent skills
+
+Install with the [skills.sh CLI](https://skills.sh/) and select the skills you need.
 
 ```bash
+pnpm dlx skills add kirchDev/bumpthis
+```
+
+| Skill | Use it to |
+| :--- | :--- |
+| [bumpthis](skills/bumpthis/SKILL.md) | Predict and explain a release, preview notes, or diagnose a quiet release with the CLI. |
+| [bumpthis-migrate-release-please](skills/bumpthis-migrate-release-please/SKILL.md) | Plan and apply a migration from release-please. |
+| [bumpthis-migrate-release-me](skills/bumpthis-migrate-release-me/SKILL.md) | Plan and apply a migration from release-me. |
+
+Pass `--skill NAME` to install one skill. To pin it to the installed CLI, run `bumpthis --version` and replace `vX.Y.Z` with that exact release tag. For a source build, use the matching checkout.
+
+```bash
+pnpm dlx skills add kirchDev/bumpthis --skill bumpthis
 pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/vX.Y.Z/skills/bumpthis
+pnpm dlx skills add /path/to/bumpthis --skill bumpthis
 ```
 
 ## 🚀 Quick start

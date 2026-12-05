@@ -5,9 +5,16 @@ description: Use the bumpthis CLI to predict a release from Conventional Commits
 
 # Inspect a release with bumpthis
 
-This skill targets bumpthis CLI major 0 and JSON schema major 1. Use the skill
-from the same Git tag as the installed CLI (`bumpthis --version`), or from the
-same commit for a source build.
+Run `bumpthis --version` first. This skill targets CLI major 0 and JSON schema major 1.
+If the CLI major differs, or a JSON response has a different
+`schemaVersion`, stop and warn the user. Show the matching install command,
+replacing `vX.Y.Z` with the exact tag for the installed CLI.
+
+```sh
+pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/vX.Y.Z/skills/bumpthis
+```
+
+For a source build, use the skill from the same commit.
 
 Run these commands in the repository you want to inspect. In a monorepo, start
 with `components` and pass `--component NAME` when a command needs a selection.
