@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -55,6 +56,102 @@ test('the component selects the pinned image and lets the runner start its shell
     assert.deepEqual(job.image.entrypoint, ['']);
     assert.equal(job.variables.GIT_DEPTH, '0');
     assert.equal(job.variables.BUMPTHIS_COMMAND, 'next');
+  }
+});
+
+test('only stable component version tags select the Catalog release job', () => {
+  const job = parse(readFileSync('catalog/.gitlab-ci.yml', 'utf8'))[
+    'publish-component'
+  ];
+  assert.equal(job.release.tag_name, '$CI_COMMIT_TAG');
+  const [rule] = job.rules;
+  assert.equal(job.rules.length, 1);
+  const [, pattern] = rule.if.match(/^\$CI_COMMIT_TAG =~ \/(.+)\/$/);
+  for (const [tag, publish] of [
+    ['', false],
+    ['v1.2.3', false],
+    ['1.2.3-rc.1', false],
+    ['1.02.3', false],
+    ['0.1.0', true],
+    ['1.2.3', true]
+  ]) {
+    assert.equal(new RegExp(pattern).test(tag), publish);
+  }
+});
+
+test('a Catalog export reproduces the selected commit in a fresh directory', (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'bumpthis-catalog-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Tester',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgsign=false',
+        ...args
+      ],
+      { cwd: tmp, encoding: 'utf8' }
+    ).trim();
+  git('init', '-q', '--template=');
+  const files = [
+    ['templates/bumpthis.yml', 'templates/bumpthis.yml'],
+    ['catalog/README.md', 'README.md'],
+    ['catalog/.gitlab-ci.yml', '.gitlab-ci.yml'],
+    ['examples/gitlab/.gitlab-ci.yml', 'examples/gitlab/.gitlab-ci.yml'],
+    ['LICENSE', 'LICENSE']
+  ];
+  for (const [source] of files) {
+    mkdirSync(dirname(join(tmp, source)), { recursive: true });
+    writeFileSync(join(tmp, source), readFileSync(source));
+  }
+  git('add', '.');
+  git('commit', '-qm', 'initial component');
+  const first = git('rev-parse', 'HEAD');
+  const source = 'templates/bumpthis.yml';
+  const original = readFileSync(source, 'utf8');
+  const updated = original + '# updated template\n';
+  writeFileSync(join(tmp, source), updated);
+  git('commit', '-qam', 'update component');
+  const second = git('rev-parse', 'HEAD');
+  writeFileSync(join(tmp, source), 'unreviewed edit');
+  const assemble = (pin, output) =>
+    spawnSync(
+      'python3',
+      [join(process.cwd(), 'scripts/export_gitlab_component.py'), pin, output],
+      { cwd: tmp, encoding: 'utf8' }
+    );
+  for (const [pin, expected] of [
+    [first, original],
+    [second, updated]
+  ]) {
+    const output = join(tmp, pin);
+    const run = assemble(pin, output);
+    assert.equal(run.status, 0, run.stderr);
+    for (const [input, target] of files) {
+      assert.equal(
+        readFileSync(join(output, target), 'utf8'),
+        input === source ? expected : readFileSync(input, 'utf8')
+      );
+    }
+    assert.equal(
+      readFileSync(join(output, 'SOURCE_COMMIT'), 'utf8').trim(),
+      pin
+    );
+    assert.notEqual(assemble(second, output).status, 0);
+    assert.equal(readFileSync(join(output, source), 'utf8'), expected);
+  }
+  for (const pin of [
+    'HEAD',
+    first.slice(0, 7),
+    git('rev-parse', 'HEAD^{tree}')
+  ]) {
+    const output = join(tmp, 'invalid');
+    assert.notEqual(assemble(pin, output).status, 0);
+    assert.equal(existsSync(output), false);
   }
 });
 

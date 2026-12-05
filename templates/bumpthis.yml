@@ -7,7 +7,7 @@ spec:
       description: Repository containing the bumpthis image, without a tag.
       default: ghcr.io/kirchdev/bumpthis
     command:
-      description: CLI subcommand and optional arguments.
+      description: Start with the CLI subcommand, followed by any flags or arguments.
       default: next
 ---
 bumpthis:
