@@ -2,18 +2,24 @@
 use super::{Effect, Unmapped, invalid, object};
 use crate::{Config, Settings};
 use bumpthis_core::{Diagnostic, Location};
+use bumpthis_git::{TagFormat, reachable_tags_at};
 use serde_json::{Map, Value};
+use std::path::Path;
 
 pub(super) const SOURCE: &str = "release-me.yaml";
 
-pub(super) fn import(text: &str) -> Result<Config, Diagnostic> {
+pub(super) fn import(
+    text: &str,
+    root: &Path,
+    revision: Option<&str>,
+) -> Result<Config, Diagnostic> {
     let source: Map<String, Value> =
         serde_yaml_ng::from_str(text).map_err(|e| invalid(SOURCE, e))?;
     let locked = source
         .get("versioning")
         .is_some_and(|mode| mode == "locked");
     let mut findings = Vec::new();
-    let mut native = translate(&source, None, &mut findings);
+    let mut native = translate(&source, None, false, &mut findings);
     // release-me uses a major bump for a breaking change before 1.0 by default.
     native
         .entry("breaking-as-minor-before-one")
@@ -23,7 +29,12 @@ pub(super) fn import(text: &str) -> Result<Config, Diagnostic> {
         for (name, value) in object(SOURCE, "components", value)? {
             let path = format!("components.{name}");
             let entry = object(SOURCE, &path, value)?;
-            let mut component = translate(entry, Some(name), &mut findings);
+            let mut component = translate(
+                entry,
+                Some(name),
+                source.contains_key("changelog-sections"),
+                &mut findings,
+            );
             if entry.contains_key("release-as")
                 && (locked
                     || source
@@ -80,6 +91,10 @@ pub(super) fn import(text: &str) -> Result<Config, Diagnostic> {
                 serde_json::json!({"release-me": members}),
             );
         }
+        native.insert(
+            "include-empty-commits".into(),
+            (!components.is_empty()).into(),
+        );
         native.insert("components".into(), components.into());
     }
     let settings: Settings =
@@ -87,6 +102,42 @@ pub(super) fn import(text: &str) -> Result<Config, Diagnostic> {
     let mut config = settings
         .resolve()
         .map_err(|e| e.at(Location::File(SOURCE.into())))?;
+    if locked
+        && config.components.len() > 1
+        && let Some(commit) = revision
+    {
+        let tags = reachable_tags_at(root, commit)?;
+        let mut baselines = Vec::new();
+        for (name, settings) in &config.components {
+            let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
+            let version = tags
+                .iter()
+                .filter_map(|tag| format.version(tag))
+                .max_by(|a, b| a.precedence(b));
+            baselines.push((name, version));
+        }
+        if baselines
+            .iter()
+            .any(|(_, version)| *version != baselines[0].1)
+        {
+            let detail = baselines
+                .iter()
+                .map(|(name, version)| {
+                    format!(
+                        "{name} = {}",
+                        version.as_ref().map_or("untagged", |v| v.as_str())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            findings.push(Unmapped {
+                source: SOURCE.into(),
+                component: None,
+                message: format!("{SOURCE}: versioning: locked uses the highest family tag but native linked groups require equal member baselines ({detail})"),
+                blocks: true,
+            });
+        }
+    }
     config.unmapped = findings;
     Ok(config)
 }
@@ -94,6 +145,7 @@ pub(super) fn import(text: &str) -> Result<Config, Diagnostic> {
 fn translate(
     source: &Map<String, Value>,
     component: Option<&str>,
+    inherited_sections: bool,
     findings: &mut Vec<Unmapped>,
 ) -> Map<String, Value> {
     let mut native = Map::new();
@@ -129,12 +181,13 @@ fn translate(
                 }
                 key
             }
-            "hidden-types" if source.contains_key("changelog-sections") => continue,
+            "hidden-types" if source.contains_key("changelog-sections") || inherited_sections => {
+                continue;
+            }
             "hidden-types"
-                if component.is_none()
-                    && value
-                        .as_array()
-                        .is_some_and(|types| types.iter().all(Value::is_string)) =>
+                if value
+                    .as_array()
+                    .is_some_and(|types| types.iter().all(Value::is_string)) =>
             {
                 let hidden = value.as_array().expect("checked array");
                 let sections = default_sections(hidden);

@@ -47,7 +47,12 @@ pub fn version_markers_at_revision(
     root: &Path,
     head: &str,
 ) -> Result<BTreeMap<String, Vec<String>>, Diagnostic> {
-    Ok(crate::parse(&read_root_files(root, head, &crate::NAMES)?)?.version_markers)
+    Ok(crate::parse(
+        root,
+        Some(head),
+        &read_root_files(root, head, &crate::NAMES)?,
+    )?
+    .version_markers)
 }
 
 pub fn plan_markers(

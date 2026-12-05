@@ -79,12 +79,12 @@ fn multiple_native_files(files: &Files) -> Diagnostic {
     .at(Location::File(files.first_key_value().unwrap().0.clone()))
 }
 
-fn parse(files: &Files) -> Result<Config, Diagnostic> {
+fn parse(root: &Path, revision: Option<&str>, files: &Files) -> Result<Config, Diagnostic> {
     let Some((name, data)) = files.first_key_value() else {
         return Ok(Config::default());
     };
     if !NAMES.contains(&name.as_str()) {
-        return foreign::parse(files);
+        return foreign::parse(root, revision, files);
     }
     if files.len() > 1 {
         return Err(multiple_native_files(files));
@@ -188,7 +188,7 @@ fn preview_at_root(root: &Path, source: Option<&str>) -> Result<Preview, Diagnos
     if files.is_empty() {
         return discovery::preview(root, head.as_deref(), !committed.is_empty());
     }
-    let mut config = parse(&files)?;
+    let mut config = parse(root, head.as_deref(), &files)?;
     let mut differs = files != committed;
     if config.bump_dependents {
         let (paths, working) = dependency_files(root, None, &config)?;
@@ -212,7 +212,7 @@ pub fn load_at_revision(root: &Path, revision: &str) -> Result<Config, Diagnosti
     if files.is_empty() {
         return discovery::at_revision(root, &commit);
     }
-    let mut config = parse(&files)?;
+    let mut config = parse(root, Some(&commit), &files)?;
     if config.bump_dependents {
         config.dependencies = dependencies_at_revision(root, &commit, &config)?;
     }

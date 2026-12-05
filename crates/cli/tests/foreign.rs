@@ -534,3 +534,90 @@ components:
     let out = repo.run("changelog", &["--component", "cli"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("## Corrections\n\n- retry (Tester)"));
 }
+
+#[test]
+fn release_me_withholds_locked_migration_for_unequal_and_untagged_members() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("release-me.yaml"),
+        "versioning: locked\ncomponents:\n  api: {path: api}\n  web: {path: web}\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "api/v1.0.0"]);
+    for web in ["untagged", "2.0.0"] {
+        if web != "untagged" {
+            repo.git(&["tag", "web/v2.0.0"]);
+        }
+        for (command, args) in [
+            ("components", &[][..]),
+            ("next", &["--component", "api"][..]),
+            ("init", &["--accept-omissions"][..]),
+        ] {
+            let out = repo.run(command, args);
+            assert!(!out.status.success(), "{out:?}");
+            let message = String::from_utf8_lossy(&out.stderr);
+            for expected in [
+                "release-me.yaml: versioning",
+                "api = 1.0.0",
+                &format!("web = {web}"),
+            ] {
+                assert!(message.contains(expected), "{message}");
+            }
+            assert!(!repo.0.join("bumpthis.toml").exists());
+        }
+    }
+}
+
+#[test]
+fn release_me_empty_commits_follow_historical_roots_and_visibility_survives_init() {
+    let repo = Repo::new();
+    for dir in ["api", "web"] {
+        fs::create_dir(repo.0.join(dir)).unwrap();
+        fs::write(repo.0.join(dir).join("file"), "").unwrap();
+    }
+    fs::write(repo.0.join("release-me.yaml"), "components:\n  api: {path: api, hidden-types: [fix]}\n  web: {path: web}\n  newer: {path: newer}\n").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "api/v1.0.0"]);
+    repo.git(&["tag", "web/v2.0.0"]);
+    repo.commit("fix: rebuild all");
+    fs::create_dir(repo.0.join("newer")).unwrap();
+    fs::write(repo.0.join("newer/file"), "").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: add newer");
+    repo.commit("feat: rebuild web\n\nRelease-Component: missing\nrelease-component: absent, web");
+    for native in [false, true] {
+        if native {
+            let init = repo.run("init", &[]);
+            assert!(init.status.success(), "{init:?}");
+            fs::remove_file(repo.0.join("release-me.yaml")).unwrap();
+        }
+        for (name, version, visible) in [("api", "1.0.1", false), ("web", "2.1.0", true)] {
+            let next = repo.run("next", &["--component", name]);
+            assert_eq!(
+                String::from_utf8_lossy(&next.stdout).trim(),
+                format!(
+                    "{version} ({})",
+                    if name == "api" { "patch" } else { "minor" }
+                )
+            );
+            let notes = repo.run("changelog", &["--component", name]);
+            assert!(notes.status.success(), "{notes:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&notes.stdout).contains("rebuild web"),
+                name == "web"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&notes.stdout).contains("rebuild all"),
+                visible
+            );
+        }
+        let newer = repo.run("next", &["--component", "newer"]);
+        assert!(
+            String::from_utf8_lossy(&newer.stdout).contains("No release pending"),
+            "{newer:?}"
+        );
+    }
+}

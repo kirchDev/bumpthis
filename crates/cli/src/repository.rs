@@ -165,11 +165,12 @@ pub fn component_history<'a>(
     path: &'a Path,
     config: &Config,
 ) -> Result<ComponentHistory<'a>, Diagnostic> {
-    ComponentHistory::new(
+    Ok(ComponentHistory::new(
         path,
         config
             .components
             .values()
             .map(|settings| settings.path.as_path()),
-    )
+    )?
+    .with_empty_commits(config.include_empty_commits))
 }

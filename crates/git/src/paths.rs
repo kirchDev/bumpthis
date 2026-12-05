@@ -78,6 +78,12 @@ impl<'a> ComponentHistory<'a> {
         })
     }
 
+    /// Include fileless commits in the histories of roots present at that commit.
+    pub fn with_empty_commits(mut self, include: bool) -> Self {
+        self.ownership.include_empty_commits = include;
+        self
+    }
+
     /// Configured roots owning at least one proposed repository-relative path.
     pub fn affected_roots(&self, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
         paths
@@ -117,6 +123,8 @@ pub(super) struct Ownership {
     roots: BTreeMap<PathBuf, PathBuf>,
     merges: MergeReader,
     owners: HashMap<String, BTreeSet<PathBuf>>,
+    include_empty_commits: bool,
+    empty_commits: BTreeSet<String>,
     unassigned: BTreeSet<PathBuf>,
 }
 
@@ -129,6 +137,8 @@ impl Ownership {
                 .map(|root| (normalized(root), root.to_owned()))
                 .collect(),
             owners: HashMap::new(),
+            include_empty_commits: false,
+            empty_commits: BTreeSet::new(),
             unassigned: BTreeSet::new(),
         }
     }
@@ -155,6 +165,28 @@ impl Ownership {
                 } else {
                     changed_paths(directory, commit)?
                 };
+                if self.include_empty_commits
+                    && paths.is_empty()
+                    && empty_against_first_parent(directory, commit)?
+                {
+                    self.empty_commits.insert(commit.id.clone());
+                    // Read directory names from the historical tree, including nested
+                    // roots. The repository root itself always exists.
+                    let dirs = output_bytes(git(
+                        directory,
+                        &["ls-tree", "--full-tree", "-drz", "--name-only", &commit.id],
+                    )?)?;
+                    owners.insert(PathBuf::new());
+                    for name in dirs
+                        .split(|&byte| byte == 0)
+                        .filter(|name| !name.is_empty())
+                    {
+                        let path = git_path(name)?;
+                        if self.roots.contains_key(&path) {
+                            owners.insert(path);
+                        }
+                    }
+                }
                 for path in paths {
                     if let Some(owner) = Self::owner(&self.roots, &path) {
                         owners.insert(normalized(owner));
@@ -182,7 +214,9 @@ impl Ownership {
             if targeted || reverts_override {
                 overrides.insert(commit.id.clone());
             }
-            let owned = self.owners[&commit.id].contains(&root);
+            let owned = self.owners[&commit.id].contains(&root)
+                && (!self.empty_commits.contains(&commit.id)
+                    || empty_applies_to(&commit.message, component));
             if commit.parents.len() >= 2 {
                 commit.kind = CommitKind::Merge {
                     resolution_change: owned,
@@ -194,4 +228,36 @@ impl Ownership {
         });
         Ok(())
     }
+}
+
+// For ordinary commits changed_paths already compared the commit to its parent.
+// A conflict-free merge may have brought in a branch full of file changes.
+fn empty_against_first_parent(directory: &Path, commit: &Commit) -> Result<bool, Error> {
+    if commit.parents.len() < 2 {
+        return Ok(true);
+    }
+    let changes = output_bytes(git(
+        directory,
+        &[
+            "diff-tree",
+            "-r",
+            "--no-commit-id",
+            "--name-only",
+            "-z",
+            "--ignore-submodules=none",
+            &commit.parents[0],
+            &commit.id,
+            "--",
+        ],
+    )?)?;
+    Ok(changes.is_empty())
+}
+
+fn empty_applies_to(message: &str, component: Option<&str>) -> bool {
+    let targets = bumpthis_core::overrides::trailers(message, "Release-Component");
+    targets.is_empty()
+        || targets
+            .iter()
+            .flat_map(|value| value.split(','))
+            .any(|name| Some(name.trim()) == component)
 }

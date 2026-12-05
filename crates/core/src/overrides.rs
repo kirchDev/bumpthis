@@ -3,12 +3,17 @@
 
 /// The final Git trailer paragraph, independent of the subject's convention.
 pub fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
-    let mut result = None;
+    trailers(message, key).last().copied()
+}
+
+/// All values for a repeated key in the final Git trailer paragraph.
+pub fn trailers<'a>(message: &'a str, key: &str) -> Vec<&'a str> {
+    let mut result = Vec::new();
     let mut trailers = false;
     for line in message.trim_end().lines().skip(1) {
         if line.trim().is_empty() {
             trailers = true;
-            result = None;
+            result.clear();
             continue;
         }
         if !trailers {
@@ -19,7 +24,7 @@ pub fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
         }
         let Some((token, value)) = line.split_once(": ").or_else(|| line.split_once(" #")) else {
             trailers = false;
-            result = None;
+            result.clear();
             continue;
         };
         if token != "BREAKING CHANGE"
@@ -29,9 +34,9 @@ pub fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
         {
             trailers = false;
-            result = None;
+            result.clear();
         } else if token.eq_ignore_ascii_case(key) {
-            result = Some(value.trim());
+            result.push(value.trim());
         }
     }
     result

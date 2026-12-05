@@ -21,6 +21,7 @@ pub struct Config {
     pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
     /// Manifest and tag evidence for automatically discovered components.
     pub detection: Vec<String>,
+    pub include_empty_commits: bool,
     pub bump_dependents: bool,
     pub include_dev_dependencies: bool,
     /// Components that advance together, keyed by group name.
@@ -51,6 +52,7 @@ impl Default for Config {
             changelog_aggregation: None,
             unmapped: Vec::new(),
             detection: Vec::new(),
+            include_empty_commits: false,
             bump_dependents: false,
             include_dev_dependencies: false,
             linked_groups: BTreeMap::new(),
@@ -137,6 +139,8 @@ pub(crate) struct Settings {
     changelog_aggregation: Option<ChangelogAggregation>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     linked_groups: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "is_default")]
+    include_empty_commits: bool,
     #[serde(skip_serializing_if = "is_default")]
     bump_dependents: bool,
     #[serde(skip_serializing_if = "is_default")]
@@ -229,6 +233,7 @@ impl Settings {
     /// Discovery and declarative imports supply release defaults and named components.
     pub(super) fn from_import(config: &Config) -> Self {
         Self {
+            include_empty_commits: config.include_empty_commits,
             linked_groups: config.linked_groups.clone(),
             changelog: config.changelog.clone(),
             version_scheme: config.version_scheme,
@@ -293,6 +298,7 @@ impl Settings {
             linked_groups: self.linked_groups,
             version_scheme: self.version_scheme,
             version_markers: self.version_markers,
+            include_empty_commits: self.include_empty_commits,
             bump_dependents: self.bump_dependents,
             include_dev_dependencies: self.include_dev_dependencies,
             lint_type_policy: self.lint_type_policy,

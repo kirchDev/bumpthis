@@ -120,7 +120,11 @@ fn default_analysis(value: &Value) -> bool {
     has_analyzer
 }
 
-pub(crate) fn parse(files: &Files) -> Result<Config, Diagnostic> {
+pub(crate) fn parse(
+    root: &std::path::Path,
+    revision: Option<&str>,
+    files: &Files,
+) -> Result<Config, Diagnostic> {
     let candidates: Vec<_> = files
         .keys()
         .filter(|name| !(name.as_str() == MANIFEST && files.contains_key(RP_CONFIG)))
@@ -155,7 +159,7 @@ pub(crate) fn parse(files: &Files) -> Result<Config, Diagnostic> {
     }
     let text = file_text(name, data)?;
     if name == release_me::SOURCE {
-        return release_me::import(text);
+        return release_me::import(text, root, revision);
     }
     let doc: Value = match name.as_str() {
         ".releaserc" | ".releaserc.yaml" | ".releaserc.yml" => {
