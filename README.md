@@ -65,6 +65,24 @@ docker run --rm -v "$PWD:/repo:ro" --entrypoint sh \
 
 Version tags are immutable. Prereleases have their own tags, and `latest` follows the newest published stable version. For versions with SemVer build metadata, use `_` in place of `+` in the image tag.
 
+### GitLab CI/CD component
+
+The [example `.gitlab-ci.yml`](examples/gitlab/.gitlab-ci.yml) includes the versioned `bumpthis` component and shows a downstream job that reads its prediction. Replace the example project path and component version after the first Catalog publication. The required `version` input pins the CLI image independently, using its OCI tag (for example `1.2.3` or `1.2.3-rc.1_build.2`). The `image` input selects the image repository and defaults to `ghcr.io/kirchdev/bumpthis`.
+
+The job uses the runner’s checkout with full history and tags. The `command` input defaults to `next` and accepts a subcommand with quoted arguments, such as `next --component api` or `lint "feat: add search"`. A successful `next` publishes a dotenv report. Jobs with `needs: [{ job: bumpthis, artifacts: true }]` receive these variables in their scripts.
+
+| Variable | Release pending | No release pending |
+| :--- | :--- | :--- |
+| `BUMPTHIS_PENDING` | `true` | `false` |
+| `BUMPTHIS_NEXT_VERSION` | Predicted version | Empty string |
+| `BUMPTHIS_BUMP` | `major`, `minor`, or `patch` | `none` |
+
+Other commands return their CLI exit status. Reserve `.bumpthis-gitlab.env` in the job workspace for the result of a successful prediction.
+
+**Self-managed GitLab.** Import or mirror the component project into a project on your instance, preserving its release tags and [template](templates/bumpthis.yml). Use the local project path after `$CI_SERVER_FQDN/` in the include and grant consumers read access. For a private registry, mirror the complete multi-platform bumpthis image under its original version tag, set `image` to that repository without a tag, and configure the runner’s registry credentials. The example uses a Linux Docker runner.
+
+**First publication.** The owner will create the external GitLab project, enable it as a Catalog resource and publish its first version after release approval. Release verification still requires finding that version in the Catalog, resolving its versioned include in a consumer pipeline, pulling the released image, and confirming that GitLab delivers the three dotenv values to the downstream job for pending and empty histories. Repeat the include, image pull and downstream checks on a self-managed instance using the mirrored project and registry.
+
 ### Build from source
 
 With the [Rust toolchain](https://rustup.rs/) installed, run
