@@ -31,3 +31,7 @@ path = "crates/mcp"
 
 [components.bumpthis-playground]
 path = "crates/playground"
+
+# Independent plugin releases bundle the CLI recorded at their release commit.
+[components.bumpthis-woodpecker]
+path = "woodpecker"
