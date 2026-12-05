@@ -3,16 +3,103 @@
 name: Release
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Operation on main
+        type: choice
+        options:
+          - prepare
+          - publish
+        required: true
+      pr:
+        description: Merged managed release PR number (publish only)
+        type: string
+      approved:
+        description: I have maintainer approval for this live operation
+        type: boolean
+        default: false
+        required: true
+
+permissions: {}
+concurrency:
+  group: bumpthis-release-main
+  cancel-in-progress: false
 
 jobs:
-  release-please:
-    name: Release Please
+  release:
+    if: github.repository == 'kirchDev/bumpthis' && github.ref == 'refs/heads/main' && inputs.approved
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
-    uses: kirchDev/workflows/.github/workflows/_release-please.yml@3995195beb58b6c51fd5c03dea29fdf99cad488a # v0.22.0
-    secrets:
-      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+    outputs:
+      release-json: ${{ steps.publish.outputs.release-json }}
+    steps:
+      - name: Check maintainer dispatch and inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          PR: ${{ inputs.pr }}
+        shell: bash
+        run: |
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .role_name)
+            case "$role" in
+              admin|maintain) ;;
+              *) echo "::error::Release dispatch requires a repository maintainer"; exit 1 ;;
+            esac
+          done
+          case "$OPERATION" in
+            prepare) [[ -z "$PR" ]] || { echo "::error::Leave PR empty for prepare"; exit 1; } ;;
+            publish) [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Enter the merged release PR number"; exit 1; } ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Check out the reviewed bootstrap source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: 74a457a976bb05aa9b6af4f7718eeb7615e6c617
+          persist-credentials: false
+
+      - name: Build the pinned CLI with its committed lockfile
+        run: cargo build --locked --release --package bumpthis --bin bumpthis
+
+      - name: Open or refresh the managed release PR
+        if: inputs.operation == 'prepare'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: target/release/bumpthis release-pr --write --project "$GITHUB_REPOSITORY" --target main
+
+      - name: Publish the verified managed merge
+        id: publish
+        if: inputs.operation == 'publish'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        shell: bash
+        run: |
+          result=$(target/release/bumpthis release --pr "$PR" --target main --project "$GITHUB_REPOSITORY" --write --json) || {
+            printf '%s\n' "$result" >&2
+            exit 1
+          }
+          printf 'release-json=%s\n' "$result" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    needs: release
+    if: inputs.operation == 'publish'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-cli-binaries.yml
+    with:
+      release-json: ${{ needs.release.outputs.release-json }}
+
+  image:
+    needs: binaries
+    if: needs.binaries.outputs.cli-tag != ''
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-cli-image.yml
+    with:
+      cli-tag: ${{ needs.binaries.outputs.cli-tag }}

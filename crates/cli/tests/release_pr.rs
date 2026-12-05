@@ -203,6 +203,110 @@ tag-template = "v{{version}}"
     }
 
     #[test]
+    fn rehearses_the_first_workspace_release_from_the_repository_configuration() {
+        let repo = Repo::init(&["-b", "main"]);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            "bumpthis.toml",
+        ] {
+            fs::copy(root.join(file), repo.0.join(file)).unwrap();
+        }
+        // Start a fresh history even when the real repository has released before.
+        for entry in fs::read_dir(root.join("crates")).unwrap() {
+            let member = entry.unwrap();
+            let dir = repo.0.join("crates").join(member.file_name());
+            fs::create_dir_all(&dir).unwrap();
+            let copied = Command::new("cp")
+                .arg("-R")
+                .arg(member.path().join("Cargo.toml"))
+                .arg(member.path().join("src"))
+                .arg(dir)
+                .status()
+                .unwrap();
+            assert!(copied.success());
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure the workspace");
+        fs::write(repo.0.join("crates/core/feature"), "feature").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat(core): add a feature");
+        assert!(repo.git(&["tag", "--list"]).is_empty());
+
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("creates")).unwrap(),
+            "create\n"
+        );
+        let pull = merge_prepared(&repo, MergeMethod::MergeCommit);
+        let published = publish_with(&repo, &path, "17", &["--json"]);
+        assert!(published.status.success(), "{published:?}");
+        let report: Value = serde_json::from_slice(&published.stdout).unwrap();
+        assert_eq!(report["data"]["commit"], pull["merge_commit_sha"]);
+
+        // Cargo resolves all path dependencies and checks the updated v4 lockfile.
+        let build = Command::new("cargo")
+            .current_dir(&repo.0)
+            .args(["build", "--workspace", "--locked", "--offline"])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let metadata = Command::new("cargo")
+            .current_dir(&repo.0)
+            .args([
+                "metadata",
+                "--offline",
+                "--no-deps",
+                "--format-version",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(metadata.status.success(), "{metadata:?}");
+        let workspace: Value = serde_json::from_slice(&metadata.stdout).unwrap();
+        let members = workspace["packages"].as_array().unwrap();
+        assert_eq!(
+            report["data"]["tags"].as_array().unwrap().len(),
+            members.len()
+        );
+        for member in members {
+            let name = member["name"].as_str().unwrap();
+            assert_eq!(member["version"], "0.1.0", "{name}");
+            let tag = if name == "bumpthis" {
+                "v0.1.0".to_owned()
+            } else {
+                format!("{name}-v0.1.0")
+            };
+            assert!(
+                report["data"]["tags"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(tag))
+            );
+            assert_eq!(repo.git(&["cat-file", "-t", &tag]), "tag");
+            assert_eq!(
+                repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                pull["merge_commit_sha"]
+            );
+            let record: Value =
+                serde_json::from_slice(&fs::read(repo.0.join(format!("release-{tag}"))).unwrap())
+                    .unwrap();
+            let notes = std::path::Path::new(member["manifest_path"].as_str().unwrap())
+                .with_file_name("CHANGELOG.md");
+            assert_eq!(record["body"], fs::read_to_string(notes).unwrap());
+        }
+        let tags = repo.git(&["show-ref", "--tags"]);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        assert_eq!(repo.git(&["show-ref", "--tags"]), tags);
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+    }
+
+    #[test]
     fn hands_only_the_verified_cli_tag_to_the_binary_publisher() {
         for (group, expected) in [
             (
