@@ -156,8 +156,10 @@ dependencies = [
  "bumpthis-mcp",
  "clap",
  "jsonschema",
+ "regex",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "shell-words",
 ]
 

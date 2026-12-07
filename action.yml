@@ -37,4 +37,4 @@ runs:
         BUMPTHIS_BINARY_PATH: ${{ inputs.binary-path }}
         BUMPTHIS_VERSION: ${{ inputs.version }}
         BUMPTHIS_COMMAND: ${{ inputs.command }}
-      run: bash "${GITHUB_ACTION_PATH:-${FORGEJO_ACTION_PATH:-$GITEA_ACTION_PATH}}/scripts/action.sh"
+      run: bash "${GITHUB_ACTION_PATH:-${FORGEJO_ACTION_PATH:-$GITEA_ACTION_PATH}}/integrations/github/action.sh"

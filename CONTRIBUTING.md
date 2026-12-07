@@ -53,7 +53,7 @@ The external GitLab project distributes the reviewed component from this reposit
 
    ```sh
    scratch=$(mktemp -d)
-   python3 scripts/export_gitlab_component.py "$source_sha" "$scratch/catalog"
+   cargo run --locked -p bumpthis --example export_gitlab_component -- "$source_sha" "$scratch/catalog"
    ```
 
    The export contains the template, Catalog README, license, consumer example, tag pipeline and `SOURCE_COMMIT`. Run `pnpm check:gitlab` to exercise the export against two local revisions and run the component and downstream job on generated histories.

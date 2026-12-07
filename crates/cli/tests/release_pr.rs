@@ -760,7 +760,7 @@ suite = ["cli", "lib"]
         let run = Command::new("bash")
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../scripts/action.sh"
+                "/../../integrations/github/action.sh"
             ))
             .current_dir(&repo.0)
             .env("PATH", path)

@@ -11,7 +11,7 @@ fn action(repo: &Repo, provider: &str, arch: &str, tag: &str, command: &str) -> 
     }
     cmd.arg(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../scripts/action.sh"
+        "/../../integrations/github/action.sh"
     ))
     .current_dir(&repo.0)
     .env("TEST_CLI", env!("CARGO_BIN_EXE_bumpthis"))
