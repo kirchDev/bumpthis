@@ -27,11 +27,13 @@ pull() {
   printf '{"number":17,"title":"%s","body":"Managed by bumpthis for main.","state":"%s","head":{"ref":"bumpthis/release/main","sha":"%s","repo":{"full_name":"org/repo"}},"base":{"ref":"main"}}' "$title" "$1" "$sha"
 }
 case "$method $url" in
+  'POST https://api.github.com/graphql') printf '{"data":{"viewer":{"login":"release-bot"}}}' ;;
   'GET https://api.github.com/repos/org/repo') printf '{"permissions":{"push":true}}' ;;
   'GET '*'/issues/17/comments?'*) if [ -f "$root/comments.json" ]; then cat "$root/comments.json"; else printf '[]'; fi ;;
   'POST '*'/issues/17/comments') echo "$payload" >> "$root/replies"; printf '{}' ;;
   'GET '*'/issues/17') if [ -f "$root/labels.json" ]; then cat "$root/labels.json"; else printf '{"labels":[]}'; fi ;;
   'GET '*'/collaborators/writer/permission') printf '{"permission":"write"}' ;;
+  'GET '*'/collaborators/unknown/permission') printf '{}\n403'; exit 0 ;;
   'GET '*'/collaborators/reader/permission') printf '{"permission":"read"}' ;;
   'GET '*'/pulls?'*)
     printf '['

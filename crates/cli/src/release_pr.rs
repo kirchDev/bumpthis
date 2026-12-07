@@ -249,6 +249,7 @@ pub(crate) fn reconcile(
             (Some(pr), None) => commands::Commands::read(
                 &client.discussion(pr.number).map_err(forge_error)?,
                 &config,
+                || plan::highest_forced(&snapshot, &config, base.as_str()),
             )?,
             _ => commands::Commands::default(),
         };
@@ -268,12 +269,8 @@ pub(crate) fn reconcile(
                 config,
                 base.as_str(),
                 &date,
-                if commands.prerelease_command {
-                    None
-                } else {
-                    args.prerelease.as_ref()
-                },
-                &commands.instructions,
+                args.prerelease.as_ref(),
+                &commands,
             )?;
             let links = crate::changelog::LinkBase::new(&remote.repository, connection.forge);
             for prediction in plan.predictions.values_mut() {

@@ -40,10 +40,11 @@ impl Overrides {
             if !decision.instructions_active {
                 continue;
             }
-            if result.channel.is_none() {
-                result.channel =
-                    bumpthis_core::overrides::trailer(&commit.message, "Bumpthis-Prerelease")
-                        .and_then(|value| value.parse().ok());
+            if let Some(channel) =
+                bumpthis_core::overrides::trailer(&commit.message, "Bumpthis-Prerelease")
+                    .and_then(|value| value.parse().ok())
+            {
+                result.channel = Some(channel);
             }
             if let Some(value) = commit.release_as.as_deref() {
                 let version = StableVersion::parse(value).ok_or_else(|| {

@@ -400,7 +400,11 @@ fn command_permissions_include_inherited_project_members() {
             200,
             json!([{"id":11,"author":{"id":3},"body":"/bumpthis notes hello"}]),
         ),
-        get("/members/all/3", 200, json!({"access_level":20})),
+        get(
+            "/members/all/3",
+            200,
+            json!({"access_level":20,"state":"active"}),
+        ),
         get("/merge_requests/7", 200, json!({"labels":["release: rc"]})),
         Exchange(
             "POST",
@@ -415,4 +419,20 @@ fn command_permissions_include_inherited_project_members() {
     assert!(!discussion.can_write(&comments[0].author).unwrap());
     assert_eq!(discussion.labels().unwrap(), ["release: rc"]);
     discussion.reply("denied").unwrap();
+}
+
+#[test]
+fn blocked_developer_cannot_issue_commands() {
+    use crate::ReleasePulls;
+    for (state, allowed) in [("active", true), ("blocked", false)] {
+        let client = server(vec![get(
+            "/members/all/3",
+            200,
+            json!({"access_level":30,"state":state}),
+        )]);
+        assert_eq!(
+            client.discussion(7).unwrap().can_write("3").unwrap(),
+            allowed
+        );
+    }
 }

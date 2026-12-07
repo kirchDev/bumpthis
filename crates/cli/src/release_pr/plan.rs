@@ -78,6 +78,25 @@ pub(crate) struct Plan {
     pub predictions: BTreeMap<String, Prediction>,
 }
 
+/// Use the same revert-aware selection as offline prediction before accepting an override.
+pub(super) fn highest_forced(
+    snapshot: &ReleaseSnapshot,
+    config: &Config,
+    branch: &str,
+) -> Result<Option<bumpthis_core::StableVersion>, Diagnostic> {
+    let (predictions, _) = component_predictions(
+        snapshot.path(),
+        config,
+        config.branch_line(branch)?,
+        None,
+        &BuildArgs::default(),
+    )?;
+    Ok(predictions
+        .into_values()
+        .filter_map(|prediction| prediction.overrides.forced.map(|forced| forced.version))
+        .max_by(|a, b| a.precedence(b)))
+}
+
 impl Plan {
     pub(super) fn load(
         snapshot: &ReleaseSnapshot,
@@ -85,11 +104,16 @@ impl Plan {
         branch: &str,
         date: &str,
         channel: Option<&CandidateChannel>,
-        instructions: &bumpthis_forge::Instructions,
+        commands: &super::commands::Commands,
     ) -> Result<Self, Diagnostic> {
         let root = snapshot.path();
         let target = snapshot.target.as_str();
-        let channel = instructions.channel.as_ref().or(channel);
+        let instructions = &commands.instructions;
+        let channel = if commands.prerelease_command {
+            instructions.channel.as_ref()
+        } else {
+            instructions.channel.as_ref().or(channel)
+        };
         if let Some(version) = &instructions.version {
             config.release_as = Some(version.clone());
             for component in config.components.values_mut() {
@@ -133,6 +157,7 @@ impl Plan {
             if channel.is_none() {
                 require_stable_request(snapshot.path(), target, path, &config, name, prediction)?;
                 if let Some(head) = &snapshot.previous
+                    && !commands.prerelease_command
                     && snapshot.instructions.channel.is_none()
                 {
                     require_stable_request(

@@ -143,16 +143,61 @@ impl Discussion<'_> {
             Service::Gitlab => format!("/members/all/{author}"),
             _ => format!("/collaborators/{author}/permission"),
         };
-        let Some(row) = self.api.lookup::<Value>(&path)? else {
+        let access = self.api.lookup::<Value>(&path);
+        if matches!(self.service, Service::Gitea) && matches!(access, Err(Error::Http(403))) {
+            return Err(Error::Invalid(
+                "HTTP 403: the runner needs repository administrator access to look up another user's permission on Gitea or Forgejo",
+            ));
+        }
+        let Some(row) = access? else {
             return Ok(false);
         };
         Ok(match self.service {
-            Service::Gitlab => row["access_level"].as_u64().ok_or(Error::InvalidResponse)? >= 30,
+            Service::Gitlab => {
+                row["state"] == "active"
+                    && row
+                        .get("membership_state")
+                        .is_none_or(|value| value == "active")
+                    && row["access_level"].as_u64().ok_or(Error::InvalidResponse)? >= 30
+            }
             _ => matches!(
                 string(&row["permission"])?,
                 "write" | "maintain" | "admin" | "owner"
             ),
         })
+    }
+
+    /// Return the authenticated account in the same form as Comment::author.
+    pub fn runner(&self) -> Result<String, Error> {
+        let collection = match self.service {
+            Service::Github | Service::Gitea => format!("/repos/{}", self.project),
+            Service::Gitlab => format!("/projects/{}", encode(self.project)),
+            Service::Bitbucket => format!("/repositories/{}", self.project),
+        };
+        let base = self
+            .api
+            .endpoint
+            .strip_suffix(&collection)
+            .ok_or(Error::InvalidResponse)?;
+        if matches!(self.service, Service::Github) {
+            // The REST /user endpoint requires a user token. Actions uses an installation token.
+            let graphql = format!("{}/graphql", base.strip_suffix("/v3").unwrap_or(base));
+            let viewer: Value = self.api.request_url(
+                "POST",
+                &graphql,
+                Some(&json!({"query":"{ viewer { login } }"})),
+            )?;
+            return string(&viewer["data"]["viewer"]["login"]).map(str::to_owned);
+        }
+        let viewer: Value = self.api.request_url("GET", &format!("{base}/user"), None)?;
+        match self.service {
+            Service::Gitlab => viewer["id"]
+                .as_u64()
+                .map(|id| id.to_string())
+                .ok_or(Error::InvalidResponse),
+            Service::Bitbucket => string(&viewer["uuid"]).map(str::to_owned),
+            _ => string(&viewer["login"]).map(str::to_owned),
+        }
     }
 
     pub fn reply(&self, body: &str) -> Result<(), Error> {

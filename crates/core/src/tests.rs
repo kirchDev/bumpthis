@@ -250,3 +250,19 @@ fn impact_predicts_both_next_versions_and_the_changes_own_bump() {
         assert_eq!(impact.bump, bump);
     }
 }
+
+#[test]
+fn notes_are_opaque_to_footer_parsing() {
+    let message = "chore: prepare release\n\nBEGIN_RELEASE_NOTES\nMigration guide\n\nBREAKING CHANGE: old clients need an adapter\nRelease-As: 9.0.0\nEND_RELEASE_NOTES\n\nSigned-off-by: Maintainer";
+    let commit = parse(message).unwrap();
+    assert!(!commit.breaking);
+    assert_eq!(commit.footers.len(), 1);
+    assert_eq!(commit.footers[0].token, "Signed-off-by");
+    assert!(
+        commit
+            .body
+            .unwrap()
+            .contains("BREAKING CHANGE: old clients")
+    );
+    assert_eq!(crate::overrides::trailer(message, "Release-As"), None);
+}

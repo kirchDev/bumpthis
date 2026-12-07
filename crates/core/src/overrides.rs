@@ -1,6 +1,22 @@
 //! Release instructions carried by commit messages. PR bodies use the same
 //! block parser when diagnosing instructions missing from the Git history.
 
+/// Mark notes and their delimiters so footer readers treat them as ordinary body text.
+pub(crate) fn note_lines<'a>(
+    lines: impl Iterator<Item = &'a str>,
+) -> impl Iterator<Item = (&'a str, bool)> {
+    let mut inside = false;
+    lines.map(move |line| {
+        let marker = line.trim();
+        inside |= marker == "BEGIN_RELEASE_NOTES";
+        let note = inside;
+        if marker == "END_RELEASE_NOTES" {
+            inside = false;
+        }
+        (line, note)
+    })
+}
+
 /// The final Git trailer paragraph, independent of the subject's convention.
 pub fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
     trailers(message, key).last().copied()
@@ -10,7 +26,12 @@ pub fn trailer<'a>(message: &'a str, key: &str) -> Option<&'a str> {
 pub fn trailers<'a>(message: &'a str, key: &str) -> Vec<&'a str> {
     let mut result = Vec::new();
     let mut trailers = false;
-    for line in message.trim_end().lines().skip(1) {
+    for (line, note) in note_lines(message.trim_end().lines().skip(1)) {
+        if note {
+            trailers = false;
+            result.clear();
+            continue;
+        }
         if line.trim().is_empty() {
             trailers = true;
             result.clear();

@@ -13,10 +13,16 @@ pub(super) struct Commands {
 }
 
 impl Commands {
-    pub fn read(discussion: &Discussion<'_>, config: &Config) -> Result<Self, Diagnostic> {
+    pub fn read(
+        discussion: &Discussion<'_>,
+        config: &Config,
+        mut highest_version: impl FnMut() -> Result<Option<StableVersion>, Diagnostic>,
+    ) -> Result<Self, Diagnostic> {
         let comments = discussion.comments().map_err(forge_error)?;
         let mut result = Self::default();
         let mut permissions = BTreeMap::new();
+        let mut minimum = None;
+        let mut runner = None;
         for comment in &comments {
             let Some((prefix, rest)) = comment.body.trim().split_once(char::is_whitespace) else {
                 continue;
@@ -29,16 +35,19 @@ impl Commands {
                 .split_once(char::is_whitespace)
                 .unwrap_or((rest.trim(), ""));
             let value = value.trim();
-            let writable = match permissions.entry(&comment.author) {
-                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    *entry.insert(discussion.can_write(&comment.author).map_err(forge_error)?)
+            let permission = permissions
+                .entry(&comment.author)
+                .or_insert_with(|| discussion.can_write(&comment.author));
+            let detail;
+            let outcome = match permission {
+                Err(error) => {
+                    detail = format!(
+                        "Ignored command because repository write access could not be verified ({error})."
+                    );
+                    &detail
                 }
-            };
-            let outcome = if !writable {
-                "Ignored command because repository write access is required."
-            } else {
-                match kind {
+                Ok(false) => "Ignored command because repository write access is required.",
+                Ok(true) => match kind {
                     "prerelease" if value == "off" => {
                         result.instructions.channel = None;
                         result.prerelease_command = true;
@@ -56,8 +65,21 @@ impl Commands {
                     },
                     "release-as" => match StableVersion::parse(value) {
                         Some(version) => {
-                            result.instructions.version = Some(version);
-                            "Applied release-as command."
+                            let highest = minimum
+                                .get_or_insert_with(&mut highest_version)
+                                .as_ref()
+                                .map_err(Clone::clone)?;
+                            if let Some(higher) = highest
+                                && higher.precedence(&version).is_gt()
+                            {
+                                detail = format!(
+                                    "Ignored release-as {version} because the current release already requires {higher}."
+                                );
+                                &detail
+                            } else {
+                                result.instructions.version = Some(version);
+                                "Applied release-as command."
+                            }
                         }
                         None => "Ignored release-as command because it requires a stable version.",
                     },
@@ -66,15 +88,24 @@ impl Commands {
                             && !value.contains('\0')
                             && !value.lines().any(|line| line.trim() == "END_RELEASE_NOTES") =>
                     {
-                        result.instructions.notes = Some(value.to_owned());
+                        result.instructions.notes = Some(value.replace("\r\n", "\n"));
                         "Applied release notes command."
                     }
                     "notes" | "release-notes" => "Ignored invalid release notes.",
                     _ => "Ignored unknown release command.",
-                }
+                },
             };
             let reply = format!("{outcome} (comment #{})", comment.id);
-            if !comments.iter().any(|c| c.body == reply) {
+            // If identity cannot be verified, post the acknowledgement.
+            let acknowledged = comments.iter().any(|c| {
+                c.id > comment.id
+                    && c.body == reply
+                    && runner
+                        .get_or_insert_with(|| discussion.runner().ok())
+                        .as_ref()
+                        == Some(&c.author)
+            });
+            if !acknowledged {
                 result.replies.push(reply);
             }
         }
