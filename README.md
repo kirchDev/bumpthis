@@ -89,18 +89,12 @@ Other commands return their CLI exit status. Reserve `.bumpthis-gitlab.env` in t
 
 ### Woodpecker CI plugin
 
-The [example Woodpecker pipeline](examples/woodpecker/.woodpecker.yml) checks out the full history and tags, then runs `next --json` in the workspace. Its image tag identifies the **plugin** version. Replace the illustrative tag with a published plugin tag after the first approved publication.
+The [example Woodpecker pipeline](examples/woodpecker/.woodpecker.yml) checks out the full history and tags, then runs `next --json` in the workspace. Set its shared image tag to a published CLI version.
 
 | Step setting | Default | Behavior |
 | :--- | :--- | :--- |
-| `command` | `next` | CLI command and arguments, such as `next --json` or `lint "feat: add search"`. Quotes group arguments. The plugin passes them directly to the CLI and returns its output and exit status. |
-| `version` | CLI bundled in the image | Exact CLI tag including `v`, such as `v1.2.3`. Selecting a different tag downloads its Linux amd64 or arm64 release archive and verifies it against that release’s `SHA256SUMS` before execution. |
-
-The default and an explicit match for the bundled tag work offline. An unavailable or unverified override fails the step. The pipeline needs network access to the upstream release assets only when selecting a different CLI.
-
-The managed release PR versions `bumpthis-woodpecker` independently of the Rust workspace. At the annotated `bumpthis-woodpecker-v{version}` tag, [the plugin manifest](woodpecker/pyproject.toml) records the plugin version and [the CLI manifest](crates/cli/Cargo.toml) records the exact bundled CLI version. A plugin-only release reuses that CLI’s published image. When both components release together, the plugin waits for the CLI image.
-
-After separate owner approval, a repository admin selects `publish-adapters` on the existing **Release → publish** dispatch for the merged managed release PR. The publisher builds the [plugin Dockerfile](woodpecker/Dockerfile) from the verified release commit and pins its CLI base by OCI index digest. It verifies the linux/amd64 and linux/arm64 images before assigning `ghcr.io/kirchdev/bumpthis-woodpecker:{version}` (with `_` for SemVer `+`). Retrying verifies the existing version tag. External Woodpecker catalog listing requires separate approval.
+| `command` | `next` | CLI command and arguments, such as `next --json` or `lint "feat: add search"`. Quotes group arguments. The plugin forwards the CLI output and exit status. |
+| `version` | CLI bundled in the image | Optional exact CLI tag including `v`, such as `v1.2.3`. To switch releases, change the image tag and update this setting if present. |
 
 ### Build from source
 

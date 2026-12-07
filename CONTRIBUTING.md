@@ -65,7 +65,7 @@ The external GitLab project distributes the reviewed component from this reposit
 
 **Checks awaiting the first approved release**
 
-- Confirm the CLI image publication builds and verifies the released binary and Python interpreter in both Linux image variants, and passes the amd64 runtime smoke test.
+- Confirm the CLI image contains the released binaries for Linux amd64 and arm64 and runs a prediction against a mounted checkout.
 - Find the released component version in the GitLab CI/CD Catalog. On GitLab.com, resolve its versioned include and pull the released CLI image on a consumer runner.
 - Run the consumer example on pending and no-release histories. Verify that GitLab uploads `.bumpthis-gitlab.env` and passes all three variables to the downstream job, including the empty `BUMPTHIS_NEXT_VERSION=` for a no-release history.
 - Repeat the include, image pull, report upload and downstream checks on self-managed GitLab using a tagged import or mirror of the component and a registry mirror of the multi-platform image.

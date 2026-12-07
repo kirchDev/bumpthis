@@ -625,29 +625,8 @@ suite = ["cli", "lib"]
                 .unwrap();
             assert!(copied.success());
         }
-        let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
-        let adapters: Vec<_> = config
-            .components
-            .into_iter()
-            .filter(|(_, c)| root.join(&c.path).join("pyproject.toml").is_file())
-            .collect();
-        assert!(
-            adapters
-                .iter()
-                .any(|(name, _)| name == "bumpthis-woodpecker")
-        );
-        for (_, adapter) in &adapters {
-            let manifest = adapter.path.join("pyproject.toml");
-            fs::create_dir_all(repo.0.join(&adapter.path)).unwrap();
-            fs::copy(root.join(&manifest), repo.0.join(manifest)).unwrap();
-        }
         repo.git(&["add", "."]);
         repo.commit("chore: configure the workspace");
-        for (_, adapter) in &adapters {
-            fs::write(repo.0.join(&adapter.path).join("fix"), "fix").unwrap();
-        }
-        repo.git(&["add", "."]);
-        repo.commit("fix: repair adapters");
         fs::write(repo.0.join("crates/core/feature"), "feature").unwrap();
         repo.git(&["add", "."]);
         repo.commit("feat(core): add a feature");
@@ -695,27 +674,8 @@ suite = ["cli", "lib"]
         let members = workspace["packages"].as_array().unwrap();
         assert_eq!(
             report["data"]["tags"].as_array().unwrap().len(),
-            members.len() + adapters.len()
+            members.len()
         );
-        for (name, adapter) in &adapters {
-            let tag = format!("{name}-v0.1.0");
-            assert!(
-                report["data"]["tags"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(tag)),
-                "expected {tag} in {report}"
-            );
-            let manifest = format!("{tag}:{}/pyproject.toml", adapter.path.display());
-            assert!(
-                repo.git(&["show", &manifest])
-                    .contains("version = \"0.1.0\"")
-            );
-            assert_eq!(
-                repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
-                pull["merge_commit_sha"]
-            );
-        }
         for member in members {
             let name = member["name"].as_str().unwrap();
             assert_eq!(member["version"], "0.1.0", "{name}");

@@ -1,6 +1,6 @@
-# Source template. Use the rendered file from the Bitbucket pipe release.
+# Replace 1.2.3 with a published CLI image tag.
 name: bumpthis
-image: ghcr.io/kirchdev/bumpthis-bitbucket:@PIPE_VERSION@
+image: ghcr.io/kirchdev/bumpthis:1.2.3
 description: Predict the next release from Conventional Commits in your checkout.
 category: Deployment
 repository: https://github.com/kirchDev/bumpthis

@@ -10,7 +10,7 @@ if [ -n "${BITBUCKET_CLONE_DIR:-}" ]; then
     provider=bitbucket
     command=${BUMPTHIS_COMMAND-next}
     version=${BUMPTHIS_VERSION:-}
-elif [ "${CI_SYSTEM_NAME:-}" = woodpecker ] || [ -n "${CI_WOODPECKER:-}${PLUGIN_COMMAND+x}${PLUGIN_VERSION+x}" ]; then
+elif [ "${CI_SYSTEM_NAME:-${CI:-}}" = woodpecker ] || [ -n "${PLUGIN_COMMAND+x}${PLUGIN_VERSION+x}" ]; then
     provider=woodpecker
     command=${PLUGIN_COMMAND-next}
     version=${PLUGIN_VERSION:-}
