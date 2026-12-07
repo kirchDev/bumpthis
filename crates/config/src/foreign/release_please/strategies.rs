@@ -53,7 +53,7 @@ impl<'a> Project<'a> {
         let source = self
             .source(&path)?
             .ok_or_else(|| invalid(&path, "Cannot determine Helm component without Chart.yaml."))?;
-        let chart: Value = serde_yaml_ng::from_str(&source).map_err(|e| invalid(&path, e))?;
+        let chart: Value = yaml_serde::from_str(&source).map_err(|e| invalid(&path, e))?;
         chart["name"]
             .as_str()
             .filter(|v| !v.is_empty())

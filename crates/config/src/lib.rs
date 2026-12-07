@@ -102,7 +102,7 @@ fn parse(root: &Path, revision: Option<&str>, files: &Files) -> Result<Config, D
     let text = file_text(name, data)?;
     let settings: Settings = match name.as_str() {
         "bumpthis.toml" => toml::from_str(text).map_err(|e| syntax(e.to_string()))?,
-        "bumpthis.yaml" => serde_yaml_ng::from_str(text).map_err(|e| syntax(e.to_string()))?,
+        "bumpthis.yaml" => yaml_serde::from_str(text).map_err(|e| syntax(e.to_string()))?,
         "bumpthis.json" => {
             let mut json = serde_json::Deserializer::from_str(text);
             let settings =

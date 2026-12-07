@@ -202,7 +202,7 @@ pub(crate) fn declared_members(
             (patterns, "package.json")
         }
         "pnpm-workspace.yaml" => (
-            serde_yaml_ng::from_str::<Packages>(text)
+            yaml_serde::from_str::<Packages>(text)
                 .map_err(|e| invalid(name, e))?
                 .packages,
             "package.json",
@@ -332,7 +332,7 @@ fn ecosystem_package(path: &str, text: &str) -> Result<Option<Package>, Diagnost
                 .map_err(|e| invalid(path, e));
         }
         Some("Chart.yaml" | "pubspec.yaml") => {
-            return serde_yaml_ng::from_str(text)
+            return yaml_serde::from_str(text)
                 .map(Some)
                 .map_err(|e| invalid(path, e));
         }

@@ -94,8 +94,8 @@ fn selected_string(
             .map_err(|e: yaml_edit::YamlError| e.to_string())?;
         let mut documents = stream.documents();
         let mut found = None;
-        for input in serde_yaml_ng::Deserializer::from_str(source) {
-            let value = serde_yaml_ng::Value::deserialize(input).map_err(|e| e.to_string())?;
+        for input in yaml_serde::Deserializer::from_str(source) {
+            let value = yaml_serde::Value::deserialize(input).map_err(|e| e.to_string())?;
             let document = documents.next();
             if let Some(selected) = select(
                 &serde_json::to_value(value).map_err(|e| e.to_string())?,

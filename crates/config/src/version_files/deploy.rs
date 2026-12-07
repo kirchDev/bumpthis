@@ -28,7 +28,7 @@ pub(super) fn image_span(
     if !valid_tag(version) {
         return Err(format!("'{version}' is not a valid image tag."));
     }
-    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+    let yaml: yaml_serde::Value = yaml_serde::from_str(source).map_err(|e| e.to_string())?;
     let document = serde_json::to_value(yaml).map_err(|e| e.to_string())?;
     let selector = match updater {
         Updater::Kustomize => format!("$.images[?@.name == {}].newTag", Value::from(image)),

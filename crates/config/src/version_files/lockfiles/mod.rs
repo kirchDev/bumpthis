@@ -55,7 +55,7 @@ fn unsupported_version(name: &str, source: &str) -> Option<String> {
             {
                 return Some(version.trim().to_owned());
             }
-            let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(source).ok()?;
+            let doc: yaml_serde::Value = yaml_serde::from_str(source).ok()?;
             doc["__metadata"]["version"].as_u64().map(|n| n.to_string())
         }
         "npm-shrinkwrap.json" | "Pipfile.lock" => {
