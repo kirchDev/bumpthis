@@ -122,6 +122,102 @@ mod lifecycle {
 
     use serde_json::{Value, json};
 
+    #[test]
+    fn comment_commands_reconcile_the_managed_commit_and_survive_merge() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"fixture","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "signoff = 'Release Bot <bot@example.org>'\n",
+        )
+        .unwrap();
+        repo.git(&["add", "package.json", "bumpthis.toml"]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        assert!(release(&repo, &path).status.success());
+        fs::write(
+            repo.0.join("comments.json"),
+            json!([
+                {"id":1,"user":{"login":"writer"},"body":"/bumpthis release-as 3.0.0"},
+                {"id":2,"user":{"login":"writer"},"body":"/bumpthis release-as 2.0.0"},
+                {"id":3,"user":{"login":"reader"},"body":"/bumpthis release-as 9.0.0"},
+                {"id":4,"user":{"login":"writer"},"body":"/bumpthis notes Migration instructions"}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("labels.json"),
+            r#"{"labels":[{"name":"release: beta"}]}"#,
+        )
+        .unwrap();
+        let refresh = release(&repo, &path);
+        assert!(refresh.status.success(), "{refresh:?}");
+        let head = "bumpthis/release/main";
+        let message = repo.git(&["show", "-s", "--format=%B", head]);
+        assert!(
+            message.contains("Release-As: 2.0.0") && message.contains("Bumpthis-Prerelease: beta"),
+            "{message}"
+        );
+        assert!(message.ends_with("Signed-off-by: Release Bot <bot@example.org>"));
+        repo.git(&["checkout", "--detach", head]);
+        let offline = repo.run("next", &[]);
+        assert!(
+            offline.status.success()
+                && String::from_utf8_lossy(&offline.stdout).contains("2.0.0-beta.1"),
+            "{offline:?}"
+        );
+        repo.git(&["checkout", "main"]);
+        let replies = fs::read_to_string(repo.0.join("replies")).unwrap();
+        assert!(replies.contains("write access") && replies.contains("Applied"));
+        let comments_path = repo.0.join("comments.json");
+        let mut comments: Vec<Value> =
+            serde_json::from_slice(&fs::read(&comments_path).unwrap()).unwrap();
+        comments.push(json!({"id":5,"user":{"login":"writer"},"body":"/bumpthis prerelease rc"}));
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", head])
+                .contains("Bumpthis-Prerelease: rc")
+        );
+        comments.push(json!({"id":6,"user":{"login":"writer"},"body":"/bumpthis prerelease off"}));
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        assert!(
+            !repo
+                .git(&["show", "-s", "--format=%B", head])
+                .contains("Bumpthis-Prerelease")
+        );
+        comments.truncate(4);
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        fs::remove_file(repo.0.join("labels.json")).unwrap();
+        let refresh = release(&repo, &path);
+        assert!(refresh.status.success(), "{refresh:?}");
+        repo.git(&["merge", "--ff-only", head]);
+        assert!(
+            !repo
+                .git(&["show", "-s", "--format=%B"])
+                .contains("Bumpthis-Prerelease")
+        );
+        for (command, expected) in [
+            ("next", "2.0.0"),
+            ("explain", "2.0.0"),
+            ("changelog", "Migration instructions"),
+        ] {
+            let output = repo.run(command, &[]);
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains(expected),
+                "{output:?}"
+            );
+        }
+    }
+
     enum MergeMethod {
         MergeCommit,
         Squash,

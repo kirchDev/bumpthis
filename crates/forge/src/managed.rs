@@ -109,7 +109,8 @@ impl<'a> GitRemote<'a> {
         result?;
         checked(git(&dir.0).args(["update-ref", "--no-deref", "HEAD", target.as_str()]))?;
 
-        let snapshot = ReleaseSnapshot {
+        let mut snapshot = ReleaseSnapshot {
+            instructions: Instructions::default(),
             dir,
             target,
             previous,
@@ -118,7 +119,7 @@ impl<'a> GitRemote<'a> {
             head: head.clone(),
         };
         if let Some(id) = &snapshot.previous {
-            managed_parent(self, snapshot.path(), base, id)?;
+            snapshot.instructions = managed_parent(self, snapshot.path(), base, id)?.2;
         }
         Ok(Some(snapshot))
     }
@@ -164,16 +165,44 @@ fn checked(cmd: &mut Command) -> Result<String, Error> {
     stdout(cmd.output().map_err(|_| Error::Transport)?)
 }
 
+#[derive(Default, Debug, Clone)]
+pub struct Instructions {
+    pub version: Option<bumpthis_core::StableVersion>,
+    pub notes: Option<String>,
+    pub channel: Option<bumpthis_core::CandidateChannel>,
+}
+
+impl Instructions {
+    fn from_message(message: &str) -> Self {
+        use bumpthis_core::overrides::{Blocks, trailer};
+        Self {
+            version: trailer(message, "Release-As").and_then(bumpthis_core::StableVersion::parse),
+            notes: Blocks::parse(message).notes.into_iter().next(),
+            channel: trailer(message, "Bumpthis-Prerelease").and_then(|v| v.parse().ok()),
+        }
+    }
+}
+
 fn managed_message(
     base: &Branch,
     tree: &str,
     promotion: Option<u64>,
     signoff: Option<&str>,
+    instructions: &Instructions,
 ) -> String {
-    let mut message = format!(
-        "chore: prepare release for {}\n\nBumpthis-Tree: {tree}",
-        base.as_str()
-    );
+    let mut message = format!("chore: prepare release for {}", base.as_str());
+    if let Some(notes) = &instructions.notes {
+        message.push_str(&format!(
+            "\n\nBEGIN_RELEASE_NOTES\n{notes}\nEND_RELEASE_NOTES"
+        ));
+    }
+    message.push_str(&format!("\n\nBumpthis-Tree: {tree}"));
+    if let Some(version) = &instructions.version {
+        message.push_str(&format!("\nRelease-As: {version}"));
+    }
+    if let Some(channel) = &instructions.channel {
+        message.push_str(&format!("\nBumpthis-Prerelease: {}", channel.as_str()));
+    }
     if let Some(number) = promotion {
         message.push_str(&format!("\nBumpthis-Promote: {number}"));
     }
@@ -190,10 +219,11 @@ fn managed_commit(
     parent: &str,
     promotion: Option<u64>,
     signoff: Option<&str>,
+    instructions: &Instructions,
 ) -> Result<ObjectId, Error> {
     let timestamp = checked(git(dir).args(["show", "-s", "--format=%ct", parent]))?;
     let date = format!("@{} +0000", timestamp.trim_end());
-    let message = managed_message(base, tree, promotion, signoff);
+    let message = managed_message(base, tree, promotion, signoff, instructions);
     let id = checked(
         git(dir)
             .env("GIT_AUTHOR_DATE", &date)
@@ -208,13 +238,14 @@ fn managed_parent(
     dir: &Path,
     base: &Branch,
     head: &ObjectId,
-) -> Result<(ObjectId, Option<u64>), Error> {
+) -> Result<(ObjectId, Option<u64>, Instructions), Error> {
     let body = checked(git(dir).args(["show", "-s", "--format=%B", head.as_str()]))?;
     let body = body.trim_end_matches('\n');
     let (trailers, signoff) = body
         .rsplit_once("\nSigned-off-by: ")
         .filter(|(_, value)| !value.is_empty() && !value.contains(char::is_control))
         .map_or((body, None), |(before, identity)| (before, Some(identity)));
+    let instructions = Instructions::from_message(body);
     let promotion = trailers
         .lines()
         .last()
@@ -224,13 +255,14 @@ fn managed_parent(
     let fields: Vec<_> = info.split_whitespace().collect();
     if let [tree, parent] = fields.as_slice() {
         let recognized = if let Some(api) = remote.actions_api {
-            body.trim_end_matches('\n') == managed_message(base, tree, promotion, signoff)
+            body.trim_end_matches('\n')
+                == managed_message(base, tree, promotion, signoff, &instructions)
                 && actions::verified_head(api, head)?
         } else {
-            managed_commit(dir, base, tree, parent, promotion, signoff)? == *head
+            managed_commit(dir, base, tree, parent, promotion, signoff, &instructions)? == *head
         };
         if recognized {
-            return Ok((ObjectId::new(parent)?, promotion));
+            return Ok((ObjectId::new(parent)?, promotion, instructions));
         }
     }
     Err(Error::Invalid(
@@ -305,7 +337,7 @@ impl GitRemote<'_> {
             &format!("{}:refs/heads/target", branch_ref(base)),
             pull.head.as_str(),
         ]))?;
-        let (parent, promotion) = managed_parent(self, root, base, &pull.head)?;
+        let (parent, promotion, _) = managed_parent(self, root, base, &pull.head)?;
         let integrated = pull.integrated.as_str();
         let prior = format!("{integrated}^1");
         // The integration must be on the target's first-parent line, even if its tip advanced.
@@ -352,6 +384,7 @@ impl GitRemote<'_> {
 }
 
 pub struct ReleaseSnapshot {
+    pub instructions: Instructions,
     dir: ScratchRepository,
     pub target: ObjectId,
     pub previous: Option<ObjectId>,
@@ -382,6 +415,7 @@ impl ReleaseSnapshot {
             self.target.as_str(),
             promotion,
             None,
+            &Instructions::default(),
         )
     }
 

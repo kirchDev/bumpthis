@@ -49,6 +49,8 @@ pub struct Config {
     pub draft: bool,
     pub major_tag: bool,
     pub signoff: Option<String>,
+    pub comment_mention: String,
+    pub prerelease_labels: BTreeMap<String, String>,
     pub changelog: ChangelogOptions,
     pub verification: Verification,
     pub notifications: BTreeMap<String, NotificationService>,
@@ -83,6 +85,11 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            comment_mention: "/bumpthis".into(),
+            prerelease_labels: ["alpha", "beta", "rc"]
+                .into_iter()
+                .map(|name| (name.into(), format!("release: {name}")))
+                .collect(),
             changelog: ChangelogOptions::default(),
             draft: false,
             major_tag: false,
@@ -177,6 +184,10 @@ pub(crate) struct Settings {
     major_tag: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) signoff: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_mention: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prerelease_labels: Option<BTreeMap<String, String>>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
     #[serde(skip_serializing_if = "is_default")]
@@ -296,6 +307,10 @@ impl Settings {
             draft: config.draft,
             major_tag: config.major_tag,
             signoff: config.signoff.clone(),
+            comment_mention: (config.comment_mention != "/bumpthis")
+                .then(|| config.comment_mention.clone()),
+            prerelease_labels: (config.prerelease_labels != Config::default().prerelease_labels)
+                .then(|| config.prerelease_labels.clone()),
             include_empty_commits: config.include_empty_commits,
             linked_groups: config.linked_groups.clone(),
             version_files: config.version_files.clone(),
@@ -397,6 +412,30 @@ impl Settings {
             lint_type_policy: self.lint_type_policy,
             ..Config::default()
         };
+        if let Some(mention) = self.comment_mention {
+            if mention.is_empty() || mention.contains(char::is_whitespace) {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    "Invalid comment-mention.",
+                    "Choose one nonempty command prefix.",
+                ));
+            }
+            config.comment_mention = mention;
+        }
+        if let Some(labels) = self.prerelease_labels {
+            for channel in labels.keys() {
+                channel
+                    .parse::<bumpthis_core::CandidateChannel>()
+                    .map_err(|why| {
+                        Diagnostic::new(
+                            "config.invalid_setting",
+                            why,
+                            "Choose a valid prerelease channel.",
+                        )
+                    })?;
+            }
+            config.prerelease_labels = labels;
+        }
         if let Some(version) = self.initial_version {
             config.initial_version = initial_version(&version, "initial-version")?;
         }

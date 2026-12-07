@@ -19,7 +19,40 @@ pub(super) fn import(
         .get("versioning")
         .is_some_and(|mode| mode == "locked");
     let mut findings = Vec::new();
+    let mut source = source;
+    let mention = source
+        .remove("comment-mention")
+        .unwrap_or_else(|| "@release-me".into());
+    let mut labels = Config::default().prerelease_labels;
+    if let Some(Value::Object(settings)) = source.get_mut("labels") {
+        if let Some(entries) = settings.remove("prerelease") {
+            for (channel, value) in object(SOURCE, "labels.prerelease", &entries)? {
+                match value {
+                    Value::Bool(false) => {
+                        labels.remove(channel);
+                    }
+                    Value::String(label) if label.is_empty() => {
+                        labels.remove(channel);
+                    }
+                    Value::String(label) => {
+                        labels.insert(channel.clone(), label.clone());
+                    }
+                    _ => {
+                        return Err(invalid(
+                            SOURCE,
+                            format!("labels.prerelease.{channel}: expected a label name or false"),
+                        ));
+                    }
+                }
+            }
+        }
+        if settings.is_empty() {
+            source.remove("labels");
+        }
+    }
     let mut native = translate(&source, None, false, &mut findings);
+    native.insert("comment-mention".into(), mention);
+    native.insert("prerelease-labels".into(), serde_json::json!(labels));
     // release-me uses a major bump for a breaking change before 1.0 by default.
     native
         .entry("breaking-as-minor-before-one")
@@ -270,6 +303,7 @@ fn effect(key: &str, value: &Value) -> Effect {
         | "github-release-draft-until-assets-attach"
         | "force-tag-creation"
         | "delete-release-branch"
+        | "labels"
         | "comment-mention"
         | "token-env"
         | "forge"

@@ -13,7 +13,7 @@ use std::{
 
 use crate::repository::{RepositoryArgs, component_history, report_import};
 
-#[derive(clap::Args, Default)]
+#[derive(clap::Args, Default, Clone)]
 pub struct BuildArgs {
     /// Generate a pre-release build for the predicted base version.
     #[arg(long, value_name = "CHANNEL")]
@@ -181,8 +181,11 @@ pub fn component_predictions(
     }
     // Changes to a released dependency also change the consuming candidate's inputs.
     let mut upstream = BTreeMap::<String, BTreeSet<String>>::new();
-    if matches!(build.prerelease, Some(BuildChannel::Candidate(_)))
-        && !config.dependencies.is_empty()
+    if !config.dependencies.is_empty()
+        && (matches!(build.prerelease, Some(BuildChannel::Candidate(_)))
+            || predictions
+                .values()
+                .any(|prediction| prediction.overrides.channel.is_some()))
     {
         for (input, prediction) in &predictions {
             if prediction.version.is_none() {
@@ -387,6 +390,16 @@ impl Prediction {
             .chain(upstream.into_iter().flatten().map(String::as_str))
     }
 
+    fn effective_build(&self, requested: &BuildArgs) -> BuildArgs {
+        BuildArgs {
+            prerelease: requested
+                .prerelease
+                .clone()
+                .or_else(|| self.overrides.channel.clone().map(BuildChannel::Candidate)),
+            date: requested.date,
+        }
+    }
+
     fn select_build(
         &mut self,
         path: &Path,
@@ -396,7 +409,7 @@ impl Prediction {
         self.candidate = build_candidate(
             path,
             self.candidate_changes(upstream),
-            build,
+            &self.effective_build(build),
             self.version.as_ref(),
             &self.state,
             &self.state.version_tags,

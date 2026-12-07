@@ -126,6 +126,7 @@ dependencies = [
 name = "bumpthis-forge"
 version = "0.0.0"
 dependencies = [
+ "bumpthis-core",
  "bumpthis-git",
  "serde",
  "serde_json",

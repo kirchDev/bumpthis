@@ -408,3 +408,34 @@ fn publishes_the_annotated_tag_before_the_gitea_release() {
     ]);
     forge.publish_release(&tag, &target, "saved notes").unwrap();
 }
+
+#[test]
+fn forgejo_and_gitea_use_repository_collaborator_permissions_for_commands() {
+    use crate::ReleasePulls;
+    let client = server(vec![
+        get(
+            "/issues/7/comments?limit=50&page=1",
+            200,
+            json!([{"id":11,"user":{"login":"maintainer"},"body":"/bumpthis notes hello"}]),
+        ),
+        get("/issues/7/comments?limit=50&page=2", 200, json!([])),
+        get(
+            "/collaborators/maintainer/permission",
+            200,
+            json!({"permission":"write"}),
+        ),
+        get("/issues/7", 200, json!({"labels":[{"name":"release: rc"}]})),
+        Exchange(
+            "POST",
+            "/issues/7/comments",
+            Some(json!({"body":"ack"})),
+            201,
+            json!({}),
+        ),
+    ]);
+    let discussion = client.discussion(7).unwrap();
+    let comments = discussion.comments().unwrap();
+    assert!(discussion.can_write(&comments[0].author).unwrap());
+    assert_eq!(discussion.labels().unwrap(), ["release: rc"]);
+    discussion.reply("ack").unwrap();
+}

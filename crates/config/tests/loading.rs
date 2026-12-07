@@ -783,3 +783,18 @@ fn ecosystem_package_files() {
         r#"{"packageDirectories":[{"default":false,"versionNumber":"1.0.0.5"},{"versionNumber":"2.3.4.NEXT","default":true}]}"#,
     );
 }
+
+#[test]
+fn release_me_maps_comment_mention_and_prerelease_labels() {
+    let repo = Repository::new();
+    fs::write(
+        repo.0.join("release-me.yaml"),
+        "comment-mention: '@ship'\nlabels:\n  prerelease: {beta: preview, rc: false}\n",
+    )
+    .unwrap();
+    let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+    assert_eq!(config.comment_mention, "@ship");
+    assert_eq!(config.prerelease_labels["beta"], "preview");
+    assert_eq!(config.prerelease_labels["alpha"], "release: alpha");
+    assert!(!config.prerelease_labels.contains_key("rc"));
+}

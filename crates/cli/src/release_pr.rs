@@ -1,3 +1,4 @@
+mod commands;
 pub(crate) mod plan;
 mod summaries;
 
@@ -243,6 +244,14 @@ pub(crate) fn reconcile(
                 "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
             )));
         }
+        let config = bumpthis_config::load_at_revision(snapshot.path(), snapshot.target.as_str())?;
+        let commands = match (&pull, promote) {
+            (Some(pr), None) => commands::Commands::read(
+                &client.discussion(pr.number).map_err(forge_error)?,
+                &config,
+            )?,
+            _ => commands::Commands::default(),
+        };
         let (edits, signoff) = if let Some(number) = promote {
             let promotion = crate::release::promotion::plan(
                 client.as_ref(),
@@ -254,8 +263,18 @@ pub(crate) fn reconcile(
             )?;
             (promotion.edits, promotion.signoff)
         } else {
-            let mut plan =
-                plan::Plan::load(&snapshot, base.as_str(), &date, args.prerelease.as_ref())?;
+            let mut plan = plan::Plan::load(
+                &snapshot,
+                config,
+                base.as_str(),
+                &date,
+                if commands.prerelease_command {
+                    None
+                } else {
+                    args.prerelease.as_ref()
+                },
+                &commands.instructions,
+            )?;
             let links = crate::changelog::LinkBase::new(&remote.repository, connection.forge);
             for prediction in plan.predictions.values_mut() {
                 prediction.note_links = Some(links.clone());
@@ -303,7 +322,13 @@ pub(crate) fn reconcile(
             }
         } else {
             let commit = remote
-                .prepare_commit_with_signoff(&snapshot, &edits, promote, signoff.as_deref())
+                .prepare_with_instructions(
+                    &snapshot,
+                    &edits,
+                    promote,
+                    signoff.as_deref(),
+                    &commands.instructions,
+                )
                 .map_err(forge_error)?;
             if !snapshot.publish(&remote, &commit).map_err(forge_error)? {
                 continue;
@@ -336,6 +361,16 @@ pub(crate) fn reconcile(
         let expected_number = if state == "open" { number } else { None };
         if visible.map(|pr| pr.number) != expected_number {
             continue;
+        }
+        if let Some(number) = number
+            && !commands.replies.is_empty()
+        {
+            let discussion = client.discussion(number).map_err(forge_error)?;
+            for reply in &commands.replies {
+                if state == "open" || reply.starts_with("Ignored") {
+                    discussion.reply(reply).map_err(forge_error)?;
+                }
+            }
         }
         if json {
             crate::output::success(

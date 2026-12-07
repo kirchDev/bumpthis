@@ -19,6 +19,7 @@ pub struct ForcedVersion {
 pub struct Overrides {
     pub evidence: Vec<String>,
     pub notes: Vec<String>,
+    pub channel: Option<bumpthis_core::CandidateChannel>,
     pub forced: Option<ForcedVersion>,
     pub conflict: bool,
     pub replacements: BTreeMap<String, Vec<CommitDecision<String>>>,
@@ -38,6 +39,11 @@ impl Overrides {
         for (commit, decision) in state.commits.iter().zip(&report.commits) {
             if !decision.instructions_active {
                 continue;
+            }
+            if result.channel.is_none() {
+                result.channel =
+                    bumpthis_core::overrides::trailer(&commit.message, "Bumpthis-Prerelease")
+                        .and_then(|value| value.parse().ok());
             }
             if let Some(value) = commit.release_as.as_deref() {
                 let version = StableVersion::parse(value).ok_or_else(|| {

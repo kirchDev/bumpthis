@@ -390,3 +390,29 @@ fn reads_the_integrated_gitlab_revision_from_the_same_project_merge_request() {
         assert_eq!(verified.as_ref().map(|pr| pr.integrated.as_str()), expected);
     }
 }
+
+#[test]
+fn command_permissions_include_inherited_project_members() {
+    use crate::ReleasePulls;
+    let client = server(vec![
+        get(
+            "/merge_requests/7/notes?per_page=50&page=1",
+            200,
+            json!([{"id":11,"author":{"id":3},"body":"/bumpthis notes hello"}]),
+        ),
+        get("/members/all/3", 200, json!({"access_level":20})),
+        get("/merge_requests/7", 200, json!({"labels":["release: rc"]})),
+        Exchange(
+            "POST",
+            "/merge_requests/7/notes".into(),
+            Some(json!({"body":"denied"})),
+            201,
+            json!({}),
+        ),
+    ]);
+    let discussion = client.discussion(7).unwrap();
+    let comments = discussion.comments().unwrap();
+    assert!(!discussion.can_write(&comments[0].author).unwrap());
+    assert_eq!(discussion.labels().unwrap(), ["release: rc"]);
+    discussion.reply("denied").unwrap();
+}

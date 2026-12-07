@@ -28,6 +28,11 @@ pull() {
 }
 case "$method $url" in
   'GET https://api.github.com/repos/org/repo') printf '{"permissions":{"push":true}}' ;;
+  'GET '*'/issues/17/comments?'*) if [ -f "$root/comments.json" ]; then cat "$root/comments.json"; else printf '[]'; fi ;;
+  'POST '*'/issues/17/comments') echo "$payload" >> "$root/replies"; printf '{}' ;;
+  'GET '*'/issues/17') if [ -f "$root/labels.json" ]; then cat "$root/labels.json"; else printf '{"labels":[]}'; fi ;;
+  'GET '*'/collaborators/writer/permission') printf '{"permission":"write"}' ;;
+  'GET '*'/collaborators/reader/permission') printf '{"permission":"read"}' ;;
   'GET '*'/pulls?'*)
     printf '['
     if [ -f "$root/creates" ] && [ ! -f "$root/closed" ]; then pull open; fi

@@ -57,6 +57,10 @@ if method == "POST":
     with (root / "writes").open("a") as log:
         print(path, file=log)
 
+if path.startswith("/issues/") and "/comments?" in path:
+    respond([])
+if path.startswith("/issues/") and path.removeprefix("/issues/").isdigit():
+    respond({"labels":[]})
 if not path:
     respond({"permissions": {"push": not (root / "read-only").exists()}})
 fault_file = root / "signing-fault"

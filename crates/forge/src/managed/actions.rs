@@ -94,6 +94,23 @@ impl GitRemote<'_> {
         promotion: Option<u64>,
         signoff: Option<&str>,
     ) -> Result<ObjectId, Error> {
+        self.prepare_with_instructions(
+            snapshot,
+            edits,
+            promotion,
+            signoff,
+            &super::Instructions::default(),
+        )
+    }
+
+    pub fn prepare_with_instructions(
+        &self,
+        snapshot: &ReleaseSnapshot,
+        edits: &BTreeMap<String, String>,
+        promotion: Option<u64>,
+        signoff: Option<&str>,
+        instructions: &super::Instructions,
+    ) -> Result<ObjectId, Error> {
         if signoff
             .is_some_and(|identity| identity.is_empty() || identity.contains(char::is_control))
         {
@@ -110,9 +127,16 @@ impl GitRemote<'_> {
                 parent,
                 promotion,
                 signoff,
+                instructions,
             );
         };
-        let message = managed_message(&snapshot.base, tree.as_str(), promotion, signoff);
+        let message = managed_message(
+            &snapshot.base,
+            tree.as_str(),
+            promotion,
+            signoff,
+            instructions,
+        );
         let expected = format!("{} {parent}\n{message}", tree.as_str());
         let matches_plan = |oid: &ObjectId| -> Result<bool, Error> {
             let info = checked(git(dir).args(["show", "-s", "--format=%T %P%n%B", oid.as_str()]))?;

@@ -81,13 +81,21 @@ pub(crate) struct Plan {
 impl Plan {
     pub(super) fn load(
         snapshot: &ReleaseSnapshot,
+        mut config: Config,
         branch: &str,
         date: &str,
         channel: Option<&CandidateChannel>,
+        instructions: &bumpthis_forge::Instructions,
     ) -> Result<Self, Diagnostic> {
         let root = snapshot.path();
         let target = snapshot.target.as_str();
-        let config = bumpthis_config::load_at_revision(root, target)?;
+        let channel = instructions.channel.as_ref().or(channel);
+        if let Some(version) = &instructions.version {
+            config.release_as = Some(version.clone());
+            for component in config.components.values_mut() {
+                component.release_as = Some(version.clone());
+            }
+        }
         let line = config.branch_line(branch)?;
         let build = BuildArgs {
             date: Some(date.parse::<UtcDate>().map_err(|why| {
@@ -96,6 +104,11 @@ impl Plan {
             prerelease: channel.cloned().map(BuildChannel::Candidate),
         };
         let (mut predictions, _) = component_predictions(root, &config, line, None, &build)?;
+        if let Some(notes) = &instructions.notes {
+            for prediction in predictions.values_mut() {
+                prediction.overrides.notes.push(notes.clone());
+            }
+        }
         let files = destinations(&config)?;
         let mut published = Vec::new();
         for (name, prediction) in &predictions {
@@ -119,7 +132,9 @@ impl Plan {
             let path = &files[name];
             if channel.is_none() {
                 require_stable_request(snapshot.path(), target, path, &config, name, prediction)?;
-                if let Some(head) = &snapshot.previous {
+                if let Some(head) = &snapshot.previous
+                    && snapshot.instructions.channel.is_none()
+                {
                     require_stable_request(
                         snapshot.path(),
                         head.as_str(),

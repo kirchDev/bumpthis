@@ -325,6 +325,14 @@ impl GitHub {
 }
 
 impl crate::ReleasePulls for GitHub {
+    fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
+        Ok(crate::Discussion {
+            api: &self.api,
+            service: crate::discussion::Service::Github,
+            project: &self.repository.project,
+            number,
+        })
+    }
     fn drafts(&self) -> Result<crate::Drafts<'_>, Error> {
         Ok(crate::Drafts::new(
             &self.api,
