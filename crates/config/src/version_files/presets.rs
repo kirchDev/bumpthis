@@ -2,7 +2,7 @@
 use crate::{Updater, VersionFile};
 use Updater::*;
 
-const MAVEN: &str = "/*[local-name()='project']/*[local-name()='version']";
+const MAVEN: &str = "/*[local-name()='project']/*[local-name()='version'] | /*[local-name()='project' and not(*[local-name()='version'])]/*[local-name()='parent']/*[local-name()='version']";
 
 /// Each pattern is relative to the configured package directory.
 pub(crate) fn patterns(kind: &str) -> &'static [(&'static str, Updater, Option<&'static str>)] {

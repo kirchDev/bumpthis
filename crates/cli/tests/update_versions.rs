@@ -1564,3 +1564,46 @@ fn more_lockfiles_composer_hash_encodes_empty_requirement_maps() {
         )
     );
 }
+
+#[test]
+fn go_runtime_assignment_cannot_substitute_for_a_declaration() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "version-files = [{ path = 'version.go', updater = 'go', key = 'Version' }]",
+        ),
+        (
+            "version.go",
+            "package tool\nvar Version = runtime.Version()\nfunc override() {\n Version = \"1.0.0\"\n}\n",
+        ),
+    ]);
+    let result = repo.run("update-versions", &["version.go=2.3.4"]);
+    assert!(!result.status.success());
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
+fn incompatible_build_metadata_is_rejected_before_staging() {
+    for (path, body, updater, key) in [
+        ("DESCRIPTION", "Version: 1.0.0", "r", ""),
+        ("version.rb", "VERSION = '1.0.0'", "ruby", ""),
+        (
+            "Gemfile.lock",
+            "    widget (1.0.0)",
+            "gemfile-lock",
+            ", key = 'widget'",
+        ),
+        (
+            "sfdx-project.json",
+            r#"{"packageDirectories":[{"default":true,"versionNumber":"1.0.0.NEXT"}]}"#,
+            "sfdx",
+            "",
+        ),
+    ] {
+        let config = format!("version-files = [{{path = '{path}', updater = '{updater}'{key}}}]");
+        let repo = repository(&[("bumpthis.toml", &config), (path, body)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.3.4+ci.7")]);
+        assert!(!result.status.success(), "{path}");
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+    }
+}

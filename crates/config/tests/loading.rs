@@ -729,7 +729,7 @@ fn ecosystem_source_files() {
         "__init__.py",
         "python",
         None,
-        "__version__ = '1.0.0'\n",
+        "__version__ = '1.0rc1'\n",
         "__version__ = '2.3.4'\n",
     );
     ecosystem_fixture(
@@ -743,8 +743,8 @@ fn ecosystem_source_files() {
         "setup.cfg",
         "python",
         None,
-        "[metadata]\nversion = 1.0.0 # release\n",
-        "[metadata]\nversion = 2.3.4 # release\n",
+        "[metadata]\n# release\nversion = 1.0.0\n",
+        "[metadata]\n# release\nversion = 2.3.4\n",
     );
     ecosystem_fixture(
         "version.rb",
@@ -757,8 +757,8 @@ fn ecosystem_source_files() {
         "Gemfile.lock",
         "gemfile-lock",
         Some("sample"),
-        "PATH\n  specs:\n    sample (1.0.0)\n      other (1.0.0)\n",
-        "PATH\n  specs:\n    sample (2.3.4)\n      other (1.0.0)\n",
+        "PATH\n  specs:\n    sample (1.2.0.pre.rc.1-java)\n      other (1.0.0)\n",
+        "PATH\n  specs:\n    sample (2.3.4-java)\n      other (1.0.0)\n",
     );
 }
 
@@ -768,14 +768,14 @@ fn ecosystem_package_files() {
         "mix.exs",
         "elixir",
         None,
-        "def project do\n  [app: :a, version: \"1.0.0\"]\nend",
-        "def project do\n  [app: :a, version: \"2.3.4\"]\nend",
+        "def project do\n  [app: :a, deps: [[version: \"8.0.0\"]], version: \"1.0.0\"]\nend",
+        "def project do\n  [app: :a, deps: [[version: \"8.0.0\"]], version: \"2.3.4\"]\nend",
     );
     ecosystem_fixture(
         "dune-project",
         "ocaml",
         None,
-        "(version 1.0.0)\n",
+        "(version 1.2~beta1)\n",
         "(version 2.3.4)\n",
     );
     ecosystem_fixture(
@@ -796,8 +796,8 @@ fn ecosystem_package_files() {
         "MODULE.bazel",
         "bazel",
         None,
-        "module(name='a', version='1.0.0')\nbazel_dep(version='1.0.0')",
-        "module(name='a', version='2.3.4')\nbazel_dep(version='1.0.0')",
+        "module(name='a', # version='8.0.0'\n version='1.0.0')\nbazel_dep(version='1.0.0')",
+        "module(name='a', # version='8.0.0'\n version='2.3.4')\nbazel_dep(version='1.0.0')",
     );
     ecosystem_fixture(
         "versions.tf",
@@ -810,8 +810,8 @@ fn ecosystem_package_files() {
         "blueprint.yaml",
         "krm-blueprint",
         None,
-        "annotation: cnrm/demo/v1.0.0\nimage: test:v1.0.0",
-        "annotation: cnrm/demo/v2.3.4\nimage: test:v1.0.0",
+        "metadata:\n  annotations:\n    cnrm.cloud.google.com/blueprint: cnrm/demo/v1.0.0\nimage: registry.example/cnrm/tool/v1.0.0:prod",
+        "metadata:\n  annotations:\n    cnrm.cloud.google.com/blueprint: cnrm/demo/v2.3.4\nimage: registry.example/cnrm/tool/v1.0.0:prod",
     );
     ecosystem_fixture(
         "pubspec.yaml",
@@ -868,7 +868,7 @@ fn ecosystem_presets_discover_and_import() {
             r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><parent><version>8</version></parent><artifactId>widget</artifactId><version>1.0.0</version></project>"#,
             r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><parent><version>8</version></parent><artifactId>widget</artifactId><version>2.3.4</version></project>"#,
             "xml",
-            "/*[local-name()='project']/*[local-name()='version']",
+            "/*[local-name()='project']/*[local-name()='version'] | /*[local-name()='project' and not(*[local-name()='version'])]/*[local-name()='parent']/*[local-name()='version']",
         ),
         (
             "helm",
@@ -960,7 +960,7 @@ fn ecosystem_detection_pairs_mobile_and_go_manifests() {
                 ),
                 (
                     "package.json",
-                    r#"{"name":"mobile","dependencies":{"expo":"~54.0.0"}}"#,
+                    r#"{"name":"mobile","devDependencies":{"expo":"~54.0.0"}}"#,
                 ),
             ],
             "mobile",
@@ -998,4 +998,20 @@ fn ecosystem_detection_pairs_mobile_and_go_manifests() {
             bumpthis_config::version_files::version_files_at_revision(&repo.0, "HEAD").unwrap();
         assert_eq!(targets[path][0].key.as_deref(), key);
     }
+}
+
+#[test]
+fn discovered_maven_child_uses_its_parent_version() {
+    let source = "<project><parent><version>1.0.0</version></parent><artifactId>child</artifactId><dependencies><dependency><version>1.0.0</version></dependency></dependencies></project>";
+    let repo = Repository::new();
+    fs::write(repo.0.join("pom.xml"), source).unwrap();
+    let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+    assert!(config.detection.iter().any(|e| e.contains("version 1.0.0")));
+    ecosystem_fixture(
+        "pom.xml",
+        "xml",
+        config.version_files[0].key.as_deref(),
+        source,
+        "<project><parent><version>2.3.4</version></parent><artifactId>child</artifactId><dependencies><dependency><version>1.0.0</version></dependency></dependencies></project>",
+    );
 }

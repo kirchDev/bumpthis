@@ -342,15 +342,20 @@ fn ecosystem_package(path: &str, text: &str) -> Result<Option<Package>, Diagnost
             if root.tag_name().name() != "project" {
                 return Ok(None);
             }
-            let child = |name| {
-                root.children()
+            fn child<'a, 'b>(
+                node: roxmltree::Node<'a, 'b>,
+                name: &str,
+            ) -> Option<roxmltree::Node<'a, 'b>> {
+                node.children()
                     .find(|n| n.is_element() && n.tag_name().name() == name)
-                    .and_then(|n| n.text())
-                    .map(str::trim)
-            };
+            }
+            let text_of = |node: roxmltree::Node| node.text().map(|s| s.trim().to_owned());
             return Ok(Some(Package {
-                name: child("artifactId").map(str::to_owned),
-                version: child("version").map(Into::into),
+                name: child(root, "artifactId").and_then(text_of),
+                version: child(root, "version")
+                    .or_else(|| child(root, "parent").and_then(|p| child(p, "version")))
+                    .and_then(text_of)
+                    .map(Into::into),
                 ..Default::default()
             }));
         }
@@ -483,6 +488,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
                     .map_err(|e| invalid("package.json", e))?;
                 file.key = doc
                     .pointer("/dependencies/expo")
+                    .or_else(|| doc.pointer("/devDependencies/expo"))
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
                 config.version_files.push(file);

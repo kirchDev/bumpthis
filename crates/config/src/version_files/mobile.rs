@@ -19,7 +19,7 @@ fn span(source: &str, value: &str) -> Range<usize> {
 }
 
 /// Keep byte offsets stable while removing script comments from consideration.
-fn uncomment(source: &str, ruby: bool) -> String {
+pub(super) fn uncomment(source: &str, ruby: bool) -> String {
     let bytes = source.as_bytes();
     let mut clean = bytes.to_vec();
     let mut i = 0;

@@ -42,7 +42,7 @@ fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
 impl VersionFile {
     pub(crate) fn has_literal(&self, source: &str) -> bool {
         match self.updater {
-            Updater::KrmBlueprint => source.contains("cnrm/") && source.contains("/v"),
+            Updater::KrmBlueprint => super::ecosystems::blueprint_span(source).is_ok(),
             Updater::Python => super::ecosystems::literal(self, source).is_ok(),
             _ => unreachable!(),
         }
@@ -55,6 +55,24 @@ impl VersionFile {
         date: Option<&str>,
         tagged_build: Option<u64>,
     ) -> super::Result<Vec<(Range<usize>, String)>> {
+        match self.updater {
+            Updater::Sfdx | Updater::R
+                if !version
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                return Err(format!(
+                    "{:?} requires a numeric release version, got {version}.",
+                    self.updater
+                ));
+            }
+            Updater::GemfileLock | Updater::Ruby if version.contains('+') => {
+                return Err(format!(
+                    "RubyGems cannot represent build metadata in {version}."
+                ));
+            }
+            _ => {}
+        }
         let span = match self.updater {
             Updater::Json | Updater::Yaml | Updater::Toml | Updater::Xml => {
                 super::structured::span(
@@ -125,7 +143,12 @@ impl VersionFile {
                 Ok(start..start + value.len())
             }
         }?;
-        Ok(vec![(span, version.to_string())])
+        let value = if self.updater == Updater::GemfileLock {
+            version.replace('-', ".pre.")
+        } else {
+            version.to_owned()
+        };
+        Ok(vec![(span, value)])
     }
 }
 
