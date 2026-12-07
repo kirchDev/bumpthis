@@ -34,6 +34,31 @@ pub(super) fn version_literal(value: &str) -> Result<&str> {
         .ok_or_else(|| "Expected one version literal.".into())
 }
 
+/// A dotted revision such as 1.2.3.4 is one field, not an embedded 1.2.3.
+pub(super) fn embedded_version(value: &str) -> Result<Option<&str>> {
+    let mut matches = VERSION.find_iter(value).filter_map(|m| {
+        let candidate = m.as_str().trim_end_matches('.');
+        let before = &value[..m.start()];
+        let after = &value[m.end()..];
+        let extends_left = before
+            .strip_suffix('.')
+            .is_some_and(|s| s.ends_with(|c: char| c.is_ascii_digit()));
+        let extends_right = after
+            .strip_prefix('.')
+            .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()));
+        (!extends_left
+            && !extends_right
+            && !after.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && semver(candidate))
+        .then_some(candidate)
+    });
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err("Multiple possible version targets.".into());
+    }
+    Ok(first.filter(|v| *v != value.strip_prefix('v').unwrap_or(value)))
+}
+
 pub(super) fn release_me(source: &str, version: &str) -> Result<Replacements> {
     let mut edits = Vec::new();
     let mut start = 0;

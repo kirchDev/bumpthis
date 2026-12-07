@@ -27,6 +27,19 @@ pub(super) fn optional_span(
         .transpose()
 }
 
+pub(super) fn replace_selected_string(
+    source: &str,
+    format: Updater,
+    key: &str,
+    version: &str,
+) -> Result<(Range<usize>, String)> {
+    let (value, token) = selected_string(source, format, key)?.ok_or(NO_LITERAL)?;
+    if let Some(old) = super::compat::embedded_version(&value)? {
+        return Ok((literal(source, token, old)?, version.into()));
+    }
+    Ok(whole_string(source, format, token, version))
+}
+
 /// A string preset replaces the complete scalar, including escaped or empty contents.
 pub(super) fn replace_string(
     source: &str,
@@ -35,6 +48,15 @@ pub(super) fn replace_string(
     version: &str,
 ) -> Result<(Range<usize>, String)> {
     let (_, token) = selected_string(source, format, key)?.ok_or(NO_LITERAL)?;
+    Ok(whole_string(source, format, token, version))
+}
+
+fn whole_string(
+    source: &str,
+    format: Updater,
+    token: Range<usize>,
+    version: &str,
+) -> (Range<usize>, String) {
     let raw = source[token.clone()].trim_end_matches(['\r', '\n']);
     if raw.starts_with(['|', '>']) {
         // Keep the block header's spacing and comment after the new inline scalar.
@@ -42,10 +64,10 @@ pub(super) fn replace_string(
         let suffix = header
             .find([' ', '\t'])
             .map_or("", |start| &header[start..]);
-        return Ok((
+        return (
             token.start..token.start + raw.len(),
             format!("{version}{suffix}"),
-        ));
+        );
     }
     let quote = if format == Updater::Toml && (raw.starts_with("\"\"\"") || raw.starts_with("'''"))
     {
@@ -53,10 +75,10 @@ pub(super) fn replace_string(
     } else {
         usize::from(raw.starts_with(['\'', '"']))
     };
-    Ok((
+    (
         token.start + quote..token.start + raw.len() - quote,
         version.into(),
-    ))
+    )
 }
 
 fn selected_string(
@@ -329,6 +351,9 @@ fn xml_token(
     };
     if let Some(select) = select {
         return literal(source, token, select(&selected.string_value())?).map(Some);
+    }
+    if let Some(old) = super::compat::embedded_version(&selected.string_value())? {
+        return literal(source, token, old).map(Some);
     }
     Ok(Some(token))
 }

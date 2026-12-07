@@ -75,7 +75,7 @@ impl VersionFile {
         }
         let span = match self.updater {
             Updater::Json | Updater::Yaml | Updater::Toml => {
-                return Ok(vec![super::structured::replace_string(
+                return Ok(vec![super::structured::replace_selected_string(
                     source,
                     self.updater,
                     self.key.as_deref().ok_or("Missing selector key.")?,
@@ -142,6 +142,9 @@ impl VersionFile {
                     return Err("The plain updater takes no key.".into());
                 }
                 let value = source.trim();
+                if value.is_empty() || value.contains(char::is_whitespace) {
+                    return Err("Expected exactly one token in the plain version file.".into());
+                }
                 let start = source.len() - source.trim_start().len();
                 Ok(start..start + value.len())
             }
