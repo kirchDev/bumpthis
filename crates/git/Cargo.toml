@@ -1,16 +1,16 @@
 [package]
 name = "bumpthis-git"
-version = "0.0.0"
+version = "0.1.0"
 description = "Reads commits and tags from a Git repository for bumpthis."
 license = "MIT"
 edition.workspace = true
 repository.workspace = true
 
 [dev-dependencies]
-bumpthis-core = { path = "../core", version = "0.0.0" }
+bumpthis-core = { path = "../core", version = "0.1.0" }
 
 [lints]
 workspace = true
 
 [dependencies]
-bumpthis-core = { path = "../core", version = "0.0.0" }
+bumpthis-core = { path = "../core", version = "0.1.0" }

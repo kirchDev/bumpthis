@@ -1,0 +1,15 @@
+# 0.1.0 (2026-12-07)
+
+## Features
+
+- **core:** add actionable diagnostics ([fa24363](https://github.com/kirchdev/bumpthis/commit/fa24363d5fa8c6fe6338a45a18a1b4f0d676227b))
+- **config:** dispatch explicit version-files by updater ([48a3dbe](https://github.com/kirchdev/bumpthis/commit/48a3dbeb2e1e116b0dce53e1faf5fbcd7016dd03))
+- **cli:** expose release records and write CI prediction outputs ([5d0e2df](https://github.com/kirchdev/bumpthis/commit/5d0e2dfc99191fc6e74403493dbac41966609ef8))
+- **release:** show the changelog in the release pull request ([52e0b82](https://github.com/kirchdev/bumpthis/commit/52e0b821f4ac9549c5b6a716194acff194cc5fa1))
+- **changelog:** link commits and move the managed note to the end ([90978ad](https://github.com/kirchdev/bumpthis/commit/90978ad9e9c6e25cffa5a754acd4dfd557b67acf))
+- **config:** release changed components on a shared version line ([2d6245a](https://github.com/kirchdev/bumpthis/commit/2d6245a27c1a82ddbd118508a60e56b10805ca6f))
+- **release:** sign managed commits as a selected GitHub App ([77f23cc](https://github.com/kirchdev/bumpthis/commit/77f23cc92ae019652d944a6bfa42e5b1b748dfc4))
+
+## Bug fixes
+
+- **deps:** update dependencies and reorganize the documentation ([116246e](https://github.com/kirchdev/bumpthis/commit/116246e34e52f0f32fc3b1c65877012cd855f066))
