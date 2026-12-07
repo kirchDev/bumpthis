@@ -1,6 +1,6 @@
 # Predict a release in GitHub Actions
 
-After the first CLI binary release, copy [predict.yml](predict.yml) into your repository’s `.github/workflows/` directory. Replace the illustrative `v1.2.3` with an exact published CLI tag. The action commit SHA pins the installer, and the `version` input pins the executable. The action checks the archive against the same release’s `SHA256SUMS` before installation.
+After a CLI release containing `ci-run`, copy [predict.yml](predict.yml) into your repository’s `.github/workflows/` directory. Replace the illustrative `v1.2.3` with an exact published CLI tag. The action commit SHA pins the installer, and the `version` input pins the executable. The action checks the archive against the same release’s `SHA256SUMS` before installation.
 
 Use a Linux x86_64 or arm64 runner with Bash, curl, GNU tar and sha256sum. Check out the full history and tags with `fetch-depth: 0` so bumpthis can find the previous release. The installed `bumpthis` executable is also available on `PATH` in later steps of the job.
 
@@ -18,7 +18,7 @@ To run the same action on Forgejo, Gitea, or Codeberg, or to select an HTTPS rel
 
 ## Preview a pull request before merging
 
-Copy [the PR workflow](../../.github/workflows/pr-preview.yml) in your repository. After a CLI release containing `pr-preview` is published, set the repository Actions variable `BUMPTHIS_CLI_VERSION` to its exact tag. The workflow starts calculating previews once this variable is set.
+Copy [the PR workflow](../../.github/workflows/pr-preview.yml) into your repository’s `.github/workflows/` directory. After a CLI release containing `pr-preview` is published, set the repository Actions variable `BUMPTHIS_CLI_VERSION` to its exact tag. The workflow starts calculating previews once this variable is set.
 
 Opening, reopening, synchronizing or editing a PR refreshes one bot-owned comment and the `bumpthis / PR title` commit status on its current head. The forecast adds one hypothetical squash commit with the current title to the base revision. Changed paths select the components, including both sides of renames. The next version includes changes already pending on the base. The title bump describes the proposed change.
 
