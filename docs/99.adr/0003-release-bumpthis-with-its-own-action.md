@@ -17,8 +17,6 @@ The first release also had no published binary to start from.
 
 We will release bumpthis with the Action in this repository, running a CLI built from the same checkout. The binary and image workflows live here as well. No release or publishing workflow from `kirchDev/workflows` is called. CI, CodeQL and the promotion pull request keep calling the shared bodies.
 
-Publication waits for approval through a protected GitHub environment.
-
 ## Consequences
 
 - Each release exercises the path that users of the Action rely on.
