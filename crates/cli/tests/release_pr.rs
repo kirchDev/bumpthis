@@ -805,6 +805,13 @@ suite = ["cli", "lib"]
                 out.stdout
             };
             let report = publish_and_select();
+            let data: Value = serde_json::from_slice(&report).unwrap();
+            let mut releases = vec![];
+            if !group.is_empty() {
+                releases.push(json!({"component":"cli","version":"0.1.0","tag":"v0.1.0"}));
+            }
+            releases.push(json!({"component":"lib","version":"0.1.0","tag":"validation-v0.1.0"}));
+            assert_eq!(data["data"]["releases"], json!(releases));
             let writes = fs::read(repo.0.join("writes")).unwrap();
             publish_and_select();
             assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);

@@ -326,9 +326,12 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
     let commit = release.repo.commit.as_str();
     if json {
+        let releases: Vec<_> = release.releases.iter().map(|p| serde_json::json!({
+            "component": p.name, "version": p.section.version.as_str(), "tag": p.tag.as_str()
+        })).collect();
         crate::output::success(
             "release",
-            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags,"notifications":notifications}),
+            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags,"releases":releases,"notifications":notifications}),
         );
     } else {
         println!("Released {} at {commit}.", tags.join(", "));

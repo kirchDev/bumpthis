@@ -2,6 +2,7 @@
 
 mod api_check;
 mod changelog;
+mod ci_output;
 mod components;
 mod doctor;
 mod explain;
