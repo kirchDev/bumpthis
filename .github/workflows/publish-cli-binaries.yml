@@ -1,44 +1,62 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 
-name: Publish CLI binaries
+name: Build CLI release assets
 
-on:
-  workflow_call:
-    inputs:
-      release-json:
-        description: Successful bumpthis release --json output for this repository
-        type: string
-        required: true
-    outputs:
-      cli-tag:
-        description: Verified CLI tag, empty for a library-only release
-        value: ${{ jobs.select.outputs.cli-tag }}
+on: workflow_call
+
+permissions:
+  contents: read
 
 jobs:
-  select:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      cli-tag: ${{ steps.select.outputs.cli-tag }}
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - id: select
-        env:
-          RELEASE_JSON: ${{ inputs.release-json }}
-        shell: bash
-        run: python3 scripts/release-cli-tag.py <<< "$RELEASE_JSON" >> "$GITHUB_OUTPUT"
+      - run: rustup target add "$TARGET"
+      - run: cargo build --locked --release --target "$TARGET" --package bumpthis --bin bumpthis
+      - run: tar --mtime=@0 --owner=0 --group=0 -czf "bumpthis-$TARGET.tar.gz" -C "target/$TARGET/release" bumpthis
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: bumpthis-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          overwrite: true
 
-  binaries:
-    needs: select
-    if: needs.select.outputs.cli-tag != ''
-    concurrency: bumpthis-binaries-${{ needs.select.outputs.cli-tag }}
-    permissions:
-      contents: write
-    uses: kirchDev/workflows/.github/workflows/_publish-rust-binaries.yml@3995195beb58b6c51fd5c03dea29fdf99cad488a # v0.22.0
-    with:
-      tag-name: ${{ needs.select.outputs.cli-tag }}
-      working-directory: crates/cli
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: assets
+      - run: go install sigs.k8s.io/bom/cmd/bom@v0.8.0
+      - name: Create checksums and SPDX documents
+        working-directory: assets
+        env:
+          COMMITTED_AT: ${{ github.event.head_commit.timestamp }}
+        run: |
+          SOURCE_DATE_EPOCH=$(date -d "$COMMITTED_AT" +%s)
+          export SOURCE_DATE_EPOCH
+          sha256sum bumpthis-*.tar.gz > SHA256SUMS
+          for asset in bumpthis-*.tar.gz SHA256SUMS; do
+            "$(go env GOPATH)/bin/bom" generate --offline --file "$asset" --name "$asset" --namespace "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA#$asset" -o "$asset.spdx.json"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cli-release-inputs
+          path: assets/
+          if-no-files-found: error
+          overwrite: true
