@@ -1,18 +1,17 @@
 use crate::{Branch, Capability, Error, Forge, ObjectId, PullRequest, Release, Tag};
 
 /// The line that identifies a managed PR. The rest of the body is regenerated.
-pub fn managed_marker(base: &Branch) -> String {
-    format!(
-        "Managed by [bumpthis](https://github.com/kirchDev/bumpthis) for {}.",
-        base.as_str()
-    )
-}
+pub const MANAGED_MARKER: &str = "Managed by [bumpthis](https://github.com/kirchDev/bumpthis).";
 
 pub fn is_managed_body(body: &str, base: &Branch) -> bool {
-    // PRs opened before the link was added carry the plain sentence.
-    let plain = format!("Managed by bumpthis for {}.", base.as_str());
-    let marker = managed_marker(base);
-    body.lines().any(|line| line == marker || line == plain)
+    // Earlier PRs named the target branch, with and without the link.
+    let named = format!(" for {}.", base.as_str());
+    body.lines().any(|line| {
+        line == MANAGED_MARKER
+            || line.strip_suffix(&named).is_some_and(|start| {
+                start == "Managed by bumpthis" || MANAGED_MARKER.strip_suffix('.') == Some(start)
+            })
+    })
 }
 
 pub struct MergedPull {
