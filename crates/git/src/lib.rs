@@ -368,6 +368,23 @@ pub fn reachable_tags_at(path: &Path, commit: &str) -> Result<Vec<String>, Error
         .collect())
 }
 
+/// Check the component's stable tags on every branch in the fetched repository.
+pub fn has_newer_major_release(
+    path: &Path,
+    format: &TagFormat,
+    version: &StableVersion,
+) -> Result<bool, Error> {
+    let major = version.as_str().split_once('.').unwrap().0;
+    let refs = tag_refs(path)?;
+    Ok(refs
+        .split(|&byte| byte == b'\n')
+        .filter_map(|row| str::from_utf8(row).ok()?.split_once('\0'))
+        .filter_map(|(_, tag)| format.version(tag))
+        .any(|other| {
+            other.as_str().split_once('.').unwrap().0 == major && other.precedence(version).is_gt()
+        }))
+}
+
 fn tag_refs(path: &Path) -> Result<Vec<u8>, Error> {
     output_bytes(git(
         path,

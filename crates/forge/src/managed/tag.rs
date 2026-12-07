@@ -66,21 +66,8 @@ impl GitRemote<'_> {
             .filter_map(|row| row.split_once(' '))
             .find(|(r, _)| *r == name)
             .map(|(_, oid)| oid);
-        if let Some(oid) = previous {
-            let ancestor = |older: &str, newer: &str| {
-                git(dir)
-                    .args(["merge-base", "--is-ancestor", older, newer])
-                    .status()
-                    .map(|s| s.success())
-                    .map_err(|_| Error::Transport)
-            };
-            // Replaying an older release must preserve a later release's alias.
-            if ancestor(repo.commit.as_str(), oid)? {
-                return Ok(());
-            }
-            if !ancestor(oid, repo.commit.as_str())? {
-                return Err(Error::Invalid("Major tag points to divergent history"));
-            }
+        if previous == Some(repo.commit.as_str()) {
+            return Ok(());
         }
         let lease = format!("--force-with-lease={name}:{}", previous.unwrap_or(""));
         let spec = format!("{}:{name}", repo.commit.as_str());

@@ -219,7 +219,8 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
         let template = component.map_or(&config.tag_template, |c| &c.tag_template);
         let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
         let major_tag = if component.map_or(config.major_tag, |c| c.major_tag)
-            && section.version.candidate_base().is_none()
+            && let Some(stable) = bumpthis_git::StableVersion::parse(section.version.as_str())
+            && !bumpthis_git::has_newer_major_release(root, &format, &stable)?
         {
             let (major, _) = section
                 .version
@@ -436,7 +437,9 @@ impl VerifiedRelease {
                     .move_major_tag(&self.repo, alias)
                     .map_err(forge_error)?;
             }
-            records.push((&publication.tag, record));
+            if !record.draft {
+                records.push((&publication.tag, record));
+            }
         }
         Ok(notifications::dispatch(
             &self.notifications,

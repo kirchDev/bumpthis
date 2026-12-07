@@ -235,14 +235,13 @@ mod lifecycle {
             format!(
                 r#"{settings}
 changelog-aggregation = "by-component"
+components.cli.tag-template = "v{{version}}"
+components.lib.path = "lib"
 [changelog-files]
 cli = "NEWS.md"
 lib = "NEWS.md"
 [linked-groups]
 suite = ["cli", "lib"]
-[components.cli]
-tag-template = "v{{version}}"
-[components.lib]
 "#
             ),
         )
@@ -702,6 +701,52 @@ tag-template = "v{{version}}"
             fs::write(repo.0.join("fingerprint"), fingerprint).unwrap();
             repo.git(&["tag", "-f", tag, pull["merge_commit_sha"].as_str().unwrap()]);
             assert!(!publish(&repo, &path).status.success());
+        }
+    }
+
+    #[test]
+    fn highest_stable_version_controls_the_major_alias_across_branches() {
+        let (repo, path, pull) = merged_packages(MergeMethod::Squash, "major-tag = true");
+        let commit = pull["merge_commit_sha"].as_str().unwrap();
+        repo.git(&["switch", "-c", "maintenance", &format!("{commit}^")]);
+        repo.commit("fix: maintenance patch");
+        let maintenance = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["tag", "v0.0.1"]);
+        repo.git(&["tag", "v0"]);
+        repo.git(&["switch", "main"]);
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0"]), commit);
+        assert_eq!(repo.git(&["rev-parse", "lib-v0"]), commit);
+
+        repo.git(&["tag", "v0.10.0", &maintenance]);
+        repo.git(&["tag", "-f", "v0", &maintenance]);
+        let replay = publish(&repo, &path);
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0"]), maintenance);
+    }
+
+    #[test]
+    fn mixed_batch_announces_only_public_releases_once_in_either_order() {
+        for (draft, public_tag) in [("lib", "v0.1.0"), ("cli", "lib-v0.1.0")] {
+            let settings =
+                format!("notifications = {{ team = 'slack' }}\ncomponents.{draft}.draft = true");
+            let (repo, path, _) = merged_packages(MergeMethod::Squash, &settings);
+            notification_fixtures(&repo, &[("slack", 200)]);
+            for expected in ["sent", "skipped"] {
+                let out = publish_with(&repo, &path, "17", &["--json"]);
+                assert!(out.status.success(), "{out:?}");
+                let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(result["data"]["notifications"]["team"], expected);
+            }
+            let sent = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+            let message: Value = serde_json::from_str(&sent).unwrap();
+            assert_eq!(
+                message["text"],
+                format!(
+                    "Released {public_tag} — https://github.com/org/repo/releases/tag/{public_tag}"
+                )
+            );
         }
     }
 

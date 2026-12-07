@@ -47,9 +47,7 @@ pub(super) fn dispatch(
     releases: &[(&Tag, ConfirmedRelease)],
     resend: &[String],
 ) -> Report {
-    // All publishers reconcile in the same order. Only the creator of the final
-    // release record announces the batch, including after a partial publication.
-    let created = releases.last().is_some_and(|(_, record)| record.created);
+    let created = releases.iter().any(|(_, record)| record.created);
     let lines: Option<Vec<_>> = releases
         .iter()
         .map(|(tag, record)| {
@@ -66,7 +64,7 @@ pub(super) fn dispatch(
             .iter()
             .filter(|(name, _)| resend.is_empty() || resend.contains(name))
             .map(|(name, service)| {
-                let outcome = if !created && resend.is_empty() {
+                let outcome = if releases.is_empty() || (!created && resend.is_empty()) {
                     Outcome::Skipped
                 } else if let Some(message) = &message {
                     request(name, *service, message)

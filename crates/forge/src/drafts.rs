@@ -340,6 +340,7 @@ impl<'a> Drafts<'a> {
             }
             if keep_draft {
                 return Ok(ConfirmedRelease {
+                    draft: true,
                     created: false,
                     notes_url: current.html_url,
                 });
@@ -356,6 +357,7 @@ impl<'a> Drafts<'a> {
             created = patched.is_ok();
         }
         Ok(ConfirmedRelease {
+            draft: false,
             created,
             notes_url: current.html_url,
         })
