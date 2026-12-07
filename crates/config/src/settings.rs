@@ -10,6 +10,23 @@ use bumpthis_core::{Bump, BumpRules, Diagnostic, VersionScheme};
 use bumpthis_git::{StableVersion, TagFormat, VersionLine};
 use serde::{Deserialize, Serialize};
 
+/// A repository-relative file and its version selector.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionFile {
+    pub path: String,
+    pub updater: Updater,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Updater {
+    Plain,
+    Marker,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub changelog: ChangelogOptions,
@@ -30,6 +47,7 @@ pub struct Config {
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub version_scheme: VersionScheme,
+    pub version_files: Vec<VersionFile>,
     pub version_markers: BTreeMap<String, Vec<String>>,
     pub release_as: Option<StableVersion>,
     pub initial_version: StableVersion,
@@ -59,6 +77,7 @@ impl Default for Config {
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
             version_scheme: VersionScheme::default(),
+            version_files: Vec::new(),
             version_markers: BTreeMap::new(),
             release_as: None,
             initial_version: StableVersion::parse("0.1.0").unwrap(),
@@ -151,6 +170,8 @@ pub(crate) struct Settings {
     version_scheme: VersionScheme,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     version_markers: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    version_files: Vec<VersionFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     release_as: Option<String>,
     initial_version: Option<String>,
@@ -235,6 +256,7 @@ impl Settings {
         Self {
             include_empty_commits: config.include_empty_commits,
             linked_groups: config.linked_groups.clone(),
+            version_files: config.version_files.clone(),
             changelog: config.changelog.clone(),
             version_scheme: config.version_scheme,
             release_as: config.release_as.as_ref().map(ToString::to_string),
@@ -298,6 +320,7 @@ impl Settings {
             linked_groups: self.linked_groups,
             version_scheme: self.version_scheme,
             version_markers: self.version_markers,
+            version_files: self.version_files,
             include_empty_commits: self.include_empty_commits,
             bump_dependents: self.bump_dependents,
             include_dev_dependencies: self.include_dev_dependencies,

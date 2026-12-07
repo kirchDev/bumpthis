@@ -1,5 +1,6 @@
 //! Plan edits to explicitly requested marker files from the same commit as the manifests.
 use super::{Editor, StableVersion, invalid, semver};
+use crate::{Updater, VersionFile};
 use bumpthis_core::Diagnostic;
 use bumpthis_git::{RootFile, read_root_files};
 use std::{
@@ -42,24 +43,58 @@ fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
     span.ok_or_else(|| format!("No version before marker '{marker}'."))
 }
 
-/// Read only native marker settings from the commit used for the edit.
-pub fn version_markers_at_revision(
+impl VersionFile {
+    fn span(&self, source: &str) -> Result<Range<usize>, String> {
+        match self.updater {
+            Updater::Marker => {
+                version_span(source, self.key.as_deref().ok_or("Missing marker key.")?)
+            }
+            Updater::Plain => {
+                if self.key.is_some() {
+                    return Err("The plain updater takes no key.".into());
+                }
+                let value = source.trim();
+                if !semver(value) {
+                    return Err("Expected exactly one version in the file.".into());
+                }
+                let start = source.len() - source.trim_start().len();
+                Ok(start..start + value.len())
+            }
+        }
+    }
+}
+
+pub fn version_files_at_revision(
     root: &Path,
     head: &str,
-) -> Result<BTreeMap<String, Vec<String>>, Diagnostic> {
-    Ok(crate::parse(
+) -> Result<BTreeMap<String, Vec<VersionFile>>, Diagnostic> {
+    let config = crate::parse(
         root,
         Some(head),
         &read_root_files(root, head, &crate::NAMES)?,
-    )?
-    .version_markers)
+    )?;
+    let mut files = BTreeMap::<_, Vec<_>>::new();
+    for (path, markers) in config.version_markers {
+        files
+            .entry(path.clone())
+            .or_default()
+            .extend(markers.into_iter().map(|key| VersionFile {
+                path: path.clone(),
+                updater: Updater::Marker,
+                key: Some(key),
+            }));
+    }
+    for file in config.version_files {
+        files.entry(file.path.clone()).or_default().push(file);
+    }
+    Ok(files)
 }
 
-pub fn plan_markers(
+pub fn plan_version_files(
     root: &Path,
     head: &str,
     targets: &BTreeMap<String, StableVersion>,
-    settings: &BTreeMap<String, Vec<String>>,
+    settings: &BTreeMap<String, Vec<VersionFile>>,
     sources: &mut BTreeMap<String, String>,
     edits: &mut BTreeMap<String, String>,
 ) -> Result<(), Diagnostic> {
@@ -90,13 +125,10 @@ pub fn plan_markers(
             replacements: vec![],
         };
         let mut starts = BTreeSet::new();
-        for marker in markers {
-            let span = version_span(&source, marker).map_err(|why| invalid(path, why))?;
+        for file in markers {
+            let span = file.span(&source).map_err(|why| invalid(path, why))?;
             if !starts.insert(span.start) {
-                return Err(invalid(
-                    path,
-                    format!("Multiple markers select the same version at '{marker}'."),
-                ));
+                return Err(invalid(path, "Multiple selectors select the same version."));
             }
             if &source[span.clone()] != version.as_str() {
                 editor.replacements.push((span, version.to_string()));

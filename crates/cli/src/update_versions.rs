@@ -21,7 +21,7 @@ pub struct Args {
     /// UTC date for a linked calendar release (YYYY-MM-DD).
     #[arg(long, requires = "group")]
     date: Option<bumpthis_core::UtcDate>,
-    /// Repository-relative manifest or configured marker file and its new stable version.
+    /// Repository-relative manifest or configured version file and its new stable version.
     #[arg(required_unless_present = "group", value_name = "FILE=VERSION")]
     targets: Vec<String>,
 }
@@ -42,7 +42,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         ),
         None => (
             explicit_targets(args.targets)?,
-            bumpthis_config::version_files::version_markers_at_revision(&root, &head)?,
+            bumpthis_config::version_files::version_files_at_revision(&root, &head)?,
         ),
     };
     let marked = versions
@@ -62,7 +62,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         &mut sources,
         &mut edits,
     )?;
-    bumpthis_config::version_files::plan_markers(
+    bumpthis_config::version_files::plan_version_files(
         &root,
         &head,
         &marked,

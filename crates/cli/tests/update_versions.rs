@@ -845,3 +845,21 @@ fn uses_committed_markers_for_explicit_release_targets() {
         assert_eq!(fs::read(repo.0.join("bumpthis.toml")).unwrap(), b"");
     }
 }
+
+#[test]
+fn configured_plain_version_file_preserves_whitespace() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='VERSION'\nupdater='plain'",
+        ),
+        ("VERSION", "1.0.0\r\n"),
+    ]);
+    let result = repo.run("update-versions", &["VERSION=2.3.4"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(repo.0.join("VERSION")).unwrap(), b"2.3.4\r\n");
+}
