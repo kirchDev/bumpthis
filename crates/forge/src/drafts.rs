@@ -43,6 +43,14 @@ struct Asset {
     id: u64,
     name: String,
     browser_download_url: Option<String>,
+    state: Option<String>,
+    size: Option<u64>,
+}
+
+impl Asset {
+    fn is_empty_starter(&self) -> bool {
+        self.state.as_deref() == Some("starter") && self.size == Some(0)
+    }
 }
 
 impl<'a> Drafts<'a> {
@@ -160,14 +168,19 @@ impl<'a> Drafts<'a> {
         Ok(release)
     }
 
+    fn asset(&self, release: &DraftRelease, name: &str) -> Result<Option<Asset>, Error> {
+        self.pages(&format!("/releases/{}/assets", release.id), |a: &Asset| {
+            a.name == name
+        })
+    }
+
     pub fn download(&self, release: &DraftRelease, name: &str, dest: &Path) -> Result<bool, Error> {
-        let Some(asset) = self
-            .pages(&format!("/releases/{}/assets", release.id), |a: &Asset| {
-                a.name == name
-            })?
-        else {
+        let Some(asset) = self.asset(release, name)? else {
             return Ok(false);
         };
+        if self.provider == Provider::GitHub && release.draft && asset.is_empty_starter() {
+            return Ok(false);
+        }
         let url = match self.provider {
             Provider::GitHub => format!("{}/releases/assets/{}", self.api.endpoint, asset.id),
             Provider::Gitea => validated_base(
@@ -208,6 +221,19 @@ impl<'a> Drafts<'a> {
             }
             Provider::Gitea => format!("{}/releases/{}/assets", self.api.endpoint, release.id),
         };
+        // A failed GitHub upload can leave an empty asset that reserves the name.
+        if self.provider == Provider::GitHub
+            && let Some(asset) = self.asset(release, name)?.filter(Asset::is_empty_starter)
+        {
+            let placeholder = format!("{}/releases/assets/{}", self.api.endpoint, asset.id);
+            let (status, _) = self
+                .api
+                .http
+                .send("DELETE", &placeholder, &self.api.token, None)?;
+            if !matches!(status, 204 | 404) {
+                return Err(Error::Http(status));
+            }
+        }
         self.transfer(&format!("{base}?name={}", encode(name)), file, true)
     }
 

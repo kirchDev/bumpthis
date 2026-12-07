@@ -988,6 +988,31 @@ suite = ["cli", "lib"]
     }
 
     #[test]
+    fn retries_an_interrupted_github_draft_asset_upload() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::MergeCommit,
+            r#"verification = { artifacts = { cli = ["app.bin"] } }"#,
+        );
+        artifact_fixture(&repo, "app.bin");
+        fs::write(repo.0.join("interrupt-upload"), "app.bin").unwrap();
+
+        let draft = || {
+            let record = fs::read(repo.0.join("release-v0.1.0")).unwrap();
+            serde_json::from_slice::<Value>(&record).unwrap()["draft"].clone()
+        };
+        let stored = repo.0.join("assets-1");
+        assert!(!publish(&repo, &path).status.success());
+        assert_eq!(draft(), true);
+        assert!(fs::read(stored.join("app.bin")).unwrap().is_empty());
+
+        let retry = publish(&repo, &path);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(draft(), false);
+        assert_eq!(fs::read(stored.join("app.bin")).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(stored).unwrap().count(), 4);
+    }
+
+    #[test]
     fn draft_waits_for_verified_artifacts_and_reuses_uploaded_evidence() {
         let (repo, path, pull) = merged_packages(
             MergeMethod::Squash,
