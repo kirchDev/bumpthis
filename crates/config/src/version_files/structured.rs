@@ -19,8 +19,47 @@ pub(super) fn optional_span(
     updater: Updater,
     key: &str,
 ) -> Result<Option<Range<usize>>> {
+    if updater == Updater::Xml {
+        return xml(source, key);
+    }
+    selected_string(source, updater, key)?
+        .map(|(value, token)| literal(source, token, super::compat::version_literal(&value)?))
+        .transpose()
+}
+
+/// A string preset replaces the complete scalar, including escaped or empty contents.
+pub(super) fn replace_string(
+    source: &str,
+    format: Updater,
+    key: &str,
+    version: &str,
+) -> Result<(Range<usize>, String)> {
+    let (_, token) = selected_string(source, format, key)?.ok_or(NO_LITERAL)?;
+    let raw = source[token.clone()].trim_end_matches(['\r', '\n']);
+    if raw.starts_with(['|', '>']) {
+        // Keep the block header's spacing and comment after the new inline scalar.
+        let header = raw.lines().next().unwrap();
+        let suffix = header
+            .find([' ', '\t'])
+            .map_or("", |start| &header[start..]);
+        return Ok((
+            token.start..token.start + raw.len(),
+            format!("{version}{suffix}"),
+        ));
+    }
+    let quote = usize::from(raw.starts_with(['\'', '"']));
+    Ok((
+        token.start + quote..token.start + raw.len() - quote,
+        version.into(),
+    ))
+}
+
+fn selected_string(
+    source: &str,
+    updater: Updater,
+    key: &str,
+) -> Result<Option<(String, Range<usize>)>> {
     let value: Value = match updater {
-        Updater::Xml => return xml(source, key),
         Updater::Json => serde_json::from_str(source).map_err(|e| e.to_string())?,
         Updater::Yaml => {
             let yaml: serde_yaml_ng::Value =
@@ -39,7 +78,6 @@ pub(super) fn optional_span(
         return Ok(None);
     };
     let value = selected.node().as_str().ok_or(NO_LITERAL)?;
-    let old = super::compat::version_literal(value)?;
     let location = selected.location();
     let token = match updater {
         Updater::Json => json(source, location)?,
@@ -47,7 +85,7 @@ pub(super) fn optional_span(
         Updater::Toml => toml_span(source, location)?,
         _ => unreachable!(),
     };
-    literal(source, token, old).map(Some)
+    Ok(Some((value.to_owned(), token)))
 }
 
 pub(super) fn literal(source: &str, token: Range<usize>, old: &str) -> Result<Range<usize>> {

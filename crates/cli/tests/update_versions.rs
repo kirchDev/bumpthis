@@ -102,6 +102,91 @@ fn deploy_image_selectors_update_only_configured_repositories() {
     }
 }
 
+fn assert_image_refused(updater: &str, source: &str, version: &str, reason: &str) {
+    let config =
+        format!("[[version-files]]\npath='deploy.yaml'\nupdater='{updater}'\nkey='team/api'");
+    let repo = repository(&[("bumpthis.toml", &config), ("deploy.yaml", source)]);
+    let result = repo.run("update-versions", &[&format!("deploy.yaml={version}")]);
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && message.contains(reason),
+        "{message}"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn deploy_rejects_shared_image_tag_anchors() {
+    assert_image_refused(
+        "kustomize",
+        "images:\n- name: team/api\n  newTag: &tag 1.2.3\n- name: team/worker\n  newTag: *tag\n",
+        "2.0.0",
+        "shared YAML",
+    );
+}
+
+#[test]
+fn deploy_rejects_build_metadata_in_image_tags() {
+    for (updater, source) in [
+        ("kustomize", "images: [{name: team/api, newTag: '1.2.3'}]"),
+        (
+            "docker-compose",
+            "services: {api: {image: 'team/api:1.2.3'}}",
+        ),
+    ] {
+        assert_image_refused(updater, source, "2.0.0+build.7", "not a valid image tag");
+    }
+}
+
+#[test]
+fn deploy_rejects_digest_pinned_kustomize_images() {
+    let source = format!(
+        "images:\n- name: team/api\n  newTag: 1.2.3\n  digest: sha256:{}\n",
+        "a".repeat(64)
+    );
+    assert_image_refused("kustomize", &source, "2.0.0", "pinned by digest");
+}
+
+#[test]
+fn deploy_metadata_accepts_arbitrary_literal_strings() {
+    for (path, updater, before, after) in [
+        (
+            "Chart.yaml",
+            "helm-app-version",
+            "appVersion: |- # pinned\n  internal beta\n",
+            "appVersion: 2.0.0 # pinned\n",
+        ),
+        (
+            "Chart.yaml",
+            "helm-app-version",
+            "appVersion: '2024.06' # calendar\n",
+            "appVersion: '2.0.0' # calendar\n",
+        ),
+        (
+            "openapi.yaml",
+            "openapi",
+            "info: {version: 'v1'}\n",
+            "info: {version: '2.0.0'}\n",
+        ),
+        (
+            "openapi.json",
+            "openapi",
+            r#"{"info":{"version":""}}"#,
+            r#"{"info":{"version":"2.0.0"}}"#,
+        ),
+    ] {
+        let config = format!("[[version-files]]\npath='{path}'\nupdater='{updater}'");
+        let repo = repository(&[("bumpthis.toml", &config), (path, before)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(path)).unwrap(), after);
+    }
+}
+
 #[test]
 fn ambiguous_image_leaves_the_index_and_worktree_intact() {
     let source = "services:\n  api: {image: 'team/api:1.0.0'}\n  job: {image: 'team/api:1.0.0'}\n";

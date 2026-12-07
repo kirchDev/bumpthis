@@ -83,11 +83,12 @@ impl VersionFile {
             | Updater::Codemeta
             | Updater::Openapi
             | Updater::Deno
-            | Updater::Jsr => super::deploy::preset(self, source),
+            | Updater::Jsr => return Ok(vec![super::deploy::preset(self, source, version)?]),
             Updater::DockerCompose | Updater::Kustomize => super::deploy::image_span(
                 source,
                 self.updater,
                 self.key.as_deref().ok_or("Missing image name.")?,
+                version,
             ),
             Updater::Generic | Updater::ReleasePlease => {
                 return super::compat::release_please(self, source, version, date);
