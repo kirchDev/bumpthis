@@ -22,6 +22,8 @@ serde_json_path = "0.7"
 serde_path_to_error = "0.1"
 serde_yaml_ng = "0.10"
 toml = "1"
-xml-adapters = { version = "0.2", default-features = false, features = ["xpath"] }
+xml-adapters = { version = "0.2", default-features = false, features = [
+  "xpath"
+] }
 xpath-eval = "0.4"
 yaml-edit = "0.3.6"
