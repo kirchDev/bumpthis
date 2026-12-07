@@ -5,10 +5,10 @@ description: Migrate a repository using release-me.yaml and the release-me GitHu
 
 # Migrate from release-me
 
-Run `bumpthis --version` first. This skill targets CLI major 0 and JSON schema major 1. Check `schemaVersion` on each JSON response before reading `data` or `error`. On mismatch, warn and stop. Show the matching install command with `vX.Y.Z` replaced by the installed CLI's exact tag:
+Run `bumpthis --version` first. This skill targets CLI major 0 and JSON schema major 1. Check `schemaVersion` on each JSON response before reading `data` or `error`. On mismatch, warn and stop. Show the matching install command with `X.Y.Z` replaced by the installed CLI's version:
 
 ```sh
-pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/vX.Y.Z/skills/bumpthis-migrate-release-me
+pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/bumpthis-vX.Y.Z/skills/bumpthis-migrate-release-me
 ```
 
 For a source build, use the skill from the same commit.

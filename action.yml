@@ -8,7 +8,7 @@ inputs:
     description: Path to an already built trusted CLI executable
     required: false
   version:
-    description: Exact bumpthis CLI release tag, including the v prefix
+    description: Exact bumpthis CLI release tag, such as bumpthis-v1.2.3
     required: false
   command:
     description: CLI subcommand and optional arguments

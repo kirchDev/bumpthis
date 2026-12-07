@@ -105,7 +105,7 @@ impl<'a> Drafts<'a> {
         &self,
         tag: &Tag,
         target: &ObjectId,
-        body: &str,
+        text: crate::ReleaseText<'_>,
         prerelease: bool,
         mode: PublicationMode,
     ) -> Result<DraftRelease, Error> {
@@ -144,8 +144,8 @@ impl<'a> Drafts<'a> {
             }
             None => {
                 let created = self.api.request::<Value>("POST", "/releases", Some(&json!({
-                    "tag_name": tag.as_str(), "target_commitish": target.as_str(), "name": tag.as_str(),
-                    "body": body, "prerelease": prerelease, "draft": true
+                    "tag_name": tag.as_str(), "target_commitish": target.as_str(), "name": text.title,
+                    "body": text.body, "prerelease": prerelease, "draft": true
                 })));
                 lookup()?.ok_or_else(|| {
                     created
@@ -155,8 +155,11 @@ impl<'a> Drafts<'a> {
             }
         };
         if release.tag_name != tag.as_str()
-            || release.name != tag.as_str()
-            || release.body.as_deref().unwrap_or_default() != body
+            || !text.matches(
+                tag,
+                &release.name,
+                release.body.as_deref().unwrap_or_default(),
+            )
             || release.prerelease != prerelease
             || release.draft
                 && (mode == PublicationMode::VerifyOnly
@@ -330,7 +333,7 @@ impl<'a> Drafts<'a> {
         tag: &Tag,
         target: &ObjectId,
     ) -> Result<ConfirmedRelease, Error> {
-        self.finish_with_visibility(release, tag, target, false)
+        self.finish_with_visibility(release, tag, target, false, None)
     }
 
     pub fn finish_with_visibility(
@@ -339,6 +342,7 @@ impl<'a> Drafts<'a> {
         tag: &Tag,
         target: &ObjectId,
         keep_draft: bool,
+        latest: Option<bool>,
     ) -> Result<ConfirmedRelease, Error> {
         if !self.forge.tag_at(tag, target)? {
             return Err(Error::Invalid("Verified release tag disappeared"));
@@ -372,9 +376,11 @@ impl<'a> Drafts<'a> {
                     notes_url: current.html_url,
                 });
             }
-            let patched = self
-                .api
-                .request::<Value>("PATCH", &path, Some(&json!({"draft":false})));
+            let mut payload = json!({"draft":false});
+            if let Some(latest) = latest.filter(|_| self.provider == Provider::GitHub) {
+                payload["make_latest"] = latest.to_string().into();
+            }
+            let patched = self.api.request::<Value>("PATCH", &path, Some(&payload));
             current = read()?;
             if current.draft {
                 return Err(patched

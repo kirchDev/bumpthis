@@ -8,10 +8,10 @@ description: Use the bumpthis CLI to predict a release from Conventional Commits
 Run `bumpthis --version` first. This skill targets CLI major 0 and JSON schema major 1.
 If the CLI major differs, or a JSON response has a different
 `schemaVersion`, stop and warn the user. Show the matching install command,
-replacing `vX.Y.Z` with the exact tag for the installed CLI.
+replacing `X.Y.Z` with the version of the installed CLI.
 
 ```sh
-pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/vX.Y.Z/skills/bumpthis
+pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/bumpthis-vX.Y.Z/skills/bumpthis
 ```
 
 For a source build, use the skill from the same commit.

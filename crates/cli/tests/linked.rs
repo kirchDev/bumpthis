@@ -231,6 +231,21 @@ fn uses_a_shared_nightly_counter_across_member_namespaces() {
 }
 
 #[test]
+fn latest_release_names_a_declared_component() {
+    let repo = Repo::new();
+    for (name, valid) in [("cli", true), ("missing", false)] {
+        let config = format!("latest-release='{name}'\n[components.cli]\n[components.lib]\n");
+        fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+        let out = repo.run("components", &["--json"]);
+        assert_eq!(out.status.success(), valid, "{out:?}");
+        if !valid {
+            let doc = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+            assert_eq!(doc["error"]["code"], "config.invalid_latest_release");
+        }
+    }
+}
+
+#[test]
 fn diagnoses_invalid_group_declarations() {
     for groups in [
         "suite=[]",

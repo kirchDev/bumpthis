@@ -5,10 +5,10 @@ description: Migrate a GitHub repository from release-please to bumpthis. Compar
 
 # Migrate from release-please
 
-Run `bumpthis --version` first. This skill targets CLI major 0 and JSON schema major 1. Check `schemaVersion` before reading `data` or `error` on each JSON response. If either major differs, stop and show the install command with `vX.Y.Z` replaced by the installed CLI's exact tag:
+Run `bumpthis --version` first. This skill targets CLI major 0 and JSON schema major 1. Check `schemaVersion` before reading `data` or `error` on each JSON response. If either major differs, stop and show the install command with `X.Y.Z` replaced by the installed CLI's version:
 
 ```sh
-pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/vX.Y.Z/skills/bumpthis-migrate-release-please
+pnpm dlx skills add https://github.com/kirchDev/bumpthis/tree/bumpthis-vX.Y.Z/skills/bumpthis-migrate-release-please
 ```
 
 For a source build, use the skill from the same commit.

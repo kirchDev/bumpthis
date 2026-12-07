@@ -48,6 +48,32 @@ impl MergedPull {
     }
 }
 
+/// What a forge release shows besides its tag.
+#[derive(Clone, Copy)]
+pub struct ReleaseText<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    /// GitHub's "Latest" label. None leaves the choice to the forge.
+    pub latest: Option<bool>,
+}
+
+impl ReleaseText<'_> {
+    /// Earlier versions used the tag as the title.
+    pub(super) fn matches(&self, tag: &Tag, title: &str, body: &str) -> bool {
+        (title == self.title || title == tag.as_str()) && body == self.body
+    }
+}
+
+/// Escape a tag for a compare page, keeping the separators forges show themselves.
+pub(super) fn compare_path(from: &Tag, to: &Tag) -> String {
+    let tag = |tag: &Tag| {
+        crate::http::encode(tag.as_str())
+            .replace("%2F", "/")
+            .replace("%40", "@")
+    };
+    format!("compare/{}...{}", tag(from), tag(to))
+}
+
 pub(super) trait Publisher: Forge {
     fn published_record(
         &self,
@@ -59,7 +85,7 @@ pub(super) trait Publisher: Forge {
         &self,
         tag: &Tag,
         target: &ObjectId,
-        body: &str,
+        text: ReleaseText<'_>,
         prerelease: bool,
     ) -> Result<(), Error>;
     /// False means absent. A different target is an error.
@@ -86,7 +112,7 @@ pub(super) fn publish<F: Publisher>(
     forge: &F,
     tag: &Tag,
     target: &ObjectId,
-    body: &str,
+    text: ReleaseText<'_>,
     prerelease: bool,
     mode: PublicationMode,
 ) -> Result<ConfirmedRelease, Error> {
@@ -99,7 +125,7 @@ pub(super) fn publish<F: Publisher>(
     forge.require(capabilities)?;
     let existing = forge
         .published_record(tag, target, prerelease)?
-        .map(|release| compatible(release, tag, body))
+        .map(|release| compatible(release, tag, text))
         .transpose()?;
     if !forge.tag_at(tag, target)? {
         if mode != PublicationMode::Publish {
@@ -122,7 +148,7 @@ pub(super) fn publish<F: Publisher>(
     if mode == PublicationMode::VerifyOnly {
         return Err(Error::Invalid("Expected a published forge release"));
     }
-    let created = forge.create_release(tag, target, body, prerelease);
+    let created = forge.create_release(tag, target, text, prerelease);
     let succeeded = created.is_ok();
     // A conflict or lost response can mean a concurrent publisher succeeded.
     let record = forge
@@ -132,7 +158,7 @@ pub(super) fn publish<F: Publisher>(
                 .err()
                 .unwrap_or(Error::Invalid("Created release is missing"))
         })?;
-    let record = compatible(record, tag, body)?;
+    let record = compatible(record, tag, text)?;
     if !forge.tag_at(tag, target)? {
         return Err(Error::Invalid("Published release tag is missing"));
     }
@@ -143,8 +169,8 @@ pub(super) fn publish<F: Publisher>(
     })
 }
 
-fn compatible(release: Release, tag: &Tag, body: &str) -> Result<Release, Error> {
-    if release.tag == *tag && release.name == tag.as_str() && release.body == body {
+fn compatible(release: Release, tag: &Tag, text: ReleaseText<'_>) -> Result<Release, Error> {
+    if release.tag == *tag && text.matches(tag, &release.name, &release.body) {
         Ok(release)
     } else {
         Err(Error::Invalid(
@@ -157,14 +183,33 @@ pub(super) fn verify_candidate<F: Publisher>(
     forge: &F,
     tag: &Tag,
     target: &ObjectId,
-    body: &str,
+    text: ReleaseText<'_>,
 ) -> Result<(), Error> {
     let release = forge
         .published_record(tag, target, true)?
         .ok_or(Error::Invalid("Candidate release has not been published"))?;
-    compatible(release, tag, body)?;
+    compatible(release, tag, text)?;
     if !forge.tag_at(tag, target)? {
         return Err(Error::Invalid("Published candidate tag is missing"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_paths_escape_tags_but_keep_readable_separators() {
+        for (from, to, path) in [
+            ("web@v1.0.0", "web@v1.1.0", "web@v1.0.0...web@v1.1.0"),
+            ("a/1.0.0", "a/1.1.0+b(1)", "a/1.0.0...a/1.1.0%2Bb%281%29"),
+        ] {
+            let path = format!("compare/{path}");
+            assert_eq!(
+                compare_path(&Tag::new(from).unwrap(), &Tag::new(to).unwrap()),
+                path
+            );
+        }
+    }
 }

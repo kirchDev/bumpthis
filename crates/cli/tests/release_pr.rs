@@ -768,11 +768,7 @@ suite = ["cli", "lib"]
         for member in members {
             let name = member["name"].as_str().unwrap();
             assert_eq!(member["version"], "0.1.0", "{name}");
-            let tag = if name == "bumpthis" {
-                "v0.1.0".to_owned()
-            } else {
-                format!("{name}-v0.1.0")
-            };
+            let tag = format!("{name}-v0.1.0");
             assert!(
                 report["data"]["tags"]
                     .as_array()
@@ -787,6 +783,8 @@ suite = ["cli", "lib"]
             let record: Value =
                 serde_json::from_slice(&fs::read(repo.0.join(format!("release-{tag}"))).unwrap())
                     .unwrap();
+            assert_eq!(record["name"], format!("{name} v0.1.0"));
+            assert_eq!(record["make_latest"], (name == "bumpthis").to_string());
             let notes = std::path::Path::new(member["manifest_path"].as_str().unwrap())
                 .with_file_name("CHANGELOG.md");
             // The release title already names the version.
@@ -832,6 +830,26 @@ suite = ["cli", "lib"]
             .output()
             .unwrap();
         assert!(build.status.success(), "{build:?}");
+
+        // Each release links to the changes since the same crate's last version.
+        repo.git(&["switch", "-q", "main"]);
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        let published = publish_signed();
+        assert!(published.status.success(), "{published:?}");
+        for name in ["bumpthis", "bumpthis-forge"] {
+            let record = fs::read(repo.0.join(format!("release-{name}-v0.2.0"))).unwrap();
+            let record: Value = serde_json::from_slice(&record).unwrap();
+            let range = format!("{name}-v0.1.0...{name}-v0.2.0");
+            let link = format!(
+                "**Full changes:** [{range}](https://github.com/org/repo/compare/{range})\n"
+            );
+            let body = record["body"].as_str().unwrap();
+            assert!(
+                body == link || body.ends_with(&format!("\n\n{link}")),
+                "{body}"
+            );
+            assert_eq!(body.contains("add another forge"), name == "bumpthis-forge");
+        }
     }
 
     #[test]
@@ -1031,6 +1049,32 @@ suite = ["cli", "lib"]
         let replay = publish(&repo, &path);
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(repo.git(&["rev-parse", "v0"]), maintenance);
+    }
+
+    #[test]
+    fn latest_label_stays_with_the_highest_version_of_the_selected_component() {
+        for (selected, newer, expected) in [
+            ("cli", None, ["true", "false"]),
+            ("lib", None, ["false", "true"]),
+            ("cli", Some("v0.10.0"), ["false", "false"]),
+        ] {
+            let settings = format!("latest-release = '{selected}'");
+            let (repo, path, pull) = merged_packages(MergeMethod::Squash, &settings);
+            if let Some(tag) = newer {
+                let commit = pull["merge_commit_sha"].as_str().unwrap();
+                repo.git(&["switch", "-c", "next", &format!("{commit}^")]);
+                repo.commit("feat: next line");
+                repo.git(&["tag", tag]);
+                repo.git(&["switch", "main"]);
+            }
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            for (tag, latest) in ["v0.1.0", "lib-v0.1.0"].into_iter().zip(expected) {
+                let record = fs::read(repo.0.join(format!("release-{tag}"))).unwrap();
+                let record: Value = serde_json::from_slice(&record).unwrap();
+                assert_eq!(record["make_latest"], latest, "{selected} {tag}");
+            }
+        }
     }
 
     #[test]
@@ -1601,10 +1645,11 @@ notifications = { team = "slack" }"#,
             let (repo, path, pull) = merged_group(method);
             let result = publish(&repo, &path);
             assert!(result.status.success(), "{result:?}");
-            for (tag, entries) in [
-                ("v0.1.0", ""),
+            for (tag, title, entries) in [
+                ("v0.1.0", "cli v0.1.0", ""),
                 (
                     "lib-v0.1.0",
+                    "lib v0.1.0",
                     "\n> **Generated summary:** Filter the result list.\n\n## Features\n\n- introduce filters\n\n# Migration guide\n\nUpgrade the filters.\n",
                 ),
             ] {
@@ -1617,6 +1662,8 @@ notifications = { team = "slack" }"#,
                     &fs::read(repo.0.join(format!("release-{tag}"))).unwrap(),
                 )
                 .unwrap();
+                assert_eq!(record["name"], title);
+                assert_eq!(record["make_latest"], Value::Null);
                 assert_eq!(record["body"], entries.trim_start_matches('\n'));
             }
         }

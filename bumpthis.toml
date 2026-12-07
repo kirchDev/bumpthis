@@ -1,6 +1,8 @@
 # A crate releases when it or a crate it depends on changes.
 bump-dependents = true
 changelog-commit-links = true
+# People install the CLI. The other crates are its parts.
+latest-release = "bumpthis"
 
 # Released crates take the next version of one shared line. The others keep theirs.
 [version-families]
@@ -16,9 +18,7 @@ workspace = [
 
 [components.bumpthis]
 path = "crates/cli"
-tag-template = "v{version}"
 
-# Named libraries use the default {component}-v{version} tag.
 [components.bumpthis-config]
 path = "crates/config"
 
