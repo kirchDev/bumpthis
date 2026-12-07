@@ -1303,7 +1303,17 @@ fn mobile_build_numbers_across_release_lines() {
     repo.commit("feat: main release");
     repo.git(&["tag", "-a", "sdk-v2.1.0", "-m", "SDK release"]);
     repo.git(&["switch", "maintenance"]);
-    let result = repo.run("update-versions", &["app.gradle=1.4.1", "sdk.gradle=1.5.0"]);
+    for target in ["sdk.gradle=1.5.0", "sdk.gradle=3.0.0+build"] {
+        let result = repo.run("update-versions", &["app.gradle=1.4.1", target]);
+        assert!(!result.status.success());
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            message.contains("3000000") && message.contains("increment"),
+            "{message}"
+        );
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+    let result = repo.run("update-versions", &["app.gradle=1.4.1", "sdk.gradle=3.0.1"]);
     assert!(
         result.status.success(),
         "{}",
@@ -1315,7 +1325,7 @@ fn mobile_build_numbers_across_release_lines() {
     );
     assert_eq!(
         repo.git(&["show", ":sdk.gradle"]),
-        "versionName '1.5.0'\nversionCode 1005000"
+        "versionName '3.0.1'\nversionCode 3000001"
     );
     repo.commit("chore: record release");
     for (version, why) in [
@@ -1606,4 +1616,101 @@ fn incompatible_build_metadata_is_rejected_before_staging() {
         assert!(!result.status.success(), "{path}");
         assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
     }
+}
+
+#[test]
+fn mobile_tagged_kotlin_counter_is_read_or_rejected() {
+    let path = "build.gradle.kts";
+    let config = "version-files = [{path='build.gradle.kts', updater='android'}]";
+    let repo = repository(&[("bumpthis.toml", config)]);
+    repo.git(&["tag", "v0.1.0"]);
+    fs::write(repo.0.join(path), "versionName = \"0.2.0\"").unwrap();
+    repo.git(&["add", path]);
+    repo.commit("feat: introduce app");
+    repo.git(&["tag", "v0.2.0"]);
+    fs::write(
+        repo.0.join(path),
+        "versionName = \"1.0.0\"\nversionCode = 5_1",
+    )
+    .unwrap();
+    repo.git(&["add", path]);
+    repo.commit("feat: introduce build number");
+    let maintenance = repo.git(&["rev-parse", "HEAD"]);
+    for (tag, code) in [("v2.0.0", "1_000"), ("v2.0.1", "buildNumber()")] {
+        repo.git(&["switch", "--detach", &maintenance]);
+        fs::write(
+            repo.0.join(path),
+            format!("versionName = \"2.0.0\"\nversionCode = {code}"),
+        )
+        .unwrap();
+        repo.git(&["add", path]);
+        repo.commit("feat: main release");
+        repo.git(&["tag", tag]);
+        repo.git(&["switch", "--detach", &maintenance]);
+        let result = repo.run("update-versions", &["build.gradle.kts=1.1.0"]);
+        if code == "1_000" {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                repo.git(&["show", ":build.gradle.kts"]),
+                "versionName = \"1.1.0\"\nversionCode = 1001"
+            );
+            repo.commit("chore: record maintenance build");
+        } else {
+            assert!(!result.status.success());
+            let message = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                message.contains("build.gradle.kts") && message.contains("versionCode"),
+                "{message}"
+            );
+            assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        }
+    }
+}
+
+#[test]
+fn mobile_gradle_selects_only_the_project_scope() {
+    let config = "version-files = [{path='build.gradle.kts', updater='gradle'}]";
+    let nested = "publishing { publications { create<MavenPublication>(\"legacy\") {\n  version = \"4.0.0\"\n} } }\ndependencies {\n  version { strictly(\"2.0.0\") } // }\n}\n";
+    for project in ["", "version = \"1.0.0\"\n"] {
+        let source = format!("{nested}{project}");
+        let repo = repository(&[("bumpthis.toml", config), ("build.gradle.kts", &source)]);
+        let result = repo.run("update-versions", &["build.gradle.kts=1.1.0"]);
+        if project.is_empty() {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("Missing"));
+            assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        } else {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(repo.0.join("build.gradle.kts")).unwrap(),
+                format!("{nested}version = \"1.1.0\"\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn mobile_podspec_skips_heredoc_description() {
+    let config = "version-files = [{path='Kit.podspec', updater='podspec'}]";
+    let description =
+        "  s.description = <<-DESC\n    It's a framework.\n    s.version = '4.0.0'\n  DESC\n";
+    let source = format!("Pod::Spec.new do |s|\n{description}  s.version = '1.0.0'\nend\n");
+    let repo = repository(&[("bumpthis.toml", config), ("Kit.podspec", &source)]);
+    let result = repo.run("update-versions", &["Kit.podspec=1.1.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("Kit.podspec")).unwrap(),
+        source.replace("'1.0.0'", "'1.1.0'")
+    );
 }

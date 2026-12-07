@@ -48,7 +48,7 @@ pub(super) fn literal(file: &VersionFile, source: &str) -> Result<Range<usize>> 
             if source.contains('`') {
                 return Err("Unsupported raw Go string in version file.".into());
             }
-            let clean = super::mobile::uncomment(source, false);
+            let clean = super::mobile::script_source(source, Updater::Go);
             let name = key(file, Some("Version"))?;
             let span = unique(
                 &clean,
@@ -114,7 +114,7 @@ fn script_version(updater: Updater, source: &str) -> Result<Range<usize>> {
     if source.contains("\"\"\"") || source.contains("'''") {
         return Err("Unsupported multiline string in version file.".into());
     }
-    let clean = super::mobile::uncomment(source, true);
+    let clean = super::mobile::script_source(source, updater);
     let (head, field) = if updater == Updater::Bazel {
         (
             r"(?m)^[ \t]*module\s*\(",
