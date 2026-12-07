@@ -43,7 +43,10 @@ fn bitbucket_default_predicts_in_the_clone_and_exports_variables() {
         .env("BITBUCKET_CLONE_DIR", &repo.0)
         .env("BITBUCKET_PIPELINES_VARIABLES_PATH", &variables)
         .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "true")
-        .env("BUMPTHIS_VERSION", concat!("v", env!("CARGO_PKG_VERSION")))
+        .env(
+            "BUMPTHIS_VERSION",
+            concat!("bumpthis-v", env!("CARGO_PKG_VERSION")),
+        )
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -74,12 +77,14 @@ fn woodpecker_preserves_quoted_arguments_and_cli_exit_status() {
 
 #[test]
 fn different_requested_version_names_the_matching_image() {
-    let out = entrypoint()
-        .env("PLUGIN_VERSION", "v2.3.4+test.1")
-        .output()
-        .unwrap();
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("ghcr.io/kirchdev/bumpthis:2.3.4_test.1")
-    );
+    for version in ["v2.3.4+test.1", "bumpthis-v2.3.4+test.1"] {
+        let out = entrypoint()
+            .env("PLUGIN_VERSION", version)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("ghcr.io/kirchdev/bumpthis:2.3.4_test.1")
+        );
+    }
 }

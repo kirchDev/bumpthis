@@ -190,18 +190,20 @@ impl Rest {
         &self,
         tag: &Tag,
         target: &ObjectId,
-        name: &str,
-        body: &str,
+        text: crate::ReleaseText<'_>,
         prerelease: bool,
     ) -> Result<Release, Error> {
         let mut payload = json!({
             "tag_name": tag.as_str(),
             "target_commitish": target.as_str(),
-            "name": name,
-            "body": body
+            "name": text.title,
+            "body": text.body
         });
         if prerelease {
             payload["prerelease"] = true.into();
+        }
+        if let Some(latest) = text.latest {
+            payload["make_latest"] = latest.to_string().into();
         }
         let release: ReleaseResponse = self.request("POST", "/releases", Some(&payload))?;
         release.metadata(tag)
@@ -220,7 +222,14 @@ impl Rest {
         if let Some(existing) = existing {
             return Ok(Applied::Release(existing));
         }
-        let release = self.create_release(tag, target, name, body, false)?;
+        let release = {
+            let text = crate::ReleaseText {
+                title: name,
+                body,
+                latest: None,
+            };
+            self.create_release(tag, target, text, false)?
+        };
         // A tag created between the lookup and POST takes precedence over target_commitish.
         verify_target(false)?;
         Ok(Applied::Release(release))

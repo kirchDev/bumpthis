@@ -387,21 +387,34 @@ pub fn reachable_tags_at(path: &Path, commit: &str) -> Result<Vec<String>, Error
         .collect())
 }
 
-/// Check the component's stable tags on every branch in the fetched repository.
-pub fn has_newer_major_release(
+/// List the component's newer stable versions on every branch in the fetched repository.
+pub fn newer_releases(
     path: &Path,
     format: &TagFormat,
     version: &StableVersion,
-) -> Result<bool, Error> {
-    let major = version.as_str().split_once('.').unwrap().0;
+) -> Result<Vec<StableVersion>, Error> {
     let refs = tag_refs(path)?;
     Ok(refs
         .split(|&byte| byte == b'\n')
         .filter_map(|row| str::from_utf8(row).ok()?.split_once('\0'))
         .filter_map(|(_, tag)| format.version(tag))
-        .any(|other| {
-            other.as_str().split_once('.').unwrap().0 == major && other.precedence(version).is_gt()
-        }))
+        .filter(|other| other.precedence(version).is_gt())
+        .collect())
+}
+
+/// Find the component's highest stable tag below this version that the commit contains.
+pub fn previous_release_tag(
+    path: &Path,
+    commit: &str,
+    format: &TagFormat,
+    version: &StableVersion,
+) -> Result<Option<String>, Error> {
+    Ok(reachable_tags_at(path, commit)?
+        .into_iter()
+        .filter_map(|tag| Some((format.version(&tag)?, tag)))
+        .filter(|(other, _)| other.precedence(version).is_lt())
+        .max_by(|(a, _), (b, _)| a.precedence(b))
+        .map(|(_, tag)| tag))
 }
 
 fn tag_refs(path: &Path) -> Result<Vec<u8>, Error> {

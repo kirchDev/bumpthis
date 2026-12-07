@@ -19,6 +19,7 @@ else
 fi
 
 if [ -n "$version" ]; then
+    version=${version#bumpthis-}
     bundled=$(bumpthis --version)
     if [ "$version" != "v${bundled#bumpthis }" ]; then
         tag=$(printf '%s' "${version#v}" | tr '+' '_')

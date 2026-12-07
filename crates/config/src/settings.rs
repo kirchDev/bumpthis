@@ -85,6 +85,8 @@ pub struct Config {
     pub linked_groups: BTreeMap<String, Vec<String>>,
     /// Components that take the next version of one shared line when they release.
     pub version_families: BTreeMap<String, Vec<String>>,
+    /// The component whose releases carry GitHub's "Latest" label.
+    pub latest_release: Option<String>,
     /// Internal component names required by each dependent.
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
@@ -126,6 +128,7 @@ impl Default for Config {
             include_dev_dependencies: false,
             linked_groups: BTreeMap::new(),
             version_families: BTreeMap::new(),
+            latest_release: None,
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
             version_scheme: VersionScheme::default(),
@@ -225,6 +228,8 @@ pub(crate) struct Settings {
     linked_groups: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     version_families: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_release: Option<String>,
     #[serde(skip_serializing_if = "is_default")]
     include_empty_commits: bool,
     #[serde(skip_serializing_if = "is_default")]
@@ -337,6 +342,7 @@ impl Settings {
             include_empty_commits: config.include_empty_commits,
             linked_groups: config.linked_groups.clone(),
             version_families: config.version_families.clone(),
+            latest_release: config.latest_release.clone(),
             version_files: config.version_files.clone(),
             changelog: config.changelog.clone(),
             version_scheme: config.version_scheme,
@@ -450,6 +456,7 @@ impl Settings {
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,
             version_families: self.version_families,
+            latest_release: self.latest_release,
             version_scheme: self.version_scheme,
             version_drift_exclude: self.version_drift_exclude,
             version_markers: self.version_markers,
@@ -629,6 +636,15 @@ impl Settings {
         }
         TagFormat::validate_namespaces(&formats)?;
         config.validate_linked_groups()?;
+        if let Some(name) = &config.latest_release
+            && !config.components.contains_key(name)
+        {
+            return Err(Diagnostic::new(
+                "config.invalid_latest_release",
+                format!("latest-release: unknown component '{name}'"),
+                "Name a component declared in this configuration.",
+            ));
+        }
         Ok(config)
     }
 }

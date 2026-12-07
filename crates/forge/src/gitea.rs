@@ -277,14 +277,23 @@ impl crate::ReleasePulls for Gitea {
         &self,
         tag: &Tag,
         target: &ObjectId,
-        body: &str,
+        text: crate::ReleaseText<'_>,
         prerelease: bool,
         mode: crate::PublicationMode,
     ) -> Result<crate::ConfirmedRelease, Error> {
-        crate::publication::publish(self, tag, target, body, prerelease, mode)
+        crate::publication::publish(self, tag, target, text, prerelease, mode)
     }
-    fn verify_candidate(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
-        crate::publication::verify_candidate(self, tag, target, body)
+    fn compare_url(&self, from: &Tag, to: &Tag) -> Option<String> {
+        let path = crate::publication::compare_path(from, to);
+        Some(format!("https://{}/{path}", self.repository))
+    }
+    fn verify_candidate(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        text: crate::ReleaseText<'_>,
+    ) -> Result<(), Error> {
+        crate::publication::verify_candidate(self, tag, target, text)
     }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
         #[derive(Deserialize)]
@@ -327,11 +336,19 @@ impl crate::publication::Publisher for Gitea {
         &self,
         tag: &Tag,
         target: &ObjectId,
-        body: &str,
+        text: crate::ReleaseText<'_>,
         prerelease: bool,
     ) -> Result<(), Error> {
         self.api
-            .create_release(tag, target, tag.as_str(), body, prerelease)
+            .create_release(
+                tag,
+                target,
+                crate::ReleaseText {
+                    latest: None,
+                    ..text
+                },
+                prerelease,
+            )
             .map(|_| ())
     }
     fn published_record(

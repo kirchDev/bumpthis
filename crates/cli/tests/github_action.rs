@@ -56,7 +56,7 @@ fn release_assets(repo: &Repo) {
         r#"#!/bin/sh
 while [ "$1" != -o ]; do shift; done
 echo "$3" >> downloads
-case "$3" in 'https://[fd00::1]/assets/v1.2.3/'*) cp "${3##*/}" "$2";; *) exit 11;; esac
+case "$3" in 'https://[fd00::1]/assets/v1.2.3/'*|'https://[fd00::1]/assets/bumpthis-v1.2.3/'*) cp "${3##*/}" "$2";; *) exit 11;; esac
 "#,
     )
     .unwrap();
@@ -150,7 +150,19 @@ fn action_installs_the_checked_archive_for_the_runner_and_passes_through_status(
             );
         }
     }
+    fs::write(repo.0.join("SHA256SUMS"), &checksum).unwrap();
+    let out = invoke("GITHUB", "X64", "bumpthis-v1.2.3", "--version");
+    assert!(out.status.success(), "{out:?}");
+    let downloads = fs::read_to_string(repo.0.join("downloads")).unwrap();
+    assert!(
+        downloads
+            .lines()
+            .last()
+            .unwrap()
+            .contains("/bumpthis-v1.2.3/")
+    );
     for (arch, tag) in [
+        ("X64", "bumpthis-forge-v1.2.3"),
         ("X86", "v1.2.3"),
         ("X64", "latest"),
         ("X64", "v1.2.3-rc..1"),
