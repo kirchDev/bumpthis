@@ -1,12 +1,22 @@
 //! Compute a complete release edit from the committed manifest contents.
 mod cargo;
+mod deploy;
+mod drift;
+pub use drift::version_drift;
 mod graph;
 mod lockfiles;
-pub use graph::{component_manifests, package_manifests};
+pub use graph::{component_manifests, package_manifests, release_manifests};
 pub(crate) use graph::{dependency_graph, dependency_manifest_paths, explicit_workspaces};
 pub use lockfiles::plan_lockfiles;
+mod compat;
+mod ecosystems;
 mod markers;
-pub use markers::{plan_markers, version_markers_at_revision};
+pub(crate) mod presets;
+mod structured;
+pub use markers::{
+    plan_component_version_files, plan_release_version_files, plan_version_files,
+    version_files_at_revision, version_files_for_component_at_revision,
+};
 mod npm;
 mod python;
 
@@ -168,6 +178,24 @@ impl<'s> Document<'s> {
                 })
             }
             _ => Err("Unsupported release manifest.".into()),
+        }
+    }
+
+    fn version_field(&self) -> (&'static str, bool) {
+        match self {
+            Document::Npm(p) => ("version", p.version.is_some()),
+            Document::Cargo(t) => (
+                "package.version",
+                t.get("package")
+                    .and_then(|p| p.get_ref().get("version"))
+                    .is_some(),
+            ),
+            Document::Python(t) => (
+                "project.version",
+                t.get("project")
+                    .and_then(|p| p.get_ref().get("version"))
+                    .is_some(),
+            ),
         }
     }
 
@@ -352,3 +380,4 @@ pub fn plan_versions(
     }
     Ok(edits)
 }
+mod mobile;

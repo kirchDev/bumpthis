@@ -166,6 +166,8 @@ fn sections(
 
 #[derive(Eq, PartialEq)]
 struct Publication {
+    draft: bool,
+    major_tag: Option<Tag>,
     name: String,
     tag: Tag,
     section: Section,
@@ -191,21 +193,69 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
         .flat_map(|group| group.members)
         .map(|member| (member.component, member.tag))
         .collect();
+    let component_versions = sections
+        .iter()
+        .map(|(name, section)| (name.clone(), section.version.clone()))
+        .collect();
+    let mut pending = BTreeMap::new();
+    version_files::plan_release_version_files(
+        root,
+        snapshot.commit.as_str(),
+        snapshot.parent.as_str(),
+        &config,
+        &component_versions,
+        &mut BTreeMap::new(),
+        &mut pending,
+    )?;
+    if let Some(path) = pending.keys().next() {
+        return Err(invalid(format!(
+            "Merged version file '{path}' disagrees with the dated release notes."
+        )));
+    }
     let mut targets = BTreeMap::new();
     let mut releases = Vec::new();
     let mut packages = BTreeMap::new();
     for (name, section) in sections {
         let component = config.components.get(&name);
+        let template = component.map_or(&config.tag_template, |c| &c.tag_template);
+        let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
+        let major_tag = if component.map_or(config.major_tag, |c| c.major_tag)
+            && let Some(stable) = bumpthis_git::StableVersion::parse(section.version.as_str())
+            && !bumpthis_git::has_newer_major_release(root, &format, &stable)?
+        {
+            let (major, _) = section
+                .version
+                .as_str()
+                .split_once('.')
+                .expect("validated release version");
+            let alias = format.tag(major);
+            for (other, settings) in &config.components {
+                if other == &name {
+                    continue;
+                }
+                let other_format =
+                    TagFormat::for_component(Some(other), Some(&settings.tag_template))?;
+                if let Some(text) = other_format.version_text(&alias)
+                    && (ReleaseVersion::parse(text).is_some()
+                        || (settings.major_tag
+                            && !text.is_empty()
+                            && text.bytes().all(|b| b.is_ascii_digit())))
+                {
+                    return Err(invalid(format!(
+                        "Major tag '{alias}' collides with the tag namespace for '{other}'."
+                    )));
+                }
+            }
+            Some(Tag::new(&alias).map_err(forge_error)?)
+        } else {
+            None
+        };
         let tag = match linked.remove(&name) {
             Some(tag) => tag,
-            None => {
-                let template = component.map_or(&config.tag_template, |c| &c.tag_template);
-                TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?
-                    .tag(section.version.as_str())
-            }
+            None => format.tag(section.version.as_str()),
         };
-        let dir = component.map_or(Path::new("."), |c| c.path.as_path());
-        let manifests = version_files::package_manifests(root, snapshot.commit.as_str(), dir)?;
+        let manifests =
+            version_files::release_manifests(root, snapshot.commit.as_str(), &config, &name)?;
         if let Some(&registry) = config.publish.get(&name) {
             let filename = match registry {
                 bumpthis_config::Registry::CratesIo => "Cargo.toml",
@@ -228,6 +278,8 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
             targets.insert(manifest, section.version.clone());
         }
         releases.push(Publication {
+            draft: component.map_or(config.draft, |c| c.draft),
+            major_tag,
             name,
             tag: Tag::new(&tag).map_err(forge_error)?,
             section,
@@ -367,7 +419,7 @@ impl VerifiedRelease {
         if self
             .releases
             .iter()
-            .any(|p| self.verification.artifacts.contains_key(&p.name))
+            .any(|p| p.draft || self.verification.artifacts.contains_key(&p.name))
         {
             client
                 .require(&[Capability::DraftAssets])
@@ -377,7 +429,18 @@ impl VerifiedRelease {
         for publication in &self.releases {
             let record =
                 verification::reconcile(client, &self.repo, publication, &self.verification, mode)?;
-            records.push((&publication.tag, record));
+            if mode == PublicationMode::Publish
+                && let Some(alias) = &publication.major_tag
+            {
+                client
+                    .git_remote()
+                    .map_err(forge_error)?
+                    .move_major_tag(&self.repo, alias)
+                    .map_err(forge_error)?;
+            }
+            if !record.draft {
+                records.push((&publication.tag, record));
+            }
         }
         Ok(notifications::dispatch(
             &self.notifications,

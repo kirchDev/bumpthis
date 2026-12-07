@@ -286,3 +286,228 @@ fn execution_errors_use_the_failure_envelope() {
         assert!(doc["error"]["suggestion"].is_string());
     }
 }
+
+#[test]
+fn version_file_drift_reports_the_file_versions_and_repair() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("package.json"),
+        r#"{"name":"example","version":"1.0.1"}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "package.json"]);
+    repo.commit("chore: initialize");
+    repo.git(&["tag", "v1.0.0"]);
+    let out = repo.run("doctor", &["--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let finding = &doc["data"]["findings"][0];
+    assert_eq!(finding["code"], "doctor.version_file_drift");
+    assert_eq!(finding["location"]["value"], "package.json");
+    for version in ["1.0.0", "1.0.1"] {
+        assert!(finding["message"].as_str().unwrap().contains(version));
+    }
+    assert!(
+        finding["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("package.json=1.0.0")
+    );
+}
+
+#[test]
+fn version_file_drift_respects_component_tags_and_excluded_paths() {
+    let repo = Repo::new();
+    let config = r##"
+version-files = [{ path = "lib/deployed.txt", updater = "plain" }]
+version-drift-exclude = ["lib/dev.txt"]
+[components.lib]
+[components.app]
+[version-markers]
+"lib/dev.txt" = ["# version"]
+"app/deployed.txt" = ["# version"]
+"##;
+    std::fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+    for dir in ["lib", "app"] {
+        std::fs::create_dir(repo.0.join(dir)).unwrap();
+        std::fs::write(repo.0.join(dir).join("deployed.txt"), "2.0.0 # version").unwrap();
+    }
+    std::fs::write(repo.0.join("lib/deployed.txt"), "2.0.0").unwrap();
+    std::fs::write(repo.0.join("lib/dev.txt"), "2.0.0-dev # version").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: initialize");
+    repo.git(&["tag", "lib-v2.0.0"]);
+    repo.git(&["tag", "app-v1.0.0"]);
+    assert!(repo.run("doctor", &["--component", "lib"]).status.success());
+    std::fs::write(repo.0.join("lib/deployed.txt"), "1.2.3").unwrap();
+    let out = repo.run("doctor", &["--json", "--component", "lib"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = doc["data"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["location"]["value"], "lib/deployed.txt");
+    assert!(
+        findings[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected 2.0.0")
+    );
+}
+
+fn drift_fixture(config: &str, files: &[(&str, &str)]) -> Repo {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+    for (path, text) in files {
+        std::fs::write(repo.0.join(path), text).unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "v1.0.0"]);
+    repo
+}
+
+fn drift_findings(repo: &Repo, args: &[&str]) -> Vec<serde_json::Value> {
+    let out = repo.run("doctor", &[&["--json"][..], args].concat());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["data"]["findings"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn drift_reports_unowned_and_empty_configured_paths() {
+    let config =
+        "version-files = [{path='VERSION', updater='plain'}]\n[components.a]\n[components.b]";
+    let repo = drift_fixture(config, &[("VERSION", "2.0.0")]);
+    for name in ["a", "b"] {
+        repo.git(&["tag", &format!("{name}-v1.0.0")]);
+        let findings = drift_findings(&repo, &["--component", name]);
+        assert_eq!(findings[0]["location"]["value"], "VERSION");
+        assert!(
+            findings[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("component")
+        );
+    }
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-files = [{path='', updater='plain'}]",
+    )
+    .unwrap();
+    let findings = drift_findings(&repo, &[]);
+    assert_eq!(findings[0]["code"], "config.invalid_setting");
+}
+
+#[test]
+fn drift_checks_native_and_configured_versions_in_the_same_manifest() {
+    let repo = drift_fixture(
+        "version-files = [{path='package.json',updater='json',key='$.buildVersion'}]",
+        &[(
+            "package.json",
+            r#"{"name":"pkg","version":"2.0.0","buildVersion":"2.0.0"}"#,
+        )],
+    );
+    let findings = drift_findings(&repo, &[]);
+    assert_eq!(findings.len(), 2);
+    for field in ["version", "$.buildVersion"] {
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["suggestion"]
+                    == format!("Set {field} in package.json to 1.0.0.")),
+            "{findings:?}"
+        );
+    }
+    assert!(findings[0]["message"].as_str().unwrap().contains("2.0.0"));
+}
+
+#[test]
+fn drift_skips_versionless_and_excluded_manifests() {
+    let config = "version-files = [{path='VERSION', updater='plain'}]";
+    let repo = drift_fixture(
+        config,
+        &[
+            ("package.json", r#"{"name":"tools","private":true}"#),
+            ("VERSION", "1.0.0"),
+        ],
+    );
+    assert!(repo.run("doctor", &[]).status.success());
+    std::fs::write(repo.0.join("package.json"), "{").unwrap();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        format!("{config}\nversion-drift-exclude=['package.json']"),
+    )
+    .unwrap();
+    std::fs::write(repo.0.join("VERSION"), "2.0.0").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: change files");
+    let findings = drift_findings(&repo, &[]);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["location"]["value"], "VERSION");
+}
+
+#[test]
+fn drift_gives_a_targeted_repair_for_dirty_files() {
+    let repo = drift_fixture(
+        "",
+        &[("package.json", r#"{"name":"pkg","version":"1.0.0"}"#)],
+    );
+    std::fs::write(
+        repo.0.join("package.json"),
+        r#"{"name":"renamed","version":"1.0.1"}"#,
+    )
+    .unwrap();
+    let findings = drift_findings(&repo, &[]);
+    assert_eq!(
+        findings[0]["suggestion"],
+        "Set version in package.json to 1.0.0."
+    );
+}
+
+#[test]
+fn drift_reports_a_version_removed_since_the_release_tag() {
+    let repo = drift_fixture(
+        "",
+        &[("package.json", r#"{"name":"app","version":"1.0.0"}"#)],
+    );
+    std::fs::write(repo.0.join("package.json"), r#"{"name":"app"}"#).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: remove version");
+    let findings = drift_findings(&repo, &[]);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["code"], "doctor.version_file_drift");
+    assert_eq!(
+        findings[0]["suggestion"],
+        "Set version in package.json to 1.0.0."
+    );
+}
+
+#[test]
+fn drift_points_at_the_inherited_workspace_literal() {
+    let repo = Repo::new();
+    std::fs::create_dir(repo.0.join("app")).unwrap();
+    std::fs::write(repo.0.join("bumpthis.toml"), "[components.app]").unwrap();
+    let member = "[package]\nname='app'\nversion.workspace=true";
+    std::fs::write(repo.0.join("app/Cargo.toml"), member).unwrap();
+    let workspace = "[workspace]\nmembers=['app']\n[workspace.package]\nversion='1.0.0'";
+    std::fs::write(repo.0.join("Cargo.toml"), workspace).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: initialize");
+    repo.git(&["tag", "app-v1.0.0"]);
+    std::fs::write(
+        repo.0.join("Cargo.toml"),
+        workspace.replace("1.0.0", "1.0.1"),
+    )
+    .unwrap();
+    for suffix in ["", "\n# unrelated edit"] {
+        std::fs::write(repo.0.join("app/Cargo.toml"), format!("{member}{suffix}")).unwrap();
+        let findings = drift_findings(&repo, &["--component", "app"]);
+        assert_eq!(findings[0]["location"]["value"], "Cargo.toml");
+        assert_eq!(
+            findings[0]["suggestion"],
+            "Set workspace.package.version in Cargo.toml to 1.0.0."
+        );
+    }
+}

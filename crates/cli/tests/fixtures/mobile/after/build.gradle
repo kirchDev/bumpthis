@@ -1,0 +1,8 @@
+// The SDK levels stay fixed.
+android {
+    defaultConfig {
+        minSdkVersion 24
+        versionCode 48
+        versionName '1.5.0' // store listing
+    }
+}

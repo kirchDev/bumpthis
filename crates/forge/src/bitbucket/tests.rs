@@ -301,3 +301,32 @@ fn expands_abbreviated_pull_heads_in_the_source_repository() {
         }
     }
 }
+
+#[test]
+fn command_permissions_use_the_commenter_effective_repository_access() {
+    use crate::ReleasePulls;
+    let client = server(vec![
+        get(
+            "/pullrequests/7/comments?pagelen=50&page=1",
+            200,
+            json!({"values":[{"id":11,"user":{"uuid":"{abc}"},"content":{"raw":"/bumpthis notes hello"}}]}),
+        ),
+        get(
+            "https://api.bitbucket.org/2.0/workspaces/team/permissions/repositories/repo?q=user.uuid%3D%22%7Babc%7D%22",
+            200,
+            json!({"values":[{"user":{"uuid":"{abc}"},"permission":"write"}]}),
+        ),
+        Exchange(
+            "POST",
+            "/pullrequests/7/comments",
+            Some(json!({"content":{"raw":"ack"}})),
+            201,
+            json!({}),
+        ),
+    ]);
+    let discussion = client.discussion(7).unwrap();
+    let comments = discussion.comments().unwrap();
+    assert!(discussion.can_write(&comments[0].author).unwrap());
+    assert!(discussion.labels().unwrap().is_empty());
+    discussion.reply("ack").unwrap();
+}

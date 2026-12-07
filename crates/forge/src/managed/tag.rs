@@ -55,6 +55,25 @@ fn verify(repo: &IntegratedRelease, tag: &Tag, object: &ObjectId, key: &str) -> 
 }
 
 impl GitRemote<'_> {
+    /// Advance the alias under a lease against the fetched tag snapshot.
+    pub fn move_major_tag(&self, repo: &IntegratedRelease, tag: &Tag) -> Result<(), Error> {
+        let dir = repo.path();
+        let name = format!("refs/tags/{}", tag.as_str());
+        let refs =
+            checked(git(dir).args(["for-each-ref", "--format=%(refname) %(objectname)", &name]))?;
+        let previous = refs
+            .lines()
+            .filter_map(|row| row.split_once(' '))
+            .find(|(r, _)| *r == name)
+            .map(|(_, oid)| oid);
+        if previous == Some(repo.commit.as_str()) {
+            return Ok(());
+        }
+        let lease = format!("--force-with-lease={name}:{}", previous.unwrap_or(""));
+        let spec = format!("{}:{name}", repo.commit.as_str());
+        checked(self.git(dir).args(["push", &lease, &self.url, &spec])).map(|_| ())
+    }
+
     pub fn signed_tag(
         &self,
         repo: &IntegratedRelease,

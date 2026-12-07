@@ -431,6 +431,14 @@ struct RepositoryBranch {
 }
 
 impl crate::ReleasePulls for GitLab {
+    fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
+        Ok(crate::Discussion {
+            api: &self.api,
+            service: crate::discussion::Service::Gitlab,
+            project: &self.repository.project,
+            number,
+        })
+    }
     fn merged_pull(&self, number: u64, base: &Branch) -> Result<crate::MergedPull, Error> {
         let mut mr: MergeRequest =
             self.api

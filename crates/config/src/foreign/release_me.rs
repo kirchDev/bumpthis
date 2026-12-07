@@ -8,18 +8,109 @@ use std::path::Path;
 
 pub(super) const SOURCE: &str = "release-me.yaml";
 
+fn files(value: &Value) -> Result<Vec<crate::VersionFile>, Diagnostic> {
+    let entries = value
+        .as_array()
+        .ok_or_else(|| invalid(SOURCE, "files: expected an array"))?;
+    entries
+        .iter()
+        .map(|value| {
+            if let Some(file) = ecosystem_file(value)? {
+                return Ok(file);
+            }
+            let mut entry = object(SOURCE, "files", value)?.clone();
+            entry.entry("updater").or_insert("marker".into());
+            let mut file: crate::VersionFile = serde_json::from_value(entry.into())
+                .map_err(|e| invalid(SOURCE, format!("files: {e}")))?;
+            match file.updater {
+                crate::Updater::Xml
+                | crate::Updater::Json
+                | crate::Updater::Yaml
+                | crate::Updater::Toml => {
+                    let key = file.key.as_deref().ok_or_else(|| {
+                        invalid(SOURCE, format!("files.{} requires a key", file.path))
+                    })?;
+                    let mut path = String::new();
+                    if file.updater != crate::Updater::Xml {
+                        path.push('$');
+                    }
+                    for name in key.split('.') {
+                        if name.is_empty() {
+                            return Err(invalid(SOURCE, "files: empty dotted key segment"));
+                        }
+                        if file.updater == crate::Updater::Xml {
+                            if name.contains("'") {
+                                return Err(invalid(SOURCE, "files: invalid XML element name"));
+                            }
+                            path.push_str(&format!("/*[local-name()='{name}']"));
+                        } else {
+                            path.push_str(&format!("[{}]", Value::String(name.into())));
+                        }
+                    }
+                    file.key = Some(path);
+                }
+                crate::Updater::Marker | crate::Updater::Plain | crate::Updater::Generic
+                    if file.key.is_some() =>
+                {
+                    return Err(invalid(SOURCE, format!("files.{} takes no key", file.path)));
+                }
+                _ => {}
+            }
+            Ok(file)
+        })
+        .collect()
+}
+
 pub(super) fn import(
     text: &str,
     root: &Path,
     revision: Option<&str>,
 ) -> Result<Config, Diagnostic> {
-    let source: Map<String, Value> =
+    let mut source: Map<String, Value> =
         serde_yaml_ng::from_str(text).map_err(|e| invalid(SOURCE, e))?;
     let locked = source
         .get("versioning")
         .is_some_and(|mode| mode == "locked");
     let mut findings = Vec::new();
+    let mention = source
+        .remove("comment-mention")
+        .unwrap_or_else(|| "@release-me".into());
+    let mut labels = Config::default().prerelease_labels;
+    if let Some(Value::Object(settings)) = source.get_mut("labels") {
+        if let Some(entries) = settings.remove("prerelease") {
+            for (channel, value) in object(SOURCE, "labels.prerelease", &entries)? {
+                match value {
+                    Value::Bool(false) => {
+                        labels.remove(channel);
+                    }
+                    Value::String(label) if label.is_empty() => {
+                        labels.remove(channel);
+                    }
+                    Value::String(label) => {
+                        labels.insert(channel.clone(), label.clone());
+                    }
+                    _ => {
+                        return Err(invalid(
+                            SOURCE,
+                            format!("labels.prerelease.{channel}: expected a label name or false"),
+                        ));
+                    }
+                }
+            }
+        }
+        if settings.is_empty() {
+            source.remove("labels");
+        }
+    }
+    let defaults = source
+        .get("files")
+        .map(files)
+        .transpose()?
+        .unwrap_or_default();
+    let mut version_files = Vec::new();
     let mut native = translate(&source, None, false, &mut findings);
+    native.insert("comment-mention".into(), mention);
+    native.insert("prerelease-labels".into(), serde_json::json!(labels));
     // release-me uses a major bump for a breaking change before 1.0 by default.
     native
         .entry("breaking-as-minor-before-one")
@@ -29,6 +120,14 @@ pub(super) fn import(
         for (name, value) in object(SOURCE, "components", value)? {
             let path = format!("components.{name}");
             let entry = object(SOURCE, &path, value)?;
+            let selected = match entry.get("files") {
+                Some(value) => files(value)?,
+                None => defaults.clone(),
+            };
+            for mut file in selected {
+                file.component = Some(name.clone());
+                version_files.push(file);
+            }
             let mut component = translate(
                 entry,
                 Some(name),
@@ -138,6 +237,11 @@ pub(super) fn import(
             });
         }
     }
+    config.version_files = if config.components.is_empty() {
+        defaults
+    } else {
+        version_files
+    };
     config.unmapped = findings;
     Ok(config)
 }
@@ -151,6 +255,7 @@ fn translate(
     let mut native = Map::new();
     for (key, value) in source {
         let field = match key.as_str() {
+            "files" => continue,
             "release-as" => {
                 let target = match value.as_str().and_then(|v| v.strip_prefix('v')) {
                     Some(version) => version.into(),
@@ -194,6 +299,9 @@ fn translate(
                 native.insert("changelog-sections".into(), sections.into());
                 continue;
             }
+            "github-release-draft" => "draft",
+            "major-tag" => "major-tag",
+            "signoff" if component.is_none() => "signoff",
             "initial-version" => "initial-version",
             "bump-minor-pre-major" => "breaking-as-minor-before-one",
             "bump-patch-for-minor-pre-major" => "feature-as-patch-before-one",
@@ -249,7 +357,6 @@ fn effect(key: &str, value: &Value) -> Effect {
         | "skip-changelog"
         | "hidden-types"
         | "changelog-host"
-        | "files"
         | "release-pull-request"
         | "release-pull-request-layout"
         | "release-pull-request-guide"
@@ -267,6 +374,7 @@ fn effect(key: &str, value: &Value) -> Effect {
         | "github-release-draft-until-assets-attach"
         | "force-tag-creation"
         | "delete-release-branch"
+        | "labels"
         | "comment-mention"
         | "token-env"
         | "forge"
@@ -276,4 +384,47 @@ fn effect(key: &str, value: &Value) -> Effect {
         ),
         _ => Effect::Unknown,
     }
+}
+
+fn ecosystem_file(entry: &Value) -> Result<Option<crate::VersionFile>, Diagnostic> {
+    use crate::Updater::*;
+    let kind = entry.get("updater").and_then(Value::as_str);
+    let updater = match kind {
+        Some("helm") => Yaml,
+        Some("go") => Go,
+        Some("gemfile-lock") => GemfileLock,
+        Some("python") => Python,
+        Some("ruby") => Ruby,
+        Some("elixir") => Elixir,
+        Some("ocaml") => Ocaml,
+        Some("r") => R,
+        Some("bazel") => Bazel,
+        Some("terraform-module") => TerraformModule,
+        Some("krm-blueprint") => KrmBlueprint,
+        Some("sfdx") => Sfdx,
+        Some("expo") => Expo,
+        Some("dart") => Dart,
+        _ => return Ok(None),
+    };
+    let path = entry
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(SOURCE, "files: missing path"))?;
+    let key = entry.get("key").and_then(Value::as_str);
+    let needs_key = matches!(updater, Go | Expo | GemfileLock);
+    if needs_key && key.is_none_or(str::is_empty) {
+        return Err(invalid(SOURCE, format!("{path}: missing updater key")));
+    }
+    if !needs_key && entry.get("key").is_some() {
+        return Err(invalid(SOURCE, format!("{path}: unexpected updater key")));
+    }
+    Ok(Some(crate::version_files::presets::file(
+        path.into(),
+        updater,
+        if updater == Yaml {
+            Some("$.version")
+        } else {
+            key
+        },
+    )))
 }

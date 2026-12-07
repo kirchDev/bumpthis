@@ -50,19 +50,7 @@ pub fn package_manifests(
     revision: &str,
     directory_path: &Path,
 ) -> Result<Vec<String>, Diagnostic> {
-    let paths = MANIFESTS.map(|filename| directory(&directory_path.join(filename)));
-    let files =
-        bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?;
-    let mut manifests = Vec::new();
-    for (path, file) in files {
-        let filename = path.rsplit('/').next().unwrap();
-        let package = Document::parse(filename, file_text(&path, &file)?)
-            .and_then(|doc| doc.name())
-            .map_err(|why| invalid(&path, why))?;
-        if package.is_some() {
-            manifests.push(path);
-        }
-    }
+    let manifests = discover_package_manifests(root, revision, directory_path)?;
     if manifests.is_empty() {
         return Err(invalid(
             &directory_path.to_string_lossy(),
@@ -71,6 +59,61 @@ pub fn package_manifests(
                 directory_path.display()
             ),
         ));
+    }
+    Ok(manifests)
+}
+
+/// A component with explicitly owned version fields can release without a package manifest.
+pub fn release_manifests(
+    root: &Path,
+    revision: &str,
+    config: &Config,
+    name: &str,
+) -> Result<Vec<String>, Diagnostic> {
+    let dir = config
+        .components
+        .get(name)
+        .map_or(Path::new("."), |c| c.path.as_path());
+    let owned = |path: &str, explicit: Option<&str>| {
+        explicit
+            .or_else(|| super::drift::inferred_owner(config, Path::new(path)))
+            .or_else(|| config.components.is_empty().then_some("."))
+            == Some(name)
+    };
+    if super::markers::configured_files(config, root, revision)?
+        .iter()
+        .any(|(path, selectors)| {
+            selectors
+                .iter()
+                .any(|f| owned(path, f.component.as_deref()))
+        })
+    {
+        discover_package_manifests(root, revision, dir)
+    } else {
+        package_manifests(root, revision, dir)
+    }
+}
+
+pub(super) fn manifest_paths(dir: &Path) -> [String; MANIFESTS.len()] {
+    MANIFESTS.map(|filename| directory(&dir.join(filename)))
+}
+
+fn discover_package_manifests(
+    root: &Path,
+    revision: &str,
+    directory_path: &Path,
+) -> Result<Vec<String>, Diagnostic> {
+    let paths = manifest_paths(directory_path);
+    let files =
+        bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?;
+    let mut manifests = Vec::new();
+    for (path, file) in files {
+        let filename = path.rsplit('/').next().unwrap();
+        let doc = Document::parse(filename, file_text(&path, &file)?)
+            .map_err(|why| invalid(&path, why))?;
+        if doc.version_field().1 && doc.name().map_err(|why| invalid(&path, why))?.is_some() {
+            manifests.push(path);
+        }
     }
     Ok(manifests)
 }

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 pub(super) struct Package<'a> {
     pub name: Option<String>,
     #[serde(borrow)]
-    version: Option<&'a RawValue>,
+    pub(super) version: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "dependencies")]
     dependencies: BTreeMap<String, &'a RawValue>,
     #[serde(default, borrow, deserialize_with = "dependencies")]

@@ -324,6 +324,14 @@ impl Forge for BitbucketCloud {
 }
 
 impl crate::ReleasePulls for BitbucketCloud {
+    fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
+        Ok(crate::Discussion {
+            api: &self.api,
+            service: crate::discussion::Service::Bitbucket,
+            project: &self.repository.project,
+            number,
+        })
+    }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
         crate::GitRemote::new(
             &self.repository,

@@ -2,7 +2,7 @@
 
 mod command_config;
 mod edit;
-pub use edit::{manifest_sources, stage_edits};
+pub use edit::{has_edit_conflict, manifest_sources, stage_edits};
 mod files;
 mod merges;
 mod paths;
@@ -259,6 +259,25 @@ pub fn head_commit(path: &Path) -> Result<Option<String>, Error> {
     Ok(Some(output_text(head)?.trim_end().to_owned()))
 }
 
+/// UTC committer date of the immutable snapshot used to edit version files.
+pub fn commit_date(root: &Path, revision: &str) -> Result<String, Error> {
+    let commit = resolve_commit(root, revision)?;
+    let mut command = git_command()?;
+    let output = capture(
+        root,
+        command.env("TZ", "UTC0").args([
+            "show",
+            "-s",
+            "--no-show-signature",
+            "--date=format-local:%Y-%m-%d",
+            "--format=%cd",
+            &commit,
+            "--",
+        ]),
+    )?;
+    Ok(output_text(output)?.trim_end().to_owned())
+}
+
 #[derive(Clone, Debug)]
 pub struct BuildTarget {
     pub id: String,
@@ -368,6 +387,23 @@ pub fn reachable_tags_at(path: &Path, commit: &str) -> Result<Vec<String>, Error
         .collect())
 }
 
+/// Check the component's stable tags on every branch in the fetched repository.
+pub fn has_newer_major_release(
+    path: &Path,
+    format: &TagFormat,
+    version: &StableVersion,
+) -> Result<bool, Error> {
+    let major = version.as_str().split_once('.').unwrap().0;
+    let refs = tag_refs(path)?;
+    Ok(refs
+        .split(|&byte| byte == b'\n')
+        .filter_map(|row| str::from_utf8(row).ok()?.split_once('\0'))
+        .filter_map(|(_, tag)| format.version(tag))
+        .any(|other| {
+            other.as_str().split_once('.').unwrap().0 == major && other.precedence(version).is_gt()
+        }))
+}
+
 fn tag_refs(path: &Path) -> Result<Vec<u8>, Error> {
     output_bytes(git(
         path,
@@ -378,6 +414,40 @@ fn tag_refs(path: &Path) -> Result<Vec<u8>, Error> {
             "refs/tags/",
         ],
     )?)
+}
+
+fn tagged_commit(path: &Path, oid: &str, tag: &str) -> Result<Option<String>, Error> {
+    let target = format!("{oid}^{{commit}}");
+    let peeled = git(path, &["rev-parse", "--verify", "--quiet", &target])?;
+    if peeled.output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let id = output_text(peeled)
+        .map_err(|e| e.at(Location::Tag(tag.into())))?
+        .trim_end()
+        .to_owned();
+    Ok(Some(id))
+}
+
+/// Pin all locally available release-tag commits, including divergent maintenance lines.
+pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSet<String>, Error> {
+    let mut commits = BTreeSet::new();
+    for record in tag_refs(path)?.split(|b| *b == b'\n') {
+        let Some((oid, tag)) = str::from_utf8(record)
+            .ok()
+            .and_then(|line| line.split_once('\0'))
+        else {
+            continue;
+        };
+        let is_release = formats
+            .iter()
+            .filter_map(|f| f.version_text(tag))
+            .any(|v| bumpthis_core::ReleaseVersion::parse(v).is_some() || v.contains("-nightly."));
+        if is_release && let Some(commit) = tagged_commit(path, oid, tag)? {
+            commits.insert(commit);
+        }
+    }
+    Ok(commits)
 }
 
 #[derive(Default)]
@@ -413,15 +483,9 @@ fn release_tags(
         {
             continue;
         }
-        let target = format!("{oid}^{{commit}}");
-        let peeled = git(path, &["rev-parse", "--verify", "--quiet", &target])?;
-        if peeled.output.status.code() == Some(1) {
+        let Some(id) = tagged_commit(path, oid, tag)? else {
             continue;
-        }
-        let id = output_text(peeled)
-            .map_err(|e| e.at(Location::Tag(tag.into())))?
-            .trim_end()
-            .to_owned();
+        };
         if !graph.contains_key(&id) {
             continue;
         }

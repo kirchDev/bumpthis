@@ -78,6 +78,87 @@ mod lifecycle {
         release_with(repo, path, &[])
     }
 
+    #[test]
+    fn version_file_drift_warns_and_opens_the_release_pr() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.5"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: initialize");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("fix: repair widget");
+        let out = release(&repo, &mock_forge(&repo));
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("doctor.version_file_drift"));
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:package.json"])
+                .contains("1.0.1")
+        );
+    }
+
+    #[test]
+    fn release_pr_updates_configured_version_file_alongside_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0","buildVersion":"1.0.0"}"#,
+        )
+        .unwrap();
+        prepare_version_file_release(
+            &repo,
+            ", {path='package.json', updater='json', key='$.buildVersion'}",
+        );
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:package.json"]),
+            r#"{"name":"widget","version":"1.0.1","buildVersion":"1.0.1"}"#
+        );
+    }
+
+    #[test]
+    fn release_pr_updates_configured_version_file_without_package_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        prepare_version_file_release(&repo, "");
+    }
+
+    #[test]
+    fn release_pr_skips_a_versionless_tooling_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        let tools = r#"{"name":"tools","private":true}"#;
+        fs::write(repo.0.join("package.json"), tools).unwrap();
+        prepare_version_file_release(&repo, "");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:package.json"]),
+            tools
+        );
+    }
+
+    fn prepare_version_file_release(repo: &Repo, extra: &str) {
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("version-files = [{{path='VERSION', updater='plain'}}{extra}]"),
+        )
+        .unwrap();
+        fs::write(repo.0.join("VERSION"), "0.9.9\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: initialize");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("fix: repair widget");
+        let out = release(repo, &mock_forge(repo));
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:VERSION"]),
+            "1.0.1"
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+                .contains("1.0.1")
+        );
+    }
+
     fn release_with(repo: &Repo, path: &std::ffi::OsStr, extra: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_bumpthis"))
             .current_dir(&repo.0)
@@ -100,6 +181,261 @@ mod lifecycle {
 
     use serde_json::{Value, json};
 
+    #[test]
+    fn comment_commands_reconcile_the_managed_commit_and_survive_merge() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"fixture","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "signoff = 'Release Bot <bot@example.org>'\n",
+        )
+        .unwrap();
+        repo.git(&["add", "package.json", "bumpthis.toml"]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        assert!(release(&repo, &path).status.success());
+        fs::write(
+            repo.0.join("comments.json"),
+            json!([
+                {"id":1,"user":{"login":"writer"},"body":"/bumpthis release-as 3.0.0"},
+                {"id":2,"user":{"login":"writer"},"body":"/bumpthis release-as 2.0.0"},
+                {"id":3,"user":{"login":"reader"},"body":"/bumpthis release-as 9.0.0"},
+                {"id":4,"user":{"login":"writer"},"body":"/bumpthis notes Migration instructions"}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("labels.json"),
+            r#"{"labels":[{"name":"release: beta"}]}"#,
+        )
+        .unwrap();
+        let refresh = release(&repo, &path);
+        assert!(refresh.status.success(), "{refresh:?}");
+        let head = "bumpthis/release/main";
+        let message = repo.git(&["show", "-s", "--format=%B", head]);
+        assert!(
+            message.contains("Release-As: 2.0.0") && message.contains("Bumpthis-Prerelease: beta"),
+            "{message}"
+        );
+        assert!(message.ends_with("Signed-off-by: Release Bot <bot@example.org>"));
+        repo.git(&["checkout", "--detach", head]);
+        let offline = repo.run("next", &[]);
+        assert!(
+            offline.status.success()
+                && String::from_utf8_lossy(&offline.stdout).contains("2.0.0-beta.1"),
+            "{offline:?}"
+        );
+        repo.git(&["checkout", "main"]);
+        let replies = fs::read_to_string(repo.0.join("replies")).unwrap();
+        assert!(replies.contains("write access") && replies.contains("Applied"));
+        let comments_path = repo.0.join("comments.json");
+        let mut comments: Vec<Value> =
+            serde_json::from_slice(&fs::read(&comments_path).unwrap()).unwrap();
+        comments.push(json!({"id":5,"user":{"login":"writer"},"body":"/bumpthis prerelease rc"}));
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", head])
+                .contains("Bumpthis-Prerelease: rc")
+        );
+        comments.push(json!({"id":6,"user":{"login":"writer"},"body":"/bumpthis prerelease off"}));
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        assert!(
+            !repo
+                .git(&["show", "-s", "--format=%B", head])
+                .contains("Bumpthis-Prerelease")
+        );
+        comments.truncate(4);
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        fs::remove_file(repo.0.join("labels.json")).unwrap();
+        let refresh = release(&repo, &path);
+        assert!(refresh.status.success(), "{refresh:?}");
+        repo.git(&["merge", "--ff-only", head]);
+        assert!(
+            !repo
+                .git(&["show", "-s", "--format=%B"])
+                .contains("Bumpthis-Prerelease")
+        );
+        for (command, expected) in [
+            ("next", "2.0.0"),
+            ("explain", "2.0.0"),
+            ("changelog", "Migration instructions"),
+        ] {
+            let output = repo.run(command, &[]);
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains(expected),
+                "{output:?}"
+            );
+        }
+    }
+
+    fn command_repo(message: &str, flags: &[&str]) -> (Repo, std::ffi::OsString) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"fixture","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        fs::write(repo.0.join("feature"), "change").unwrap();
+        repo.git(&["add", "feature"]);
+        repo.commit(message);
+        let path = mock_forge(&repo);
+        let result = release_with(&repo, &path, flags);
+        assert!(result.status.success(), "{result:?}");
+        (repo, path)
+    }
+
+    fn set_comments(repo: &Repo, comments: Value) {
+        fs::write(repo.0.join("comments.json"), comments.to_string()).unwrap();
+    }
+
+    #[test]
+    fn crlf_notes_survive_a_second_refresh() {
+        let (repo, path) = command_repo("fix: first change", &[]);
+        set_comments(
+            &repo,
+            json!([{"id":1,"user":{"login":"writer"},"body":"/bumpthis notes first\r\nsecond"}]),
+        );
+        let first = release(&repo, &path);
+        assert!(first.status.success(), "{first:?}");
+        let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        let second = release(&repo, &path);
+        assert!(second.status.success(), "{second:?}");
+        assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), head);
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", &head])
+                .contains("first\nsecond")
+        );
+    }
+
+    #[test]
+    fn off_command_clears_an_unpublished_cli_candidate() {
+        let flags = ["--prerelease", "beta"];
+        let (repo, path) = command_repo("fix: first change", &flags);
+        set_comments(
+            &repo,
+            json!([{"id":1,"user":{"login":"writer"},"body":"/bumpthis prerelease off"}]),
+        );
+        let result = release_with(&repo, &path, &flags);
+        assert!(result.status.success(), "{result:?}");
+        let package: Value =
+            serde_json::from_str(&repo.git(&["show", "bumpthis/release/main:package.json"]))
+                .unwrap();
+        assert_eq!(package["version"], "1.0.1");
+    }
+
+    #[test]
+    fn lower_version_command_is_refused_when_history_forces_a_higher_release() {
+        assert_version_command_refused(
+            "fix: first change\n\nRelease-As: 3.0.0",
+            "2.0.0",
+            "3.0.0",
+            "3.0.0",
+        );
+    }
+
+    #[test]
+    fn version_command_rejects_a_build_metadata_mismatch() {
+        assert_version_command_refused(
+            "fix: first change\n\nRelease-As: 2.0.0+build.1",
+            "2.0.0+build.2",
+            "2.0.0+build.1",
+            "2.0.0+build.1",
+        );
+    }
+
+    #[test]
+    fn version_command_below_the_tagged_baseline_leaves_the_patch_release_pending() {
+        assert_version_command_refused("fix: first change", "0.9.0", "1.0.0", "1.0.1");
+    }
+
+    fn assert_version_command_refused(
+        message: &str,
+        requested: &str,
+        reason: &str,
+        expected: &str,
+    ) {
+        let (repo, path) = command_repo(message, &[]);
+        set_comments(
+            &repo,
+            json!([{"id":11,"user":{"login":"writer"},"body":format!("/bumpthis release-as {requested}")}]),
+        );
+        let result = release(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let replies = fs::read_to_string(repo.0.join("replies")).unwrap();
+        assert!(
+            replies.contains("Ignored")
+                && replies.contains(requested)
+                && replies.contains(reason)
+                && !replies.contains("Applied"),
+            "{replies}"
+        );
+        assert!(
+            !repo
+                .git(&["show", "-s", "--format=%B", "bumpthis/release/main"])
+                .contains("Release-As:")
+        );
+        let package: Value =
+            serde_json::from_str(&repo.git(&["show", "bumpthis/release/main:package.json"]))
+                .unwrap();
+        assert_eq!(package["version"], expected);
+    }
+
+    #[test]
+    fn permission_lookup_failure_rejects_only_the_unverified_command() {
+        let (repo, path) = command_repo("fix: first change", &[]);
+        set_comments(
+            &repo,
+            json!([
+                {"id":1,"user":{"login":"unknown"},"body":"/bumpthis release-as 2.0.0"},
+                {"id":2,"user":{"login":"writer"},"body":"/bumpthis notes Keep this note"}
+            ]),
+        );
+        let result = release(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let message = repo.git(&["show", "-s", "--format=%B", "bumpthis/release/main"]);
+        assert!(message.contains("Keep this note") && !message.contains("Release-As:"));
+        let replies = fs::read_to_string(repo.0.join("replies")).unwrap();
+        assert!(
+            replies.contains("Ignored")
+                && replies.contains("403")
+                && replies.contains("comment #1"),
+            "{replies}"
+        );
+    }
+
+    #[test]
+    fn only_the_runners_reply_acknowledges_the_original_comment() {
+        let (repo, path) = command_repo("fix: first change", &[]);
+        let mut comments = vec![
+            json!({"id":1,"user":{"login":"reader"},"body":"/bumpthis notes rejected"}),
+            json!({"id":2,"user":{"login":"reader"},"body":"Ignored command because repository write access is required. (comment #1)"}),
+            json!({"id":3,"user":{"login":"release-bot"},"body":"Ignored command because repository write access is required. (comment #99)"}),
+        ];
+        set_comments(&repo, json!(comments));
+        let result = release(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let replies_path = repo.0.join("replies");
+        let replies = fs::read_to_string(&replies_path).unwrap();
+        assert!(replies.contains("comment #1"));
+        comments.push(json!({"id":4,"user":{"login":"release-bot"},"body":"Ignored command because repository write access is required. (comment #1)"}));
+        set_comments(&repo, json!(comments));
+        let retry = release(&repo, &path);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(fs::read_to_string(replies_path).unwrap(), replies);
+    }
+
     enum MergeMethod {
         MergeCommit,
         Squash,
@@ -117,14 +453,13 @@ mod lifecycle {
             format!(
                 r#"{settings}
 changelog-aggregation = "by-component"
+components.cli.tag-template = "v{{version}}"
+components.lib.path = "lib"
 [changelog-files]
 cli = "NEWS.md"
 lib = "NEWS.md"
 [linked-groups]
 suite = ["cli", "lib"]
-[components.cli]
-tag-template = "v{{version}}"
-[components.lib]
 "#
             ),
         )
@@ -588,6 +923,84 @@ tag-template = "v{{version}}"
     }
 
     #[test]
+    fn highest_stable_version_controls_the_major_alias_across_branches() {
+        let (repo, path, pull) = merged_packages(MergeMethod::Squash, "major-tag = true");
+        let commit = pull["merge_commit_sha"].as_str().unwrap();
+        repo.git(&["switch", "-c", "maintenance", &format!("{commit}^")]);
+        repo.commit("fix: maintenance patch");
+        let maintenance = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["tag", "v0.0.1"]);
+        repo.git(&["tag", "v0"]);
+        repo.git(&["switch", "main"]);
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0"]), commit);
+        assert_eq!(repo.git(&["rev-parse", "lib-v0"]), commit);
+
+        repo.git(&["tag", "v0.10.0", &maintenance]);
+        repo.git(&["tag", "-f", "v0", &maintenance]);
+        let replay = publish(&repo, &path);
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0"]), maintenance);
+    }
+
+    #[test]
+    fn mixed_batch_announces_only_public_releases_once_in_either_order() {
+        for (draft, public_tag) in [("lib", "v0.1.0"), ("cli", "lib-v0.1.0")] {
+            let settings =
+                format!("notifications = {{ team = 'slack' }}\ncomponents.{draft}.draft = true");
+            let (repo, path, _) = merged_packages(MergeMethod::Squash, &settings);
+            notification_fixtures(&repo, &[("slack", 200)]);
+            for expected in ["sent", "skipped"] {
+                let out = publish_with(&repo, &path, "17", &["--json"]);
+                assert!(out.status.success(), "{out:?}");
+                let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(result["data"]["notifications"]["team"], expected);
+            }
+            let sent = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+            let message: Value = serde_json::from_str(&sent).unwrap();
+            assert_eq!(
+                message["text"],
+                format!(
+                    "Released {public_tag} — https://github.com/org/repo/releases/tag/{public_tag}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_drafts_and_moves_only_the_major_alias_on_stable_release() {
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::Squash,
+            "draft = true\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'",
+        );
+        let commit = pull["merge_commit_sha"].as_str().unwrap();
+        let head = pull["head"]["sha"].as_str().unwrap();
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", head])
+                .ends_with("Signed-off-by: Release Bot <bot@example.org>")
+        );
+        repo.git(&["tag", "v0", &format!("{commit}^")]);
+        for _ in 0..2 {
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            for (tag, alias) in [("v0.1.0", "v0"), ("lib-v0.1.0", "lib-v0")] {
+                let record: Value = serde_json::from_slice(
+                    &fs::read(repo.0.join(format!("release-{tag}"))).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(record["draft"], true);
+                assert_eq!(repo.git(&["rev-parse", alias]), commit);
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                    commit
+                );
+            }
+        }
+        assert!(repo.git(&["tag", "-l", "v0.1"]).is_empty());
+    }
+
+    #[test]
     fn draft_waits_for_verified_artifacts_and_reuses_uploaded_evidence() {
         let (repo, path, pull) = merged_packages(
             MergeMethod::Squash,
@@ -732,6 +1145,40 @@ notifications = { team = "slack" }"#,
         }
         assert!(publish(&repo, &path).status.success());
         assert_eq!(fs::read_to_string(&log).unwrap(), sent);
+    }
+
+    #[test]
+    fn only_the_publisher_creating_the_last_public_record_announces() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let (repo, path, _) =
+            merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
+        notification_fixtures(&repo, &[("slack", 200)]);
+        fs::write(repo.0.join("overlap-publishers"), "").unwrap();
+        let publish_batch = || {
+            let out = publish_with(&repo, &path, "17", &["--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            report["data"]["notifications"]["team"].clone()
+        };
+        thread::scope(|scope| {
+            let first = scope.spawn(publish_batch);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !repo.0.join("release-v0.1.0").exists() {
+                assert!(
+                    Instant::now() < deadline && !first.is_finished(),
+                    "first release missing"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(publish_batch(), "sent");
+            assert_eq!(first.join().unwrap(), "skipped");
+        });
+        let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+        assert_eq!(messages.lines().count(), 1);
     }
 
     #[test]
@@ -932,7 +1379,7 @@ notifications = { team = "slack" }"#,
         fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
         fs::write(
             repo.0.join("bumpthis.toml"),
-            "changelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+            "major-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
         )
         .unwrap();
         repo.git(&["add", "."]);
@@ -1016,6 +1463,7 @@ notifications = { team = "slack" }"#,
             );
             if !advance_before_merge {
                 assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), integrated);
+                assert_eq!(repo.git(&["rev-parse", "v0"]), integrated);
                 assert_ne!(integrated, candidate["merge_commit_sha"].as_str().unwrap());
                 assert!(publish_with(&repo, &path, "18", &options).status.success());
             } else {

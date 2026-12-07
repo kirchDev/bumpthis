@@ -10,11 +10,23 @@ use serde::Deserialize;
 
 use crate::{Component, Config, Files, Preview, working_files};
 
-const ROOT_FILES: &[&str] = &[
+pub(crate) const ROOT_FILES: &[&str] = &[
     "Cargo.toml",
     "package.json",
     "pyproject.toml",
     "pnpm-workspace.yaml",
+    "composer.json",
+    "sfdx-project.json",
+    "app.json",
+    "version.go",
+    "pom.xml",
+    "Chart.yaml",
+    "pubspec.yaml",
+    "go.mod",
+    "DESCRIPTION",
+    "mix.exs",
+    "dune-project",
+    "MODULE.bazel",
 ];
 
 pub(super) fn preview(
@@ -285,6 +297,98 @@ fn members(root: &Path, commit: Option<&str>, roots: &Files) -> Result<Files, Di
     crate::manifest_files(root, commit, &member_paths(root, commit, roots)?)
 }
 
+fn ecosystem_package(path: &str, text: &str) -> Result<Option<Package>, Diagnostic> {
+    let name = match path.rsplit('/').next() {
+        Some("sfdx-project.json" | "app.json") => {
+            let doc: serde_json::Value =
+                serde_json::from_str(text).map_err(|e| invalid(path, e))?;
+            let (name, version) = if path.ends_with("app.json") {
+                (
+                    doc.pointer("/expo/slug")
+                        .or_else(|| doc.pointer("/expo/name")),
+                    doc.pointer("/expo/version"),
+                )
+            } else {
+                let package = doc
+                    .get("packageDirectories")
+                    .and_then(|v| v.as_array())
+                    .and_then(|dirs| dirs.iter().find(|d| d["default"] == true));
+                (
+                    package
+                        .and_then(|p| p.get("package"))
+                        .or_else(|| doc.get("name")),
+                    package.and_then(|p| p.get("versionNumber")),
+                )
+            };
+            return Ok(Some(Package {
+                name: name.and_then(|n| n.as_str()).map(str::to_owned),
+                version: version.cloned(),
+                ..Default::default()
+            }));
+        }
+        Some("composer.json") => {
+            return serde_json::from_str(text)
+                .map(Some)
+                .map_err(|e| invalid(path, e));
+        }
+        Some("Chart.yaml" | "pubspec.yaml") => {
+            return serde_yaml_ng::from_str(text)
+                .map(Some)
+                .map_err(|e| invalid(path, e));
+        }
+        Some("pom.xml") => {
+            let doc = roxmltree::Document::parse(text).map_err(|e| invalid(path, e))?;
+            let root = doc.root_element();
+            if root.tag_name().name() != "project" {
+                return Ok(None);
+            }
+            fn child<'a, 'b>(
+                node: roxmltree::Node<'a, 'b>,
+                name: &str,
+            ) -> Option<roxmltree::Node<'a, 'b>> {
+                node.children()
+                    .find(|n| n.is_element() && n.tag_name().name() == name)
+            }
+            let text_of = |node: roxmltree::Node| node.text().map(|s| s.trim().to_owned());
+            return Ok(Some(Package {
+                name: child(root, "artifactId").and_then(text_of),
+                version: child(root, "version")
+                    .or_else(|| child(root, "parent").and_then(|p| child(p, "version")))
+                    .and_then(text_of)
+                    .map(Into::into),
+                ..Default::default()
+            }));
+        }
+        Some("go.mod") => text
+            .lines()
+            .find_map(|s| s.strip_prefix("module "))
+            .map(|s| s.trim().trim_matches('"')),
+        Some("DESCRIPTION") => text
+            .lines()
+            .find_map(|s| s.strip_prefix("Package:"))
+            .map(str::trim),
+        Some("mix.exs") => regex::Regex::new(r"\bapp:\s*:([a-z][a-z0-9_]*)")
+            .unwrap()
+            .captures(text)
+            .map(|c| c.get(1).unwrap().as_str()),
+        Some("dune-project") => regex::Regex::new(r"(?m)^\(name\s+([^\s)]+)\)")
+            .unwrap()
+            .captures(text)
+            .map(|c| c.get(1).unwrap().as_str()),
+        Some("MODULE.bazel") => {
+            regex::Regex::new(r#"(?ms)^module\s*\([^)]*?\bname\s*=\s*["']([^"']+)["']"#)
+                .unwrap()
+                .captures(text)
+                .map(|c| c.get(1).unwrap().as_str())
+        }
+        _ => None,
+    };
+    Ok(name.map(|n| Package {
+        name: Some(n.into()),
+        ..Default::default()
+    }))
+}
+
 fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Diagnostic> {
     let mut config = Config::default();
     let mut roots = BTreeMap::new();
@@ -297,9 +401,42 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
         .transpose()?
         .and_then(|c| c.workspace.package)
         .and_then(|p| p.version);
-    for (path, file) in files {
+    let established = |path: &str| {
+        matches!(
+            path.rsplit('/').next(),
+            Some("package.json" | "Cargo.toml" | "pyproject.toml")
+        )
+    };
+    let mut manifests: Vec<_> = files.iter().collect();
+    manifests.sort_by_key(|(path, _)| !established(path));
+    for (path, file) in manifests {
         let manifest = Path::new(path);
+        let parent = manifest.parent().unwrap();
+        let directory = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        // A second ecosystem may be tooling for an already identified package.
+        // Expo's app.json supplies additional version fields for its npm package.
+        if !established(path)
+            && path != "app.json"
+            && roots
+                .get(directory)
+                .is_some_and(|(_, owner): &(String, &String)| established(owner))
+        {
+            continue;
+        }
         let text = source(path, file)?;
+        if path == "go.mod" && files.contains_key("version.go") {
+            config
+                .version_files
+                .push(crate::version_files::presets::file(
+                    "version.go".into(),
+                    crate::Updater::Go,
+                    Some("Version"),
+                ));
+        }
         let package: Option<Package> = match manifest.file_name().and_then(|n| n.to_str()) {
             Some("package.json") => Some(serde_json::from_str(text).map_err(|e| invalid(path, e))?),
             Some("Cargo.toml") => {
@@ -311,7 +448,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
                 .map_err(|e| invalid(path, e))?
                 .project
                 .filter(|p| !p.dynamic.iter().any(|key| key == "version")),
-            _ => continue,
+            _ => ecosystem_package(path, text)?,
         };
         let Some(Package {
             name: Some(name),
@@ -343,12 +480,41 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
         } else {
             "no static version declared".into()
         };
-        let parent = manifest.parent().unwrap();
-        let directory = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
+        if path == "composer.json" && version.is_none() {
+            if let Some(id) = commit
+                && matches!(
+                    bumpthis_git::read_root_files(root, id, &["VERSION"])?.get("VERSION"),
+                    Some(RootFile::Regular(_))
+                )
+            {
+                config
+                    .version_files
+                    .push(crate::version_files::presets::file(
+                        "VERSION".into(),
+                        crate::Updater::Plain,
+                        None,
+                    ));
+            }
+        } else if let Some(mut file) = crate::version_files::presets::manifest(path) {
+            if file.updater == crate::Updater::Expo
+                && let Some(npm) = files.get("package.json")
+            {
+                let doc: serde_json::Value = serde_json::from_str(source("package.json", npm)?)
+                    .map_err(|e| invalid("package.json", e))?;
+                file.key = doc
+                    .pointer("/dependencies/expo")
+                    .or_else(|| doc.pointer("/devDependencies/expo"))
+                    .or_else(|| doc.pointer("/peerDependencies/expo"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                config.version_files.push(file);
+                if doc.get("name").and_then(|v| v.as_str()).is_some() {
+                    continue;
+                }
+            } else {
+                config.version_files.push(file);
+            }
+        }
         if let Some((other_name, other_path)) = roots.insert(directory, (name.clone(), path))
             && other_name != name
         {
@@ -363,6 +529,8 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
             .components
             .entry(name.clone())
             .or_insert_with(|| Component {
+                draft: config.draft,
+                major_tag: config.major_tag,
                 initial_version: None,
                 name: name.to_owned(),
                 release_as: None,

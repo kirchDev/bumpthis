@@ -369,3 +369,20 @@ fn candidate_explains_why_a_component_counter_was_chosen() {
         );
     }
 }
+
+#[test]
+fn newest_unreverted_prerelease_channel_wins_offline() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.commit("fix: first change");
+    repo.commit("chore: prepare beta\n\nBumpthis-Prerelease: beta");
+    repo.git(&["tag", "v1.0.1-beta.1"]);
+    repo.commit("fix: second change");
+    repo.commit("chore: prepare rc\n\nBumpthis-Prerelease: rc");
+    let out = repo.run("next", &[]);
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1.0.1-rc.1"),
+        "{out:?}"
+    );
+}

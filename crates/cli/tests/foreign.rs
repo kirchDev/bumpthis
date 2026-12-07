@@ -821,3 +821,133 @@ fn release_me_revert_override_survives_init_and_undoing_it_restores_the_original
         assert_forecast("3.0.0");
     }
 }
+
+#[test]
+fn migrated_version_files_update_the_original_files_without_reformatting() {
+    for (name, config, file, before, after) in [
+        (
+            "release-please-config.json",
+            r#"{"packages":{".":{"extra-files":[{"path":"data*.json","glob":true,"type":"json","jsonpath":"$.meta.version"},"source"]}}}"#,
+            "data.json",
+            "{ \"meta\":{\"version\":\"1.0.0\"}}\r\n",
+            "{ \"meta\":{\"version\":\"2.3.4\"}}\r\n",
+        ),
+        (
+            "release-me.yaml",
+            "files:\n  - { path: data.json, updater: json, key: meta.version }\n  - { path: source }\n",
+            "data.json",
+            "{ \"meta\":{\"version\":\"1.0.0\"}}\r\n",
+            "{ \"meta\":{\"version\":\"2.3.4\"}}\r\n",
+        ),
+    ] {
+        let repo = Repo::new();
+        let marker = if name.ends_with("yaml") {
+            "V='1.0.0' // release-me: version\r\n"
+        } else {
+            "// x-release-please-start-major\r\nmajor=1\r\n// x-release-please-end\r\nV='1.0.0' // x-release-please-version\r\n"
+        };
+        fs::write(repo.0.join(name), config).unwrap();
+        fs::write(repo.0.join(file), before).unwrap();
+        fs::write(repo.0.join("source"), marker).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        let init = repo.run("init", &["--config-source", name]);
+        assert!(init.status.success(), "{init:?}");
+        let native = fs::read_to_string(repo.0.join("bumpthis.toml")).unwrap();
+        assert_eq!(native.matches("[[version-files]]").count(), 2, "{native}");
+        fs::remove_file(repo.0.join(name)).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: migrate");
+        let result = repo.run("update-versions", &["data.json=2.3.4", "source=2.3.4"]);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read_to_string(repo.0.join(file)).unwrap(), after);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("source")).unwrap(),
+            marker
+                .replace("1.0.0", "2.3.4")
+                .replace("major=1", "major=2")
+        );
+    }
+}
+
+#[test]
+fn migrated_pom_prefers_project_version_and_falls_back_to_parent() {
+    let repo = Repo::new();
+    let config = "release-please-config.json";
+    fs::write(
+        repo.0.join(config),
+        r#"{"extra-files":[{"path":"*.xml","glob":true,"type":"pom"}]}"#,
+    )
+    .unwrap();
+    let parent = "<parent><version>1.0.0</version></parent>";
+    for (name, direct) in [("child.xml", ""), ("own.xml", "<version>1.1.0</version>")] {
+        fs::write(
+            repo.0.join(name),
+            format!("<project>{parent}{direct}</project>"),
+        )
+        .unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    let init = repo.run("init", &["--config-source", config]);
+    assert!(init.status.success(), "{init:?}");
+    fs::remove_file(repo.0.join(config)).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: migrate");
+    let out = repo.run("update-versions", &["child.xml=2.3.4", "own.xml=2.3.4"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        repo.git(&["show", ":child.xml"]),
+        "<project><parent><version>2.3.4</version></parent></project>"
+    );
+    assert_eq!(
+        repo.git(&["show", ":own.xml"]),
+        format!("<project>{parent}<version>2.3.4</version></project>")
+    );
+}
+
+fn migrate_version_fixture(name: &str, config: &str, path: &str, contents: &str) -> Repo {
+    let repo = Repo::new();
+    fs::write(repo.0.join(name), config).unwrap();
+    fs::write(repo.0.join(path), contents).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    let init = repo.run("init", &["--config-source", name]);
+    assert!(init.status.success(), "{init:?}");
+    fs::remove_file(repo.0.join(name)).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: migrate");
+    repo
+}
+
+#[test]
+fn migrated_renovate_preset_keeps_its_reference() {
+    let source = r#"{"extends":["github>abc/foo:xyz/sub#1.2.3"]}"#;
+    let repo = migrate_version_fixture(
+        "release-please-config.json",
+        r#"{"extra-files":[{"path":"renovate.json","type":"json","jsonpath":"$.extends[0]"}]}"#,
+        "renovate.json",
+        source,
+    );
+    let result = repo.run("update-versions", &["renovate.json=2.3.4"]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        repo.git(&["show", ":renovate.json"]),
+        source.replace("1.2.3", "2.3.4")
+    );
+}
+
+#[test]
+fn migrated_plain_version_refuses_empty_and_multiple_tokens() {
+    for source in ["1.4.0\nbuild 512\n", "\n"] {
+        let repo = migrate_version_fixture(
+            "release-me.yaml",
+            "files: [{path: VERSION, updater: plain}]",
+            "VERSION",
+            source,
+        );
+        let result = repo.run("update-versions", &["VERSION=2.0.0"]);
+        assert!(!result.status.success(), "{result:?}");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}

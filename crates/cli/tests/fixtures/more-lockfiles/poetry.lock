@@ -1,0 +1,26 @@
+[[package]]
+name = "lib"
+version = "1.0.0"
+files = []
+[package.source]
+type = "directory"
+url = "../lib"
+
+[[package]]
+name = "helper"
+version = "0.1.0"
+files = []
+[package.source]
+type = "directory"
+url = "../helper"
+[package.dependencies]
+lib = "^1.0.0"
+
+[[package]]
+name = "external"
+version = "9.0.0"
+files = [{file = "external.whl", hash = "sha256:abcdef"}]
+
+[metadata]
+lock-version = "2.1"
+content-hash = "abcdef"

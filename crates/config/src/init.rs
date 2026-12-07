@@ -40,7 +40,7 @@ impl InitPlan {
         let config = if files.is_empty() {
             discovery::preview(&root, head_commit(&root)?.as_deref(), false)?.config
         } else {
-            foreign::parse(&root, head_commit(&root)?.as_deref(), &files)?
+            foreign::parse(&root, None, &files)?
         };
         let omissions = config.import_notice(None)?;
         let settings = Settings::from_import(&config);

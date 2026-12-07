@@ -16,6 +16,247 @@ fn repository(files: &[(&str, &str)]) -> Repo {
 }
 
 #[test]
+fn metadata_presets_edit_only_the_declared_version_field() {
+    for (path, updater, before, after) in [
+        (
+            "Chart.yaml",
+            "helm-app-version",
+            "version: 1.0.0\nappVersion: '1.2.3' # image\n",
+            "version: 1.0.0\nappVersion: '2.0.0' # image\n",
+        ),
+        (
+            "CITATION.cff",
+            "citation",
+            "cff-version: 1.2.0\nversion: '1.2.3'\n",
+            "cff-version: 1.2.0\nversion: '2.0.0'\n",
+        ),
+        (
+            "codemeta.json",
+            "codemeta",
+            r#"{"@type":"SoftwareSourceCode", "version":"1.2.3"}"#,
+            r#"{"@type":"SoftwareSourceCode", "version":"2.0.0"}"#,
+        ),
+        (
+            "openapi.yaml",
+            "openapi",
+            "openapi: 3.1.0\ninfo: {version: '1.2.3'}\n",
+            "openapi: 3.1.0\ninfo: {version: '2.0.0'}\n",
+        ),
+        (
+            "openapi.json",
+            "openapi",
+            r#"{"openapi":"3.1.0","info":{ "version":"1.2.3" }}"#,
+            r#"{"openapi":"3.1.0","info":{ "version":"2.0.0" }}"#,
+        ),
+        (
+            "deno.json",
+            "deno",
+            r#"{"name":"@org/lib","version": "1.2.3"}"#,
+            r#"{"name":"@org/lib","version": "2.0.0"}"#,
+        ),
+        (
+            "jsr.json",
+            "jsr",
+            r#"{"name":"@org/lib", "version":"1.2.3"}"#,
+            r#"{"name":"@org/lib", "version":"2.0.0"}"#,
+        ),
+    ] {
+        let config = format!("[[version-files]]\npath='{path}'\nupdater='{updater}'");
+        let repo = repository(&[("bumpthis.toml", &config), (path, before)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(path)).unwrap(), after);
+    }
+}
+
+#[test]
+fn deploy_image_selectors_update_only_configured_repositories() {
+    for (path, updater, before, after) in [
+        (
+            "kustomization.yaml",
+            "kustomize",
+            "images:\n- name: reg:5000/api\n  newTag: '1.2.3' # pinned\n- name: reg:5000/worker\n  newTag: '1.2.3'\n",
+            "images:\n- name: reg:5000/api\n  newTag: '2.0.0' # pinned\n- name: reg:5000/worker\n  newTag: '1.2.3'\n",
+        ),
+        (
+            "docker-compose.yml",
+            "docker-compose",
+            "services:\n  api: {image: 'reg:5000/api:1.2.3'}\n  worker: {image: 'reg:5000/worker:1.2.3'}\n",
+            "services:\n  api: {image: 'reg:5000/api:2.0.0'}\n  worker: {image: 'reg:5000/worker:1.2.3'}\n",
+        ),
+    ] {
+        let config =
+            format!("[[version-files]]\npath='{path}'\nupdater='{updater}'\nkey='reg:5000/api'");
+        let repo = repository(&[("bumpthis.toml", &config), (path, before)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(path)).unwrap(), after);
+    }
+}
+
+fn assert_image_refused(updater: &str, source: &str, version: &str, reason: &str) {
+    let config =
+        format!("[[version-files]]\npath='deploy.yaml'\nupdater='{updater}'\nkey='team/api'");
+    let repo = repository(&[("bumpthis.toml", &config), ("deploy.yaml", source)]);
+    let result = repo.run("update-versions", &[&format!("deploy.yaml={version}")]);
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !result.status.success() && message.contains(reason),
+        "{message}"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn yaml_updaters_refuse_anchored_aliased_and_merged_targets() {
+    for (updater, key, source) in [
+        (
+            "helm-app-version",
+            "",
+            "appVersion: &ver '1.2'\nversion: *ver\n",
+        ),
+        (
+            "yaml",
+            "key='$.version'",
+            "base: &ver 1.0.0\nversion: *ver\n",
+        ),
+        (
+            "kustomize",
+            "key='team/api'",
+            "images:\n- &base {name: worker, newTag: 1.0.0, digest: pinned}\n- {<<: *base, name: team/api, newTag: 1.0.0}\n",
+        ),
+        (
+            "dart",
+            "",
+            "base: &base {name: app}\n<<: *base\nversion: 1.2.3+4\n",
+        ),
+    ] {
+        let config = format!("[[version-files]]\npath='deploy.yaml'\nupdater='{updater}'\n{key}");
+        let repo = repository(&[("bumpthis.toml", &config), ("deploy.yaml", source)]);
+        let result = repo.run("update-versions", &["deploy.yaml=2.0.0"]);
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && message.contains("shared YAML"),
+            "{updater}: {message}"
+        );
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn kustomize_updates_an_image_with_an_empty_digest() {
+    let source = "images: [{name: team/api, newTag: '1.0.0', digest: \"\"}]\n";
+    let config = "[[version-files]]\npath='deploy.yaml'\nupdater='kustomize'\nkey='team/api'";
+    let repo = repository(&[("bumpthis.toml", config), ("deploy.yaml", source)]);
+    let result = repo.run("update-versions", &["deploy.yaml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("deploy.yaml")).unwrap(),
+        "images: [{name: team/api, newTag: '2.0.0', digest: \"\"}]\n"
+    );
+}
+
+#[test]
+fn deploy_rejects_shared_image_tag_anchors() {
+    assert_image_refused(
+        "kustomize",
+        "images:\n- name: team/api\n  newTag: &tag 1.2.3\n- name: team/worker\n  newTag: *tag\n",
+        "2.0.0",
+        "shared YAML",
+    );
+}
+
+#[test]
+fn deploy_rejects_build_metadata_in_image_tags() {
+    for (updater, source) in [
+        ("kustomize", "images: [{name: team/api, newTag: '1.2.3'}]"),
+        (
+            "docker-compose",
+            "services: {api: {image: 'team/api:1.2.3'}}",
+        ),
+    ] {
+        assert_image_refused(updater, source, "2.0.0+build.7", "not a valid image tag");
+    }
+}
+
+#[test]
+fn deploy_rejects_digest_pinned_kustomize_images() {
+    let source = format!(
+        "images:\n- name: team/api\n  newTag: 1.2.3\n  digest: sha256:{}\n",
+        "a".repeat(64)
+    );
+    assert_image_refused("kustomize", &source, "2.0.0", "pinned by digest");
+}
+
+#[test]
+fn deploy_metadata_accepts_arbitrary_literal_strings() {
+    for (path, updater, before, after) in [
+        (
+            "Chart.yaml",
+            "helm-app-version",
+            "appVersion: |- # pinned\n  internal beta\n",
+            "appVersion: 2.0.0 # pinned\n",
+        ),
+        (
+            "Chart.yaml",
+            "helm-app-version",
+            "appVersion: '2024.06' # calendar\n",
+            "appVersion: '2.0.0' # calendar\n",
+        ),
+        (
+            "openapi.yaml",
+            "openapi",
+            "info: {version: 'v1'}\n",
+            "info: {version: '2.0.0'}\n",
+        ),
+        (
+            "openapi.json",
+            "openapi",
+            r#"{"info":{"version":""}}"#,
+            r#"{"info":{"version":"2.0.0"}}"#,
+        ),
+    ] {
+        let config = format!("[[version-files]]\npath='{path}'\nupdater='{updater}'");
+        let repo = repository(&[("bumpthis.toml", &config), (path, before)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(path)).unwrap(), after);
+    }
+}
+
+#[test]
+fn ambiguous_image_leaves_the_index_and_worktree_intact() {
+    let source = "services:\n  api: {image: 'team/api:1.0.0'}\n  job: {image: 'team/api:1.0.0'}\n";
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='compose.yml'\nupdater='docker-compose'\nkey='team/api'",
+        ),
+        ("compose.yml", source),
+    ]);
+    let result = repo.run("update-versions", &["compose.yml=2.0.0"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Multiple tag targets"));
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
 fn stages_literal_versions_without_reserializing_the_document() {
     for (file, before, after) in [
         (
@@ -485,8 +726,8 @@ fn rejects_governing_unsupported_or_stale_locks_before_staging_any_file() {
             "package.json",
             r#"{"name":"app","version":"1.0.0"}"#,
             "yarn.lock",
-            "# yarn lockfile v1\n",
-            "1",
+            "# yarn lockfile v99\n",
+            "99",
         ),
         (
             "pyproject.toml",
@@ -844,4 +1085,736 @@ fn uses_committed_markers_for_explicit_release_targets() {
         );
         assert_eq!(fs::read(repo.0.join("bumpthis.toml")).unwrap(), b"");
     }
+}
+
+#[test]
+fn configured_plain_version_file_preserves_whitespace() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='VERSION'\nupdater='plain'",
+        ),
+        ("VERSION", "v1.0.0\r\n"),
+    ]);
+    let result = repo.run("update-versions", &["VERSION=2.3.4"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(fs::read(repo.0.join("VERSION")).unwrap(), b"2.3.4\r\n");
+}
+
+#[test]
+fn configured_structured_files_change_only_the_selected_value() {
+    for (updater, key, source) in [
+        (
+            "json",
+            "$.pkgs[?@.name == 'tool'].v",
+            r#"{"pkgs":[{"name":"old","v":"1.0.0"},{"name":"tool","v":"TARGET"}]}"#,
+        ),
+        (
+            "yaml",
+            "$.pkgs[1].v",
+            "# café 1.0.0\r\npkgs:\r\n  - v: 1.0.0\r\n  - v: 'TARGET' # keep\r\n",
+        ),
+        ("toml", "$.pkg.v", "[pkg]\nv = 'TARGET' # keep 1.0.0\n"),
+        (
+            "xml",
+            "//pkg[@name='tool']/@version",
+            "<r><pkg version='1.0.0'/><pkg name='tool' version='TARGET'/></r>",
+        ),
+    ] {
+        let config = format!("[[version-files]]\npath='input'\nupdater='{updater}'\nkey=\"{key}\"");
+        let repo = repository(&[
+            ("bumpthis.toml", &config),
+            ("input", &source.replace("TARGET", "1.0.0.7")),
+        ]);
+        let result = repo.run("update-versions", &["input=2.3.4"]);
+        assert!(
+            result.status.success(),
+            "{updater}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join("input")).unwrap(),
+            source.replace("TARGET", "2.3.4")
+        );
+    }
+}
+
+#[test]
+fn yaml_stream_requires_one_match_across_all_documents() {
+    for (first, success) in [("kind: Service", true), ("version: old", false)] {
+        let source = format!("{first}\n---\nkind: Deployment\nversion: '0.1' # keep\n");
+        let repo = repository(&[
+            (
+                "bumpthis.toml",
+                "version-files=[{path='data.yaml',updater='yaml',key='$.version'}]",
+            ),
+            ("data.yaml", &source),
+        ]);
+        let out = repo.run("update-versions", &["data.yaml=2.3.4"]);
+        assert_eq!(out.status.success(), success, "{out:?}");
+        let expected = if success {
+            source.replace("'0.1'", "'2.3.4'")
+        } else {
+            source
+        };
+        assert_eq!(
+            fs::read_to_string(repo.0.join("data.yaml")).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn missing_or_ambiguous_version_file_aborts_all_edits() {
+    for (updater, key, source) in [
+        (
+            "json",
+            "$.version",
+            r#"{"version":"1.0.0","version":"2.0.0"}"#,
+        ),
+        ("yaml", "$.*", "v: 1.0.0\nother: 2.0.0"),
+        ("toml", "$.missing", "version = '1.0.0'"),
+        ("xml", "//v", "<r><v>1.0.0</v><v>2.0.0</v></r>"),
+    ] {
+        let config = format!("[[version-files]]\npath='input'\nupdater='{updater}'\nkey='{key}'");
+        let repo = repository(&[
+            ("bumpthis.toml", &config),
+            ("input", source),
+            ("package.json", r#"{"version":"1.0.0"}"#),
+        ]);
+        let result = repo.run("update-versions", &["package.json=2.3.4", "input=2.3.4"]);
+        assert!(!result.status.success());
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn more_lockfiles_uv_updates_local_records_and_references() {
+    let lock = include_str!("fixtures/more-lockfiles/uv.lock");
+    let repo = repository(&[
+        (
+            "pyproject.toml",
+            "[project]\nname='app'\nversion='0.1.0'\ndependencies=['lib==1.0.0']\n[tool.uv.workspace]\nmembers=['lib']\n",
+        ),
+        (
+            "lib/pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+        ),
+        ("uv.lock", lock),
+    ]);
+    let result = repo.run("update-versions", &["lib/pyproject.toml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("uv.lock")).unwrap(),
+        lock.replace("1.0.0", "2.0.0")
+    );
+}
+
+#[test]
+fn more_lockfiles_node_keeps_registry_records_intact() {
+    for (name, lock, spec) in [
+        (
+            "yarn.lock",
+            include_str!("fixtures/more-lockfiles/yarn-classic.lock"),
+            "file:lib",
+        ),
+        (
+            "yarn.lock",
+            include_str!("fixtures/more-lockfiles/yarn-berry.lock"),
+            "workspace:^1.0.0",
+        ),
+        (
+            "bun.lock",
+            include_str!("fixtures/more-lockfiles/bun.lock"),
+            "workspace:^1.0.0",
+        ),
+    ] {
+        let root =
+            format!(r#"{{"name":"app","workspaces":["lib"],"dependencies":{{"lib":"{spec}"}}}}"#);
+        let repo = repository(&[
+            ("package.json", &root),
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            (name, lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join(name)).unwrap(),
+            lock.replace("1.0.0", "2.0.0")
+        );
+    }
+}
+
+#[test]
+fn more_lockfiles_updates_independent_path_consumers() {
+    for (manifest, package, consumer, file, lock) in [
+        (
+            "pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+            "[tool.poetry.dependencies]\nlib = {path='../lib'}\n",
+            "poetry.lock",
+            include_str!("fixtures/more-lockfiles/poetry.lock"),
+        ),
+        (
+            "composer.json",
+            r#"{"name":"vendor/lib","version":"1.0.0"}"#,
+            r#"{"name":"vendor/app","repositories":[{"type":"path","url":"../lib"}],"require":{"vendor/lib":"*"}} "#,
+            "composer.lock",
+            include_str!("fixtures/more-lockfiles/composer.lock"),
+        ),
+    ] {
+        let target = format!("lib/{manifest}");
+        let lock_path = format!("app/{file}");
+        let repo = repository(&[
+            (&target, package),
+            (&format!("app/{manifest}"), consumer),
+            (&lock_path, lock),
+            (
+                "bumpthis.toml",
+                "[[version-files]]\npath='lib/composer.json'\nupdater='json'\nkey='$.version'\n",
+            ),
+        ]);
+        let result = repo.run("update-versions", &[&format!("{target}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join(lock_path)).unwrap(),
+            lock.replace("1.0.0", "2.0.0")
+        );
+    }
+}
+
+#[test]
+fn more_lockfiles_composer_refreshes_the_root_manifest_hash() {
+    let repo = repository(&[
+        (
+            "composer.json",
+            r#"{"name":"vendor/app","version":"1.0.0"}"#,
+        ),
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='composer.json'\nupdater='json'\nkey='$.version'\n",
+        ),
+        (
+            "composer.lock",
+            r#"{"plugin-api-version":"2.6.0","content-hash":"476df71403f76b67a9837ca38773d8af","packages":[]}"#,
+        ),
+    ]);
+    let result = repo.run("update-versions", &["composer.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        fs::read_to_string(repo.0.join("composer.lock"))
+            .unwrap()
+            .contains("136efe28bc026f0c97e4b13946fb77ac")
+    );
+}
+
+#[test]
+fn mobile_version_file_fixtures() {
+    macro_rules! fixture {
+        ($updater:literal, $name:literal) => {{
+            let before = include_str!(concat!("fixtures/mobile/before/", $name));
+            let after = include_str!(concat!("fixtures/mobile/after/", $name));
+            let config = format!(
+                "[[version-files]]\npath='{}'\nupdater='{}'",
+                $name, $updater
+            );
+            let repo = repository(&[("bumpthis.toml", &config), ($name, before)]);
+            let result = repo.run("update-versions", &[concat!($name, "=1.5.0")]);
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(fs::read(repo.0.join($name)).unwrap(), after.as_bytes());
+        }};
+    }
+    fixture!("gradle-properties", "gradle.properties");
+    fixture!("android", "build.gradle");
+    fixture!("android", "build.gradle.kts");
+    fixture!("xcode", "project.pbxproj");
+    fixture!("plist", "Info.plist");
+    fixture!("podspec", "Example.podspec");
+}
+
+#[test]
+fn mobile_build_numbers_across_release_lines() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "version-files = [{path='app.gradle', updater='android'}, {path='sdk.gradle', updater='android', key='semver'}]\n[components.sdk]\npath='sdk'",
+        ),
+        ("app.gradle", "versionName '2.0.0'\nversionCode 51"),
+        ("sdk.gradle", "versionName '1.4.0'\nversionCode 27"),
+    ]);
+    repo.git(&["branch", "maintenance"]);
+    fs::write(
+        repo.0.join("app.gradle"),
+        "versionName '2.1.0'\nversionCode 96",
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("sdk.gradle"),
+        "versionName '3.0.0'\nversionCode 3000000",
+    )
+    .unwrap();
+    repo.git(&["add", "app.gradle", "sdk.gradle"]);
+    repo.commit("feat: main release");
+    repo.git(&["tag", "-a", "sdk-v2.1.0", "-m", "SDK release"]);
+    repo.git(&["switch", "maintenance"]);
+    for target in ["sdk.gradle=1.5.0", "sdk.gradle=3.0.0+build"] {
+        let result = repo.run("update-versions", &["app.gradle=1.4.1", target]);
+        assert!(!result.status.success());
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            message.contains("3000000") && message.contains("increment"),
+            "{message}"
+        );
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+    let result = repo.run("update-versions", &["app.gradle=1.4.1", "sdk.gradle=3.0.1"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":app.gradle"]),
+        "versionName '1.4.1'\nversionCode 97"
+    );
+    assert_eq!(
+        repo.git(&["show", ":sdk.gradle"]),
+        "versionName '3.0.1'\nversionCode 3000001"
+    );
+    repo.commit("chore: record release");
+    for (version, why) in [
+        ("1.4.1", "must exceed"),
+        ("1.1000.0", "minor must be in 0..=999"),
+    ] {
+        let result = repo.run(
+            "update-versions",
+            &["app.gradle=1.4.2", &format!("sdk.gradle={version}")],
+        );
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(why));
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn mobile_gradle_project_versions_support_groovy_and_kotlin() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "version-files = [{path='build.gradle', updater='gradle'}, {path='build.gradle.kts', updater='gradle'}]",
+        ),
+        ("build.gradle", "version '1.0.0' // project version\r\n"),
+        ("build.gradle.kts", "version = \"1.0.0\""),
+    ]);
+    let result = repo.run(
+        "update-versions",
+        &["build.gradle=1.1.0", "build.gradle.kts=1.1.0"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read(repo.0.join("build.gradle")).unwrap(),
+        b"version '1.1.0' // project version\r\n"
+    );
+    assert_eq!(
+        repo.git(&["show", ":build.gradle.kts"]),
+        "version = \"1.1.0\""
+    );
+}
+
+#[test]
+fn mixed_ecosystem_roots_keep_the_existing_npm_component() {
+    for (path, body) in [
+        (
+            "composer.json",
+            r#"{"name":"vendor/app","version":"1.0.0"}"#,
+        ),
+        ("go.mod", "module example.com/cli\n"),
+        (
+            "sfdx-project.json",
+            r#"{"packageDirectories":[{"package":"widgets","default":true,"versionNumber":"1.0.0.NEXT"}]}"#,
+        ),
+    ] {
+        let repo = repository(&[
+            ("package.json", r#"{"name":"frontend","version":"1.0.0"}"#),
+            (path, body),
+        ]);
+        let components = repo.run("components", &[]);
+        assert!(
+            components.status.success(),
+            "{}",
+            String::from_utf8_lossy(&components.stderr)
+        );
+        assert!(String::from_utf8_lossy(&components.stdout).contains("frontend"));
+        let update = repo.run("update-versions", &["package.json=2.3.4"]);
+        assert!(
+            update.status.success(),
+            "{}",
+            String::from_utf8_lossy(&update.stderr)
+        );
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            "package.json"
+        );
+    }
+}
+
+#[test]
+fn more_lockfiles_rejects_an_exact_composer_consumer_pin_before_staging() {
+    let repo = repository(&[
+        (
+            "lib/composer.json",
+            r#"{"name":"vendor/lib","version":"1.0.0"}"#,
+        ),
+        (
+            "app/composer.json",
+            r#"{"name":"vendor/app","repositories":[{"type":"path","url":"../lib"}],"require":{"vendor/lib":"1.0.0"}}"#,
+        ),
+        (
+            "app/composer.lock",
+            include_str!("fixtures/more-lockfiles/composer.lock"),
+        ),
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='lib/composer.json'\nupdater='json'\nkey='$.version'\n",
+        ),
+    ]);
+    let result = repo.run("update-versions", &["lib/composer.json=2.0.0"]);
+    assert!(!result.status.success());
+    let message = String::from_utf8_lossy(&result.stderr);
+    for expected in ["app/composer.json", "vendor/lib", "1.0.0"] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn more_lockfiles_yarn_classic_tracks_file_dependency_without_workspaces() {
+    let lock = include_str!("fixtures/more-lockfiles/yarn-classic.lock");
+    let repo = repository(&[
+        ("package.json", r#"{"dependencies":{"lib":"file:lib"}}"#),
+        ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+        ("yarn.lock", lock),
+    ]);
+    let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":yarn.lock"]),
+        lock.replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
+fn more_lockfiles_poetry_preserves_markers_on_conditional_requirements() {
+    let lock = include_str!("fixtures/more-lockfiles/poetry.lock").replace(
+        r#"lib = "^1.0.0""#,
+        r#"lib = {version = "==1.0.0", markers = "python_version >= '3.10'"}"#,
+    );
+    let helper = "[project]\nname='helper'\nversion='0.1.0'\ndependencies=[\"lib==1.0.0; python_version >= '3.10'\"]\n";
+    let repo = repository(&[
+        (
+            "lib/pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+        ),
+        ("helper/pyproject.toml", helper),
+        (
+            "app/pyproject.toml",
+            "[tool.poetry.dependencies]\nhelper={path='../helper'}\n",
+        ),
+        ("app/poetry.lock", &lock),
+    ]);
+    let result = repo.run("update-versions", &["lib/pyproject.toml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":helper/pyproject.toml"]),
+        helper.replace("1.0.0", "2.0.0").trim_end()
+    );
+    assert_eq!(
+        repo.git(&["show", ":app/poetry.lock"]),
+        lock.replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
+fn more_lockfiles_poetry_finds_classic_package_metadata() {
+    let lock = include_str!("fixtures/more-lockfiles/poetry.lock");
+    let repo = repository(&[
+        (
+            "lib/pyproject.toml",
+            "[tool.poetry]\nname='lib'\nversion='1.0.0'\n",
+        ),
+        (
+            "app/pyproject.toml",
+            "[tool.poetry.dependencies]\nlib={path='../lib'}\n",
+        ),
+        ("app/poetry.lock", lock),
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='lib/pyproject.toml'\nupdater='toml'\nkey='$.tool.poetry.version'\n",
+        ),
+    ]);
+    let result = repo.run("update-versions", &["lib/pyproject.toml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":app/poetry.lock"]),
+        lock.replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
+fn more_lockfiles_yarn_berry_finds_an_unnamed_private_root() {
+    let lock = include_str!("fixtures/more-lockfiles/yarn-berry.lock")
+        .replace("app@workspace:.", "root-workspace-0b6124@workspace:.");
+    let repo = repository(&[
+        (
+            "package.json",
+            r#"{"private":true,"workspaces":["lib"],"dependencies":{"lib":"workspace:^1.0.0"}}"#,
+        ),
+        ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+        ("yarn.lock", &lock),
+    ]);
+    let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":yarn.lock"]),
+        lock.replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
+fn more_lockfiles_composer_hash_encodes_empty_requirement_maps() {
+    let lock = r#"{"plugin-api-version":"2.9.0","content-hash":"e9f5416ec3e64ebae8b8996e52647328","packages":[]}"#;
+    let repo = repository(&[
+        (
+            "composer.json",
+            r#"{"name":"vendor/app","version":"1.0.0","require":{}}"#,
+        ),
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='composer.json'\nupdater='json'\nkey='$.version'\n",
+        ),
+        ("composer.lock", lock),
+    ]);
+    let result = repo.run("update-versions", &["composer.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":composer.lock"]),
+        lock.replace(
+            "e9f5416ec3e64ebae8b8996e52647328",
+            "a501e7d8275704219b3bc6875d65a9ec"
+        )
+    );
+}
+
+#[test]
+fn go_runtime_assignment_cannot_substitute_for_a_declaration() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "version-files = [{ path = 'version.go', updater = 'go', key = 'Version' }]",
+        ),
+        (
+            "version.go",
+            "package tool\nvar Version = runtime.Version()\nfunc override() {\n Version = \"1.0.0\"\n}\n",
+        ),
+    ]);
+    let result = repo.run("update-versions", &["version.go=2.3.4"]);
+    assert!(!result.status.success());
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+}
+
+#[test]
+fn incompatible_build_metadata_is_rejected_before_staging() {
+    for (path, body, updater, key) in [
+        ("DESCRIPTION", "Version: 1.0.0", "r", ""),
+        ("version.rb", "VERSION = '1.0.0'", "ruby", ""),
+        (
+            "Gemfile.lock",
+            "    widget (1.0.0)",
+            "gemfile-lock",
+            ", key = 'widget'",
+        ),
+        (
+            "sfdx-project.json",
+            r#"{"packageDirectories":[{"default":true,"versionNumber":"1.0.0.NEXT"}]}"#,
+            "sfdx",
+            "",
+        ),
+    ] {
+        let config = format!("version-files = [{{path = '{path}', updater = '{updater}'{key}}}]");
+        let repo = repository(&[("bumpthis.toml", &config), (path, body)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.3.4+ci.7")]);
+        assert!(!result.status.success(), "{path}");
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+    }
+}
+
+#[test]
+fn mobile_tagged_kotlin_counter_is_read_or_rejected() {
+    let path = "build.gradle.kts";
+    let config = "version-files = [{path='build.gradle.kts', updater='android'}]";
+    let repo = repository(&[("bumpthis.toml", config)]);
+    repo.git(&["tag", "v0.1.0"]);
+    fs::write(repo.0.join(path), "versionName = \"0.2.0\"").unwrap();
+    repo.git(&["add", path]);
+    repo.commit("feat: introduce app");
+    repo.git(&["tag", "v0.2.0"]);
+    fs::write(
+        repo.0.join(path),
+        "versionName = \"1.0.0\"\nversionCode = 5_1",
+    )
+    .unwrap();
+    repo.git(&["add", path]);
+    repo.commit("feat: introduce build number");
+    let maintenance = repo.git(&["rev-parse", "HEAD"]);
+    for (tag, code) in [("v2.0.0", "1_000"), ("v2.0.1", "buildNumber()")] {
+        repo.git(&["switch", "--detach", &maintenance]);
+        fs::write(
+            repo.0.join(path),
+            format!("versionName = \"2.0.0\"\nversionCode = {code}"),
+        )
+        .unwrap();
+        repo.git(&["add", path]);
+        repo.commit("feat: main release");
+        repo.git(&["tag", tag]);
+        repo.git(&["switch", "--detach", &maintenance]);
+        let result = repo.run("update-versions", &["build.gradle.kts=1.1.0"]);
+        if code == "1_000" {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                repo.git(&["show", ":build.gradle.kts"]),
+                "versionName = \"1.1.0\"\nversionCode = 1001"
+            );
+            repo.commit("chore: record maintenance build");
+        } else {
+            assert!(!result.status.success());
+            let message = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                message.contains("build.gradle.kts") && message.contains("versionCode"),
+                "{message}"
+            );
+            assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        }
+    }
+}
+
+#[test]
+fn mobile_gradle_selects_only_the_project_scope() {
+    let config = "version-files = [{path='build.gradle.kts', updater='gradle'}]";
+    let nested = "publishing { publications { create<MavenPublication>(\"legacy\") {\n  version = \"4.0.0\"\n} } }\ndependencies {\n  version { strictly(\"2.0.0\") } // }\n}\n";
+    for project in ["", "version = \"1.0.0\"\n"] {
+        let source = format!("{nested}{project}");
+        let repo = repository(&[("bumpthis.toml", config), ("build.gradle.kts", &source)]);
+        let result = repo.run("update-versions", &["build.gradle.kts=1.1.0"]);
+        if project.is_empty() {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("Missing"));
+            assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        } else {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(repo.0.join("build.gradle.kts")).unwrap(),
+                format!("{nested}version = \"1.1.0\"\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn mobile_gradle_accepts_one_shared_project_version() {
+    let config = "version-files = [{path='build.gradle', updater='gradle'}]";
+    let shared = "allprojects {\n  publishing { publications {\n    version = '4.0'\n  } }\n  version = '1.0'\n}\n";
+    for root in ["", "version = '1.0'\n"] {
+        let source = format!("{root}{shared}");
+        let repo = repository(&[("bumpthis.toml", config), ("build.gradle", &source)]);
+        let result = repo.run("update-versions", &["build.gradle=1.1.0"]);
+        if root.is_empty() {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(repo.0.join("build.gradle")).unwrap(),
+                shared.replace("'1.0'", "'1.1.0'")
+            );
+        } else {
+            assert!(!result.status.success());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("Ambiguous"));
+            assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        }
+    }
+}
+
+#[test]
+fn mobile_podspec_skips_heredoc_description() {
+    let config = "version-files = [{path='Kit.podspec', updater='podspec'}]";
+    let description =
+        "  s.description = <<-DESC\n    It's a framework.\n    s.version = '4.0.0'\n  DESC\n";
+    let source = format!("Pod::Spec.new do |s|\n{description}  s.version = '1.0.0'\nend\n");
+    let repo = repository(&[("bumpthis.toml", config), ("Kit.podspec", &source)]);
+    let result = repo.run("update-versions", &["Kit.podspec=1.1.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("Kit.podspec")).unwrap(),
+        source.replace("'1.0.0'", "'1.1.0'")
+    );
 }

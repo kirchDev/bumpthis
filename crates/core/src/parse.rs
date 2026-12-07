@@ -95,8 +95,10 @@ pub(crate) fn parse_checked(message: &str) -> Result<Commit, &'static str> {
     let mut body = Vec::new();
     let mut footers = Vec::<Footer>::new();
     let mut paragraph_start = true;
-    for line in lines {
-        if (paragraph_start || !footers.is_empty())
+    for (line, note) in crate::overrides::note_lines(lines) {
+        if note {
+            body.push(line);
+        } else if (paragraph_start || !footers.is_empty())
             && let Some(next) = footer(line)
         {
             footers.push(next);

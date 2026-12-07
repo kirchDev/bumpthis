@@ -17,7 +17,8 @@ use bumpthis_core::{Diagnostic, Location};
 use bumpthis_git::{RootFile, head_commit, read_root_files, worktree_root};
 use settings::Settings;
 pub use settings::{
-    Component, Config, LintTypePolicy, NotificationService, Registry, Verification,
+    Component, Config, LintTypePolicy, NotificationService, Registry, Updater, Verification,
+    VersionFile,
 };
 
 const NAMES: [&str; 3] = ["bumpthis.toml", "bumpthis.yaml", "bumpthis.json"];
@@ -188,7 +189,7 @@ fn preview_at_root(root: &Path, source: Option<&str>) -> Result<Preview, Diagnos
     if files.is_empty() {
         return discovery::preview(root, head.as_deref(), !committed.is_empty());
     }
-    let mut config = parse(root, head.as_deref(), &files)?;
+    let mut config = parse(root, None, &files)?;
     let mut differs = files != committed;
     if config.bump_dependents {
         let (paths, working) = dependency_files(root, None, &config)?;

@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+import time
 import subprocess
 import sys
 from pathlib import Path
@@ -57,6 +58,10 @@ if method == "POST":
     with (root / "writes").open("a") as log:
         print(path, file=log)
 
+if path.startswith("/issues/") and "/comments?" in path:
+    respond([])
+if path.startswith("/issues/") and path.removeprefix("/issues/").isdigit():
+    respond({"labels":[]})
 if not path:
     respond({"permissions": {"push": not (root / "read-only").exists()}})
 fault_file = root / "signing-fault"
@@ -159,6 +164,13 @@ if path == "/releases" and method == "POST":
     release_id = len(list(root.glob("release-*"))) + 1
     record = {"id": release_id, "upload_url": f"https://uploads.github.com/repos/org/repo/releases/{release_id}/assets{{?name,label}}", "html_url": f"https://github.com/org/repo/releases/tag/{payload['tag_name']}", **payload}
     (root / ("release-" + payload["tag_name"])).write_text(json.dumps(record))
+    if payload["tag_name"] == "v0.1.0" and (root / "overlap-publishers").exists():
+        # The second publisher can observe the first record and create the final one.
+        deadline = time.monotonic() + 60
+        while not (root / "release-lib-v0.1.0").exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("second publisher did not create the final record")
+            time.sleep(0.02)
     if (root / "lost-create-response").exists():
         respond({}, 503)
     respond(record, 422 if (root / "conflict").exists() else 201)

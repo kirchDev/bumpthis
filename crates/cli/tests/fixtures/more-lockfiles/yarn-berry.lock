@@ -1,0 +1,20 @@
+__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    lib: "workspace:^1.0.0"
+  linkType: soft
+
+"lib@workspace:^1.0.0, lib@workspace:lib":
+  version: 0.0.0-use.local
+  resolution: "lib@workspace:lib"
+  linkType: soft
+
+"lib@npm:^9.0.0":
+  version: 9.0.0
+  resolution: "lib@npm:9.0.0"
+  checksum: abcdef
+  linkType: hard

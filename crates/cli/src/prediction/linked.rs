@@ -72,6 +72,7 @@ pub(super) fn apply(
         }
         let calendar =
             config.components[deciding].version_scheme == bumpthis_core::VersionScheme::CalVer;
+        let build = winner.effective_build(build);
         let mut tags = Vec::new();
         if calendar || build.prerelease.is_some() {
             for name in members {
@@ -91,7 +92,7 @@ pub(super) fn apply(
             members
                 .iter()
                 .flat_map(|name| predictions[name].candidate_changes(upstream.get(name))),
-            build,
+            &build,
             version.as_ref(),
             &winner.state,
             &tags,

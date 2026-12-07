@@ -1,0 +1,9 @@
+{
+    "packages": [
+        {"name": "vendor/lib", "version": "1.0.0", "dist": {"type": "path", "url": "../lib", "reference": "abcd"}},
+        {"name": "vendor/app", "version": "0.1.0", "dist": {"type": "path", "url": "."}, "require": {"vendor/lib": "^1.0.0"}},
+        {"name": "vendor/external", "version": "9.0.0", "dist": {"type": "zip", "url": "https://example.org/lib.zip", "shasum": "abcdef"}}
+    ],
+    "packages-dev": [],
+    "plugin-api-version": "2.6.0"
+}

@@ -142,7 +142,7 @@ pub(crate) fn parse(
         .at(Location::File(candidates[0].clone())));
     }
     if files.contains_key(RP_CONFIG) || files.contains_key(MANIFEST) {
-        return release_please::import(files);
+        return release_please::import(files, root, revision);
     }
     let (name, data) = files
         .first_key_value()
@@ -159,7 +159,12 @@ pub(crate) fn parse(
     }
     let text = file_text(name, data)?;
     if name == release_me::SOURCE {
-        return release_me::import(text, root, revision);
+        let head = if revision.is_none() {
+            bumpthis_git::head_commit(root)?
+        } else {
+            None
+        };
+        return release_me::import(text, root, revision.or(head.as_deref()));
     }
     let doc: Value = match name.as_str() {
         ".releaserc" | ".releaserc.yaml" | ".releaserc.yml" => {

@@ -252,6 +252,14 @@ impl Forge for Gitea {
 }
 
 impl crate::ReleasePulls for Gitea {
+    fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
+        Ok(crate::Discussion {
+            api: &self.api,
+            service: crate::discussion::Service::Gitea,
+            project: &self.repository.project,
+            number,
+        })
+    }
     fn drafts(&self) -> Result<crate::Drafts<'_>, Error> {
         Ok(crate::Drafts::new(
             &self.api,

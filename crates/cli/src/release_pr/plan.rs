@@ -1,6 +1,8 @@
 use crate::prediction::{BuildArgs, Prediction, component_predictions};
 use bumpthis_config::{Config, version_files};
-use bumpthis_core::{BuildChannel, CandidateChannel, Diagnostic, ReleaseVersion, UtcDate};
+use bumpthis_core::{
+    BuildChannel, CandidateChannel, Diagnostic, ReleaseVersion, StableVersion, UtcDate,
+};
 use bumpthis_forge::ReleaseSnapshot;
 use bumpthis_git::{RootFile, manifest_sources, read_root_files};
 use std::{
@@ -74,20 +76,74 @@ pub(crate) fn destinations(config: &Config) -> Result<BTreeMap<String, String>, 
 }
 
 pub(crate) struct Plan {
-    config: Config,
+    pub(super) config: Config,
     pub predictions: BTreeMap<String, Prediction>,
+}
+
+fn apply_release_as(config: &mut Config, requested: &StableVersion) {
+    // The highest override wins, including any component or inherited configuration.
+    let select = |configured: Option<&StableVersion>| {
+        Some(
+            configured
+                .filter(|version| version.precedence(requested).is_gt())
+                .unwrap_or(requested)
+                .clone(),
+        )
+    };
+    for component in config.components.values_mut() {
+        component.release_as = select(component.release_as.as_ref().or(config.release_as.as_ref()));
+    }
+    config.release_as = select(config.release_as.as_ref());
+}
+
+pub(super) fn validate_release_as(
+    snapshot: &ReleaseSnapshot,
+    config: &Config,
+    branch: &str,
+    requested: &StableVersion,
+) -> Result<(), Diagnostic> {
+    let mut trial = config.clone();
+    apply_release_as(&mut trial, requested);
+    let line = trial.branch_line(branch)?;
+    let (predictions, _) =
+        component_predictions(snapshot.path(), &trial, line, None, &BuildArgs::default())?;
+    for (name, prediction) in predictions {
+        prediction.check_line(line)?;
+        if prediction.version.as_ref() != Some(requested) {
+            let selected = prediction
+                .version
+                .as_ref()
+                .map_or("no release", StableVersion::as_str);
+            return Err(Diagnostic::new(
+                "release.invalid_override",
+                format!("The prediction for {name} selects {selected}."),
+                "Choose the version selected by release history and configuration.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Plan {
     pub(super) fn load(
         snapshot: &ReleaseSnapshot,
+        mut config: Config,
         branch: &str,
         date: &str,
         channel: Option<&CandidateChannel>,
+        commands: &super::commands::Commands,
     ) -> Result<Self, Diagnostic> {
         let root = snapshot.path();
         let target = snapshot.target.as_str();
-        let config = bumpthis_config::load_at_revision(root, target)?;
+        let instructions = &commands.instructions;
+        let channel = if commands.prerelease_command {
+            instructions.channel.as_ref()
+        } else {
+            instructions.channel.as_ref().or(channel)
+        };
+        if let Some(version) = &instructions.version {
+            apply_release_as(&mut config, version);
+        }
         let line = config.branch_line(branch)?;
         let build = BuildArgs {
             date: Some(date.parse::<UtcDate>().map_err(|why| {
@@ -96,17 +152,38 @@ impl Plan {
             prerelease: channel.cloned().map(BuildChannel::Candidate),
         };
         let (mut predictions, _) = component_predictions(root, &config, line, None, &build)?;
+        if let Some(notes) = &instructions.notes {
+            for prediction in predictions.values_mut() {
+                prediction.overrides.notes.push(notes.clone());
+            }
+        }
         let files = destinations(&config)?;
         let mut published = Vec::new();
         for (name, prediction) in &predictions {
             prediction.check_line(line)?;
+            if let Some(release) = &prediction.state.last_release {
+                match version_files::version_drift(
+                    root,
+                    target,
+                    false,
+                    &config,
+                    config.components.get(name),
+                    release,
+                ) {
+                    Ok(findings) => findings.iter().for_each(crate::lint::print_warning),
+                    Err(warning) => crate::lint::print_warning(&warning),
+                }
+            }
             let Some(text) = prediction.version_text() else {
                 continue;
             };
             let path = &files[name];
             if channel.is_none() {
                 require_stable_request(snapshot.path(), target, path, &config, name, prediction)?;
-                if let Some(head) = &snapshot.previous {
+                if let Some(head) = &snapshot.previous
+                    && !commands.prerelease_command
+                    && snapshot.instructions.channel.is_none()
+                {
                     require_stable_request(
                         snapshot.path(),
                         head.as_str(),
@@ -299,15 +376,11 @@ pub(crate) fn release_edits(
 ) -> Result<BTreeMap<String, String>, Diagnostic> {
     let mut versions = BTreeMap::new();
     for (name, version) in component_versions {
-        let dir = config
-            .components
-            .get(name)
-            .map_or(Path::new("."), |c| c.path.as_path());
-        for manifest in version_files::package_manifests(root, target, dir)? {
+        for manifest in version_files::release_manifests(root, target, config, name)? {
             versions.insert(manifest, version.clone());
         }
     }
-    if versions.is_empty() {
+    if component_versions.is_empty() {
         return Ok(BTreeMap::new());
     }
     let formats = versions
@@ -316,6 +389,15 @@ pub(crate) fn release_edits(
         .collect();
     let mut sources = manifest_sources(root, target, &formats)?;
     let mut edits = version_files::plan_versions(&sources, &versions, owners)?;
+    version_files::plan_release_version_files(
+        root,
+        target,
+        target,
+        config,
+        component_versions,
+        &mut sources,
+        &mut edits,
+    )?;
     version_files::plan_lockfiles(root, target, &versions, &mut sources, &mut edits)?;
     for (path, sections) in notes {
         if sources.contains_key(path) || edits.contains_key(path) {

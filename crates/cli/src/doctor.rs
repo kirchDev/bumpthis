@@ -75,7 +75,12 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         Some(&preview.config.tag_template),
     )?);
     for tag in reachable_tags(&args.path)? {
-        if !formats.iter().any(|f| f.version(&tag).is_some())
+        let major_alias = component.map_or(preview.config.major_tag, |c| c.major_tag)
+            && format
+                .version_text(&tag)
+                .is_some_and(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
+        if !major_alias
+            && !formats.iter().any(|f| f.version(&tag).is_some())
             && let Some(finding) = format.unexpected_tag(&tag)
         {
             report.findings.push(finding);
@@ -112,6 +117,21 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
             }
             if check_forge && let Some(hub) = crate::notes::github(&args.path) {
                 report.check_forge_blocks(&hub, &prediction.state);
+            }
+            if let (Some(release), Some(target)) =
+                (&prediction.state.last_release, &prediction.state.target)
+            {
+                match bumpthis_config::version_files::version_drift(
+                    &bumpthis_git::worktree_root(&args.path)?,
+                    &target.id,
+                    true,
+                    &preview.config,
+                    component,
+                    release,
+                ) {
+                    Ok(findings) => report.findings.extend(findings),
+                    Err(finding) => report.findings.push(finding),
+                }
             }
             report.check_range(prediction);
         }

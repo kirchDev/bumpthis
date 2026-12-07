@@ -84,13 +84,59 @@ impl GitRemote<'_> {
         edits: &BTreeMap<String, String>,
         promotion: Option<u64>,
     ) -> Result<ObjectId, Error> {
-        let Some(api) = self.actions_api else {
-            return snapshot.prepare_for(edits, promotion);
-        };
+        self.prepare_commit_with_signoff(snapshot, edits, promotion, None)
+    }
+
+    pub fn prepare_commit_with_signoff(
+        &self,
+        snapshot: &ReleaseSnapshot,
+        edits: &BTreeMap<String, String>,
+        promotion: Option<u64>,
+        signoff: Option<&str>,
+    ) -> Result<ObjectId, Error> {
+        self.prepare_with_instructions(
+            snapshot,
+            edits,
+            promotion,
+            signoff,
+            &super::Instructions::default(),
+        )
+    }
+
+    pub fn prepare_with_instructions(
+        &self,
+        snapshot: &ReleaseSnapshot,
+        edits: &BTreeMap<String, String>,
+        promotion: Option<u64>,
+        signoff: Option<&str>,
+        instructions: &super::Instructions,
+    ) -> Result<ObjectId, Error> {
+        if signoff
+            .is_some_and(|identity| identity.is_empty() || identity.contains(char::is_control))
+        {
+            return Err(Error::Invalid("Expected a single-line signoff identity"));
+        }
         let dir = snapshot.path();
         let parent = snapshot.target.as_str();
         let tree = edited_tree(dir, &snapshot.target, edits)?;
-        let message = managed_message(&snapshot.base, tree.as_str(), promotion);
+        let Some(api) = self.actions_api else {
+            return super::managed_commit(
+                dir,
+                &snapshot.base,
+                tree.as_str(),
+                parent,
+                promotion,
+                signoff,
+                instructions,
+            );
+        };
+        let message = managed_message(
+            &snapshot.base,
+            tree.as_str(),
+            promotion,
+            signoff,
+            instructions,
+        );
         let expected = format!("{} {parent}\n{message}", tree.as_str());
         let matches_plan = |oid: &ObjectId| -> Result<bool, Error> {
             let info = checked(git(dir).args(["show", "-s", "--format=%T %P%n%B", oid.as_str()]))?;

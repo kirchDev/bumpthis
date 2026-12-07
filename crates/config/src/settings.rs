@@ -10,8 +10,65 @@ use bumpthis_core::{Bump, BumpRules, Diagnostic, VersionScheme};
 use bumpthis_git::{StableVersion, TagFormat, VersionLine};
 use serde::{Deserialize, Serialize};
 
+/// A repository-relative file and its version selector.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VersionFile {
+    pub path: String,
+    pub updater: Updater,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Updater {
+    HelmAppVersion,
+    Citation,
+    Codemeta,
+    Openapi,
+    Deno,
+    Jsr,
+    DockerCompose,
+    Kustomize,
+    Generic,
+    ReleasePlease,
+    Json,
+    Yaml,
+    Toml,
+    Xml,
+    Plain,
+    Marker,
+    Go,
+    Python,
+    Ruby,
+    GemfileLock,
+    Elixir,
+    Ocaml,
+    R,
+    Bazel,
+    TerraformModule,
+    KrmBlueprint,
+    Dart,
+    Expo,
+    Sfdx,
+    Gradle,
+    GradleProperties,
+    Android,
+    Xcode,
+    Plist,
+    Podspec,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub draft: bool,
+    pub major_tag: bool,
+    pub signoff: Option<String>,
+    pub comment_mention: String,
+    pub prerelease_labels: BTreeMap<String, String>,
     pub changelog: ChangelogOptions,
     pub verification: Verification,
     pub notifications: BTreeMap<String, NotificationService>,
@@ -30,6 +87,8 @@ pub struct Config {
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub version_scheme: VersionScheme,
+    pub version_files: Vec<VersionFile>,
+    pub version_drift_exclude: BTreeSet<String>,
     pub version_markers: BTreeMap<String, Vec<String>>,
     pub release_as: Option<StableVersion>,
     pub initial_version: StableVersion,
@@ -44,7 +103,15 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            comment_mention: "/bumpthis".into(),
+            prerelease_labels: ["alpha", "beta", "rc"]
+                .into_iter()
+                .map(|name| (name.into(), format!("release: {name}")))
+                .collect(),
             changelog: ChangelogOptions::default(),
+            draft: false,
+            major_tag: false,
+            signoff: None,
             verification: Verification::default(),
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
@@ -59,6 +126,8 @@ impl Default for Config {
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
             version_scheme: VersionScheme::default(),
+            version_files: Vec::new(),
+            version_drift_exclude: BTreeSet::new(),
             version_markers: BTreeMap::new(),
             release_as: None,
             initial_version: StableVersion::parse("0.1.0").unwrap(),
@@ -94,6 +163,8 @@ pub enum Registry {
 
 #[derive(Clone, Debug)]
 pub struct Component {
+    pub draft: bool,
+    pub major_tag: bool,
     pub initial_version: Option<StableVersion>,
     pub name: String,
     pub release_as: Option<StableVersion>,
@@ -125,6 +196,16 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    #[serde(skip_serializing_if = "is_default")]
+    pub(super) draft: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    major_tag: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) signoff: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_mention: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prerelease_labels: Option<BTreeMap<String, String>>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
     #[serde(skip_serializing_if = "is_default")]
@@ -151,6 +232,10 @@ pub(crate) struct Settings {
     version_scheme: VersionScheme,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     version_markers: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) version_files: Vec<VersionFile>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    version_drift_exclude: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     release_as: Option<String>,
     initial_version: Option<String>,
@@ -167,6 +252,10 @@ pub(crate) struct Settings {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct ComponentSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) draft: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) major_tag: Option<bool>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,8 +322,16 @@ impl Settings {
     /// Discovery and declarative imports supply release defaults and named components.
     pub(super) fn from_import(config: &Config) -> Self {
         Self {
+            draft: config.draft,
+            major_tag: config.major_tag,
+            signoff: config.signoff.clone(),
+            comment_mention: (config.comment_mention != "/bumpthis")
+                .then(|| config.comment_mention.clone()),
+            prerelease_labels: (config.prerelease_labels != Config::default().prerelease_labels)
+                .then(|| config.prerelease_labels.clone()),
             include_empty_commits: config.include_empty_commits,
             linked_groups: config.linked_groups.clone(),
+            version_files: config.version_files.clone(),
             changelog: config.changelog.clone(),
             version_scheme: config.version_scheme,
             release_as: config.release_as.as_ref().map(ToString::to_string),
@@ -249,6 +346,8 @@ impl Settings {
                     (
                         name.clone(),
                         ComponentSettings {
+                            draft: (c.draft != config.draft).then_some(c.draft),
+                            major_tag: (c.major_tag != config.major_tag).then_some(c.major_tag),
                             initial_version: c.initial_version.as_ref().map(ToString::to_string),
                             release_as: c.release_as.as_ref().map(ToString::to_string),
                             changelog: c.changelog.clone(),
@@ -273,6 +372,29 @@ impl Settings {
     }
 
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
+        if self.version_files.iter().any(|file| file.path.is_empty())
+            || self.version_markers.contains_key("")
+        {
+            return Err(Diagnostic::new(
+                "config.invalid_setting",
+                "A configured version file has an empty path.",
+                "Set the version file path to a repository-relative filename.",
+            ));
+        }
+        for file in &self.version_files {
+            if let Some(name) = &file.component
+                && !self.components.contains_key(name)
+            {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    format!(
+                        "Unknown version-files component '{name}' for '{}'.",
+                        file.path
+                    ),
+                    "Choose a configured component.",
+                ));
+            }
+        }
         for name in self.notifications.keys() {
             if name.is_empty()
                 || !name
@@ -287,7 +409,32 @@ impl Settings {
             }
         }
         crate::changelog::validate(&self.changelog)?;
+        let signoff = self.signoff.filter(|value| !value.is_empty());
+        if let Some(identity) = &signoff {
+            let valid = identity
+                .strip_suffix('>')
+                .and_then(|s| s.rsplit_once(" <"))
+                .is_some_and(|(name, email)| {
+                    !name.trim().is_empty()
+                        && !name.contains(['<', '>'])
+                        && !email.contains(['<', '>'])
+                        && !email.contains(char::is_whitespace)
+                        && email
+                            .split_once('@')
+                            .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty())
+                });
+            if !valid || identity.contains(char::is_control) {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    "Invalid signoff identity.",
+                    "Set signoff to a single Name <email> identity.",
+                ));
+            }
+        }
         let mut config = Config {
+            signoff,
+            draft: self.draft,
+            major_tag: self.major_tag,
             release_as: release_as(self.release_as.as_deref())?,
             changelog: self.changelog,
             verification: self.verification,
@@ -297,13 +444,39 @@ impl Settings {
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,
             version_scheme: self.version_scheme,
+            version_drift_exclude: self.version_drift_exclude,
             version_markers: self.version_markers,
+            version_files: self.version_files,
             include_empty_commits: self.include_empty_commits,
             bump_dependents: self.bump_dependents,
             include_dev_dependencies: self.include_dev_dependencies,
             lint_type_policy: self.lint_type_policy,
             ..Config::default()
         };
+        if let Some(mention) = self.comment_mention {
+            if mention.is_empty() || mention.contains(char::is_whitespace) {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    "Invalid comment-mention.",
+                    "Choose one nonempty command prefix.",
+                ));
+            }
+            config.comment_mention = mention;
+        }
+        if let Some(labels) = self.prerelease_labels {
+            for channel in labels.keys() {
+                channel
+                    .parse::<bumpthis_core::CandidateChannel>()
+                    .map_err(|why| {
+                        Diagnostic::new(
+                            "config.invalid_setting",
+                            why,
+                            "Choose a valid prerelease channel.",
+                        )
+                    })?;
+            }
+            config.prerelease_labels = labels;
+        }
         if let Some(version) = self.initial_version {
             config.initial_version = initial_version(&version, "initial-version")?;
         }
@@ -400,6 +573,8 @@ impl Settings {
             config.components.insert(
                 name.clone(),
                 Component {
+                    draft: component.draft.unwrap_or(config.draft),
+                    major_tag: component.major_tag.unwrap_or(config.major_tag),
                     initial_version,
                     name,
                     release_as: release_as(component.release_as.as_deref())?,

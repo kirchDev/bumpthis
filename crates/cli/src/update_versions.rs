@@ -16,12 +16,15 @@ pub struct Args {
     /// Stage the predicted stable release of a configured linked group.
     #[arg(long, value_name = "NAME", conflicts_with = "targets")]
     group: Option<String>,
+    /// Update only the configured version fields owned by this component.
+    #[arg(long, value_name = "NAME", conflicts_with = "group")]
+    component: Option<String>,
     #[command(flatten)]
     maintenance: crate::repository::LineArgs,
     /// UTC date for a linked calendar release (YYYY-MM-DD).
     #[arg(long, requires = "group")]
     date: Option<bumpthis_core::UtcDate>,
-    /// Repository-relative manifest or configured marker file and its new stable version.
+    /// Repository-relative manifest or configured version file and its new stable version.
     #[arg(required_unless_present = "group", value_name = "FILE=VERSION")]
     targets: Vec<String>,
 }
@@ -35,19 +38,43 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Commit the manifests before updating their versions.",
         )
     })?;
+    let mut group_plan = None;
     let (mut versions, markers) = match args.group {
-        Some(group) => (
-            group_targets(&root, &head, &group, &args.maintenance, args.date)?,
-            BTreeMap::new(),
-        ),
+        Some(group) => {
+            let config = bumpthis_config::load_at_revision(&root, &head)?;
+            let components = group_versions(&root, &config, &group, &args.maintenance, args.date)?;
+            let mut versions = BTreeMap::new();
+            for (name, version) in &components {
+                for path in
+                    bumpthis_config::version_files::release_manifests(&root, &head, &config, name)?
+                {
+                    versions.insert(path, version.clone());
+                }
+            }
+            group_plan = Some((config, components));
+            (versions, BTreeMap::new())
+        }
         None => (
             explicit_targets(args.targets)?,
-            bumpthis_config::version_files::version_markers_at_revision(&root, &head)?,
+            bumpthis_config::version_files::version_files_for_component_at_revision(
+                &root,
+                &head,
+                args.component.as_deref(),
+            )?,
         ),
     };
     let marked = versions
         .extract_if(.., |path, _| markers.contains_key(path))
         .collect();
+    if args.component.is_some()
+        && let Some(path) = versions.keys().next()
+    {
+        return Err(Diagnostic::new(
+            "manifest.invalid_target",
+            format!("No matching component version field for '{path}'."),
+            "Choose a configured version file owned by the selected component.",
+        ));
+    }
     let formats = versions
         .keys()
         .filter_map(|path| path.rsplit('/').next())
@@ -55,18 +82,28 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let mut sources = manifest_sources(&root, &head, &formats)?;
     let mut edits =
         bumpthis_config::version_files::plan(&sources, &versions, &args.workspace_owner)?;
-    bumpthis_config::version_files::plan_lockfiles(
-        &root,
-        &head,
-        &versions,
-        &mut sources,
-        &mut edits,
-    )?;
-    bumpthis_config::version_files::plan_markers(
+    bumpthis_config::version_files::plan_version_files(
         &root,
         &head,
         &marked,
         &markers,
+        &mut sources,
+        &mut edits,
+    )?;
+    if let Some((config, versions)) = group_plan {
+        bumpthis_config::version_files::plan_component_version_files(
+            &root,
+            &head,
+            &config,
+            &versions,
+            &mut sources,
+            &mut edits,
+        )?;
+    }
+    bumpthis_config::version_files::plan_lockfiles(
+        &root,
+        &head,
+        &versions,
         &mut sources,
         &mut edits,
     )?;
@@ -82,14 +119,13 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn group_targets(
+fn group_versions(
     root: &Path,
-    head: &str,
+    config: &bumpthis_config::Config,
     group: &str,
     maintenance: &crate::repository::LineArgs,
     date: Option<bumpthis_core::UtcDate>,
 ) -> Result<BTreeMap<String, StableVersion>, Diagnostic> {
-    let config = bumpthis_config::load_at_revision(root, head)?;
     let members = config.linked_groups.get(group).ok_or_else(|| {
         Diagnostic::new(
             "config.unknown_linked_group",
@@ -97,25 +133,19 @@ fn group_targets(
             "Choose a name from linked-groups in the committed configuration.",
         )
     })?;
-    let line = maintenance.resolve(root, &config)?;
+    let line = maintenance.resolve(root, config)?;
     let build = crate::prediction::BuildArgs {
         prerelease: None,
         date,
     };
     let (predictions, _) =
-        crate::prediction::component_predictions(root, &config, line.as_ref(), None, &build)?;
+        crate::prediction::component_predictions(root, config, line.as_ref(), None, &build)?;
     let mut versions = BTreeMap::new();
     for member in members {
         let prediction = &predictions[member];
         prediction.check_line(line.as_ref())?;
         if let Some(version) = &prediction.version {
-            for path in bumpthis_config::version_files::component_manifests(
-                root,
-                head,
-                &config.components[member],
-            )? {
-                versions.insert(path, version.clone());
-            }
+            versions.insert(member.clone(), version.clone());
         }
     }
     Ok(versions)

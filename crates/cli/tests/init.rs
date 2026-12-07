@@ -135,3 +135,29 @@ fn replacing_a_native_file_requires_separate_overwrite_consent() {
         assert!(next.status.success(), "{next:?}");
     }
 }
+
+#[test]
+fn imports_release_visibility_aliases_and_commit_signoff() {
+    for (name, settings, major) in [
+        (
+            "release-me.yaml",
+            "github-release-draft: true\nmajor-tag: true\nsignoff: Bot <bot@example.org>\ncomponents:\n  api: {path: api, github-release-draft: false}",
+            true,
+        ),
+        (
+            "release-please-config.json",
+            r#"{"draft":true,"signoff":"Bot <bot@example.org>","packages":{"api":{"draft":false}}}"#,
+            false,
+        ),
+    ] {
+        let repo = Repo::new();
+        fs::write(repo.0.join(name), settings).unwrap();
+        let init = repo.run("init", &[]);
+        assert!(init.status.success(), "{init:?}");
+        let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+        assert!(config.draft);
+        assert!(!config.components["api"].draft);
+        assert_eq!(config.components["api"].major_tag, major);
+        assert_eq!(config.signoff.as_deref(), Some("Bot <bot@example.org>"));
+    }
+}

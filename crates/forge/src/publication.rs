@@ -62,6 +62,7 @@ pub enum PublicationMode {
 }
 
 pub struct ConfirmedRelease {
+    pub draft: bool,
     pub notes_url: Option<String>,
     /// Only the publisher whose create request succeeded owns automatic notifications.
     pub created: bool,
@@ -99,6 +100,7 @@ pub(super) fn publish<F: Publisher>(
     }
     if let Some(record) = existing {
         return Ok(ConfirmedRelease {
+            draft: false,
             notes_url: record.notes_url,
             created: false,
         });
@@ -121,6 +123,7 @@ pub(super) fn publish<F: Publisher>(
         return Err(Error::Invalid("Published release tag is missing"));
     }
     Ok(ConfirmedRelease {
+        draft: false,
         notes_url: record.notes_url,
         created: succeeded,
     })
