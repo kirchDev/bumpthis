@@ -807,7 +807,7 @@ suite = ["cli", "lib"]
         repo.git(&["switch", "-q", "--detach", "bumpthis/release/main"]);
         let build = Command::new("cargo")
             .current_dir(&repo.0)
-            .args(["metadata", "--locked", "--offline", "--format-version", "1"])
+            .args(["build", "--workspace", "--locked", "--offline"])
             .output()
             .unwrap();
         assert!(build.status.success(), "{build:?}");
