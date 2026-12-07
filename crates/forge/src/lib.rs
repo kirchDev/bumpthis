@@ -69,7 +69,9 @@ mod managed;
 mod push;
 pub use managed::{GitRemote, Instructions, IntegratedRelease, ReleaseSnapshot};
 mod publication;
-pub use publication::{ConfirmedRelease, MergedPull, PublicationMode};
+pub use publication::{
+    ConfirmedRelease, MergedPull, PublicationMode, is_managed_body, managed_marker,
+};
 mod refs;
 mod repo_api;
 mod repository;

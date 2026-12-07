@@ -4,8 +4,8 @@ mod summaries;
 
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{
-    BitbucketCloud, BitbucketToken, Branch, Capability, Error, GitHub, GitLab, GitLabToken, Gitea,
-    GiteaToken, ObjectId, PullRequest, ReleasePulls, ReleaseSnapshot, Repository, Token,
+    BitbucketCloud, BitbucketToken, Branch, Capability, Change, Error, GitHub, GitLab, GitLabToken,
+    Gitea, GiteaToken, ObjectId, PullRequest, ReleasePulls, ReleaseSnapshot, Repository, Token,
 };
 use std::{path::PathBuf, thread, time::Duration};
 
@@ -146,6 +146,26 @@ fn today() -> Result<String, Diagnostic> {
     Ok(format!("{y:04}-{m:02}-{d:02}"))
 }
 
+// Well below the 65,536 characters GitHub accepts, to leave room for stricter forges.
+const BODY_LIMIT: usize = 30_000;
+
+fn pull_body(marker: &str, notes: &[String]) -> String {
+    let mut body = format!("{marker}\n");
+    let mut length = body.chars().count();
+    for line in notes.join("\n").lines() {
+        length += line.chars().count() + 1;
+        if length > BODY_LIMIT {
+            body.push_str(
+                "\n\nThe changelog files in this pull request contain the remaining entries.",
+            );
+            break;
+        }
+        body.push('\n');
+        body.push_str(line);
+    }
+    body.trim_end().to_owned()
+}
+
 enum PullObservation {
     Current(Option<PullRequest>),
     RefsChanged,
@@ -222,7 +242,7 @@ pub(crate) fn reconcile(
         None => today()?,
     };
     let title = format!("chore: release {}", base.as_str());
-    let body = format!("Managed by bumpthis for {}.", base.as_str());
+    let marker = bumpthis_forge::managed_marker(&base);
     for _ in 0..4 {
         let Some(snapshot) = remote.capture(&base, &head).map_err(forge_error)? else {
             continue;
@@ -238,10 +258,10 @@ pub(crate) fn reconcile(
             continue;
         };
         if let Some(pr) = &pull
-            && (pr.title != title || pr.body != body)
+            && (pr.title != title || !bumpthis_forge::is_managed_body(&pr.body, &base))
         {
             return Err(forge_error(Error::Invalid(
-                "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
+                "Unrecognised manual edit to the managed pull request. Restore its title and the first line of its body before retrying.",
             )));
         }
         let config = bumpthis_config::load_at_revision(snapshot.path(), snapshot.target.as_str())?;
@@ -253,7 +273,7 @@ pub(crate) fn reconcile(
             )?,
             _ => commands::Commands::default(),
         };
-        let (edits, signoff) = if let Some(number) = promote {
+        let ((edits, notes), signoff) = if let Some(number) = promote {
             let promotion = crate::release::promotion::plan(
                 client.as_ref(),
                 &base,
@@ -262,7 +282,7 @@ pub(crate) fn reconcile(
                 &date,
                 Some(&args.workspace_owner),
             )?;
-            (promotion.edits, promotion.signoff)
+            ((promotion.edits, promotion.pull_notes), promotion.signoff)
         } else {
             let mut plan = plan::Plan::load(
                 &snapshot,
@@ -330,8 +350,21 @@ pub(crate) fn reconcile(
             if !snapshot.publish(&remote, &commit).map_err(forge_error)? {
                 continue;
             }
+            let body = pull_body(&marker, &notes);
             let number = match pull {
-                Some(pr) => pr.number,
+                Some(pr) => {
+                    if pr.body != body {
+                        client
+                            .apply(&[Change::PullRequest {
+                                head: head.clone(),
+                                base: base.clone(),
+                                title: title.clone(),
+                                body,
+                            }])
+                            .map_err(forge_error)?;
+                    }
+                    pr.number
+                }
                 None => match client.create_pull(&head, &base, &title, &body) {
                     Ok(pr) => pr.number,
                     Err(err) => {
@@ -386,4 +419,25 @@ pub(crate) fn reconcile(
         "Release state changed during reconciliation.",
         "Retry against the current target and managed head.",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_changelog_is_cut_at_a_line_within_the_body_limit() {
+        let entry = format!("- {}", "ä".repeat(98));
+        let notes = [format!(
+            "# 1.0.0 (2026-02-03)\n\n{}",
+            [entry.as_str(); 400].join("\n")
+        )];
+        let body = pull_body("Managed.", &notes);
+        assert!(body.starts_with("Managed.\n\n# 1.0.0 (2026-02-03)\n\n- ä"));
+        assert!(body.chars().count() < BODY_LIMIT + 100);
+        let (entries, hint) = body.rsplit_once("\n\n").unwrap();
+        assert!(entries.ends_with(&entry));
+        assert!(hint.contains("remaining entries"));
+        assert!(!pull_body("Managed.", &notes[..0]).contains('\n'));
+    }
 }
