@@ -9,7 +9,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-mod actions;
+mod signed;
 mod tag;
 
 pub struct GitRemote<'a> {
@@ -17,7 +17,8 @@ pub struct GitRemote<'a> {
     url: String,
     username: String,
     token: &'a Token,
-    pub(super) actions_api: Option<&'a crate::http::Rest>,
+    /// The API and the app identity GitHub signs managed commits for.
+    pub(super) signing: Option<(&'a crate::http::Rest, &'a crate::AppIdentity)>,
 }
 
 impl<'a> GitRemote<'a> {
@@ -39,7 +40,7 @@ impl<'a> GitRemote<'a> {
             url,
             token,
             username,
-            actions_api: None,
+            signing: None,
         })
     }
 
@@ -254,10 +255,10 @@ fn managed_parent(
     let info = checked(git(dir).args(["show", "-s", "--format=%T %P", head.as_str()]))?;
     let fields: Vec<_> = info.split_whitespace().collect();
     if let [tree, parent] = fields.as_slice() {
-        let recognized = if let Some(api) = remote.actions_api {
+        let recognized = if let Some((api, signer)) = remote.signing {
             body.trim_end_matches('\n')
                 == managed_message(base, tree, promotion, signoff, &instructions)
-                && actions::verified_head(api, head)?
+                && signed::verified_head(api, signer, head)?
         } else {
             managed_commit(dir, base, tree, parent, promotion, signoff, &instructions)? == *head
         };

@@ -87,9 +87,11 @@ if path == "/git/trees" and method == "POST":
 if path == "/git/commits" and method == "POST":
     assert set(payload) == {"tree", "parents", "message"}
     parent, = payload["parents"]
-    author = "41898282+github-actions[bot]@users.noreply.github.com"
+    app_file = root / "signing-app"
+    app = app_file.read_text() if app_file.exists() else "41898282+github-actions"
+    author = f"{app}[bot]@users.noreply.github.com"
     headers = (f'tree {payload["tree"]}\nparent {parent}\n'
-               f'author github-actions[bot] <{author}> 1700000000 +0000\n'
+               f'author {app.split("+")[1]}[bot] <{author}> 1700000000 +0000\n'
                'committer GitHub <noreply@github.com> 1700000000 +0000')
     signature = "-----BEGIN PGP SIGNATURE-----\n\nfixture\n-----END PGP SIGNATURE-----\n"
     body = "unexpected message" if fault == "message" else payload["message"]

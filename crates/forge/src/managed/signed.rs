@@ -1,6 +1,6 @@
 //! GitHub signs the commit object. The managed ref still moves only under its Git lease.
 use super::{GitRemote, ReleaseSnapshot, checked, edited_tree, git, managed_message, write_object};
-use crate::{Error, ObjectId, http::Rest};
+use crate::{AppIdentity, Error, ObjectId, http::Rest};
 use serde::Deserialize;
 use serde_json::json;
 use std::{collections::BTreeMap, path::Path};
@@ -32,19 +32,19 @@ struct Commit {
 }
 
 impl Commit {
-    fn verified(&self) -> bool {
+    fn verified(&self, signer: &AppIdentity) -> bool {
         self.verification.verified
             && self.verification.reason == "valid"
-            && self.author.email == "41898282+github-actions[bot]@users.noreply.github.com"
+            && self.author.email == signer.email()
             && self.committer.email == "noreply@github.com"
     }
 
     /// Import the signed object without creating an intermediate remote ref. Only
     /// the exact GitHub object ID is eligible for the subsequent compare-and-swap.
-    fn import(&self, dir: &Path) -> Result<ObjectId, Error> {
-        if !self.verified() {
+    fn import(&self, dir: &Path, signer: &AppIdentity) -> Result<ObjectId, Error> {
+        if !self.verified(signer) {
             return Err(Error::Invalid(
-                "Expected a GitHub-verified Actions bot signature",
+                "Expected a GitHub-verified signature for the selected app",
             ));
         }
         let id = ObjectId::new(&self.sha)?;
@@ -71,9 +71,13 @@ impl Commit {
     }
 }
 
-pub(super) fn verified_head(api: &Rest, head: &ObjectId) -> Result<bool, Error> {
+pub(super) fn verified_head(
+    api: &Rest,
+    signer: &AppIdentity,
+    head: &ObjectId,
+) -> Result<bool, Error> {
     let commit: Commit = api.request("GET", &format!("/git/commits/{}", head.as_str()), None)?;
-    Ok(commit.sha == head.as_str() && commit.verified())
+    Ok(commit.sha == head.as_str() && commit.verified(signer))
 }
 
 impl GitRemote<'_> {
@@ -119,7 +123,7 @@ impl GitRemote<'_> {
         let dir = snapshot.path();
         let parent = snapshot.target.as_str();
         let tree = edited_tree(dir, &snapshot.target, edits)?;
-        let Some(api) = self.actions_api else {
+        let Some((api, signer)) = self.signing else {
             return super::managed_commit(
                 dir,
                 &snapshot.base,
@@ -181,7 +185,7 @@ impl GitRemote<'_> {
             "/git/commits",
             Some(&json!({"tree": tree.as_str(), "parents": [parent], "message": message})),
         )?;
-        let oid = commit.import(dir)?;
+        let oid = commit.import(dir, signer)?;
         if !matches_plan(&oid)? {
             return Err(Error::Invalid(
                 "GitHub commit differs from the prepared release",
