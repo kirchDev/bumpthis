@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { predict } from '../dist/playground/predict.js';
+import { predict } from '../../../dist/playground/predict.js';
 
 const wasm = await WebAssembly.compile(
-  readFileSync(new URL('../dist/playground/bumpthis.wasm', import.meta.url))
+  readFileSync(
+    new URL('../../../dist/playground/bumpthis.wasm', import.meta.url)
+  )
 );
 const base = {
   baseTag: 'v0.3.2',
@@ -116,7 +118,7 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
 
 test('shared examples round-trip ordered messages, IDs, options and Unicode', async () => {
   const { shareInput, readFragment, readInput } =
-    await import('../playground/share.js');
+    await import('./site/share.js');
   const input = {
     ...base,
     version: 1,
