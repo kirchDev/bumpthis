@@ -19,8 +19,8 @@ pub fn version_drift(
     let mut paths: BTreeSet<_> = graph::discover_package_manifests(root, head, dir)?
         .into_iter()
         .collect();
-    let configured = markers::configured_files(config);
-    for path in configured.keys() {
+    let mut configured = markers::configured_files(config);
+    for (path, selectors) in &mut configured {
         let file = Path::new(path);
         if !file
             .components()
@@ -31,21 +31,14 @@ pub fn version_drift(
                 "Expected a repository-relative version file.",
             ));
         }
-        let owner = config
-            .components
-            .values()
-            .filter(|c| c.path == Path::new(".") || file.starts_with(&c.path))
-            .max_by_key(|c| {
-                c.path
-                    .components()
-                    .filter(|part| *part != std::path::Component::CurDir)
-                    .count()
-            })
-            .or_else(|| {
-                (config.components.len() == 1)
-                    .then(|| config.components.first_key_value().unwrap().1)
-            });
-        if owner.map(|c| &c.name) == component.map(|c| &c.name) {
+        selectors.retain(|selector| {
+            selector
+                .component
+                .as_deref()
+                .or_else(|| inferred_owner(config, file))
+                == component.map(|c| c.name.as_str())
+        });
+        if !selectors.is_empty() {
             paths.insert(path.clone());
         }
     }
@@ -64,17 +57,33 @@ pub fn version_drift(
                 working,
                 &path,
                 source,
-                configured.get(&path).map(Vec::as_slice),
+                configured
+                    .get(&path)
+                    .filter(|s| !s.is_empty())
+                    .map(Vec::as_slice),
                 &release.version,
             )
         });
-        let (found, fix) = match result {
+        let (found, mut fix) = match result {
             Ok(result) => result,
             Err(finding) => {
                 findings.push(finding);
                 continue;
             }
         };
+        if let Some(owner) = component
+            && config
+                .version_files
+                .iter()
+                .any(|f| f.path == path && f.component.is_some())
+            && configured.get(&path).is_some_and(|s| !s.is_empty())
+        {
+            fix = format!(
+                "bumpthis update-versions --component {} -- {}",
+                argument(&owner.name),
+                argument(&format!("{path}={}", release.version))
+            );
+        }
         for (value, expected) in found {
             findings.push(
                 Diagnostic::new(
@@ -92,6 +101,23 @@ pub fn version_drift(
     Ok(findings)
 }
 
+pub(super) fn inferred_owner<'a>(config: &'a Config, file: &Path) -> Option<&'a str> {
+    let owner = config
+        .components
+        .values()
+        .filter(|c| c.path == Path::new(".") || file.starts_with(&c.path))
+        .max_by_key(|c| {
+            c.path
+                .components()
+                .filter(|part| *part != std::path::Component::CurDir)
+                .count()
+        })
+        .or_else(|| {
+            (config.components.len() == 1).then(|| config.components.first_key_value().unwrap().1)
+        });
+    owner.map(|c| c.name.as_str())
+}
+
 type Differences = BTreeSet<(String, String)>;
 
 fn inspect_file(
@@ -107,7 +133,11 @@ fn inspect_file(
     let fix = format!("bumpthis update-versions -- {target}");
     let mut found = Differences::new();
     let edit = if let Some(settings) = selectors {
-        markers::configured_editor(path, source, settings, expected)?
+        markers::configured_editor(
+            path,
+            source,
+            settings.iter().map(|file| (file, expected.as_str())),
+        )?
     } else {
         let doc = Document::parse(path.rsplit('/').next().unwrap(), source)
             .map_err(|why| invalid(path, why))?;

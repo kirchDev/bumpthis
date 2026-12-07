@@ -632,6 +632,58 @@ fn init_refuses_a_symbolic_link_before_or_after_preview() {
     }
 }
 
+#[test]
+fn helm_fields_follow_independent_component_releases() {
+    use bumpthis_core::ReleaseVersion;
+    use std::collections::BTreeMap;
+    let repo = Repository::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        r#"
+[components.chart]
+[components.api]
+[[version-files]]
+path = "Chart.yaml"
+updater = "yaml"
+key = "$.version"
+component = "chart"
+[[version-files]]
+path = "Chart.yaml"
+updater = "helm-app-version"
+component = "api"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("Chart.yaml"),
+        "version: 0.1.0\nappVersion: '1.2.3' # image\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "fixture"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let config = bumpthis_config::load_at_revision(&repo.0, &head).unwrap();
+    let versions = [
+        ("chart".into(), ReleaseVersion::parse("0.1.1").unwrap()),
+        ("api".into(), ReleaseVersion::parse("2.0.0-rc.1").unwrap()),
+    ]
+    .into();
+    let mut edits = BTreeMap::new();
+    bumpthis_config::version_files::plan_component_version_files(
+        &repo.0,
+        &head,
+        &config,
+        &versions,
+        &mut BTreeMap::new(),
+        &mut edits,
+    )
+    .unwrap();
+    assert_eq!(
+        edits["Chart.yaml"],
+        "version: 0.1.1\nappVersion: '2.0.0-rc.1' # image\n"
+    );
+}
+
 fn ecosystem_fixture(path: &str, updater: &str, key: Option<&str>, before: &str, after: &str) {
     use std::collections::BTreeMap;
     let repo = Repository::new();
@@ -879,6 +931,7 @@ fn ecosystem_ambiguous_source_fails_before_edits() {
     let path = "version.py";
     let target = bumpthis_core::StableVersion::parse("2.3.4").unwrap();
     let file = bumpthis_config::VersionFile {
+        component: None,
         path: path.into(),
         updater: bumpthis_config::Updater::Python,
         key: None,

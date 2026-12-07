@@ -63,6 +63,28 @@ pub fn package_manifests(
     Ok(manifests)
 }
 
+/// A component with explicitly owned version fields can release without a package manifest.
+pub fn release_manifests(
+    root: &Path,
+    revision: &str,
+    config: &Config,
+    name: &str,
+) -> Result<Vec<String>, Diagnostic> {
+    let dir = config
+        .components
+        .get(name)
+        .map_or(Path::new("."), |c| c.path.as_path());
+    if config
+        .version_files
+        .iter()
+        .any(|f| f.component.as_deref() == Some(name))
+    {
+        discover_package_manifests(root, revision, dir)
+    } else {
+        package_manifests(root, revision, dir)
+    }
+}
+
 pub(super) fn discover_package_manifests(
     root: &Path,
     revision: &str,

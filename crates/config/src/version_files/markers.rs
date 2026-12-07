@@ -51,7 +51,7 @@ impl VersionFile {
     fn replacements(
         &self,
         source: &str,
-        version: &StableVersion,
+        version: &str,
     ) -> super::Result<Vec<(Range<usize>, String)>> {
         let span = match self.updater {
             Updater::Json | Updater::Yaml | Updater::Toml | Updater::Xml => {
@@ -74,8 +74,19 @@ impl VersionFile {
             | Updater::Dart
             | Updater::Expo
             | Updater::Sfdx => {
-                return super::ecosystems::replacements(self, source, version.as_str());
+                return super::ecosystems::replacements(self, source, version);
             }
+            Updater::HelmAppVersion
+            | Updater::Citation
+            | Updater::Codemeta
+            | Updater::Openapi
+            | Updater::Deno
+            | Updater::Jsr => super::deploy::preset(self, source),
+            Updater::DockerCompose | Updater::Kustomize => super::deploy::image_span(
+                source,
+                self.updater,
+                self.key.as_deref().ok_or("Missing image name.")?,
+            ),
             Updater::Marker => {
                 version_span(source, self.key.as_deref().ok_or("Missing marker key.")?)
             }
@@ -99,8 +110,16 @@ pub fn version_files_at_revision(
     root: &Path,
     head: &str,
 ) -> Result<BTreeMap<String, Vec<VersionFile>>, Diagnostic> {
+    version_files_for_component_at_revision(root, head, None)
+}
+
+pub fn version_files_for_component_at_revision(
+    root: &Path,
+    head: &str,
+    component: Option<&str>,
+) -> Result<BTreeMap<String, Vec<VersionFile>>, Diagnostic> {
     let files = crate::revision_files(root, head, crate::foreign::NAMES)?;
-    if files.is_empty() {
+    let config = if files.is_empty() {
         let names = crate::discovery::ROOT_FILES
             .iter()
             .copied()
@@ -109,12 +128,29 @@ pub fn version_files_at_revision(
         if read_root_files(root, head, &names)?.is_empty() {
             return Ok(BTreeMap::new());
         }
-        return Ok(configured_files(&crate::discovery::at_revision(
-            root, head,
-        )?));
+        crate::discovery::at_revision(root, head)?
+    } else {
+        crate::parse(root, Some(head), &files)?
+    };
+    let mut files = configured_files(&config);
+    if let Some(name) = component {
+        if !config.components.contains_key(name) {
+            return Err(invalid(
+                "version-files",
+                format!("Unknown component '{name}'."),
+            ));
+        }
+        for (path, selectors) in &mut files {
+            selectors.retain(|file| {
+                file.component
+                    .as_deref()
+                    .or_else(|| super::drift::inferred_owner(&config, Path::new(path)))
+                    == Some(name)
+            });
+        }
+        files.retain(|_, selectors| !selectors.is_empty());
     }
-    let config = crate::parse(root, Some(head), &files)?;
-    Ok(configured_files(&config))
+    Ok(files)
 }
 
 pub(super) fn configured_files(config: &crate::Config) -> BTreeMap<String, Vec<VersionFile>> {
@@ -126,6 +162,7 @@ pub(super) fn configured_files(config: &crate::Config) -> BTreeMap<String, Vec<V
             .extend(markers.iter().cloned().map(|key| VersionFile {
                 path: path.clone(),
                 updater: Updater::Marker,
+                component: None,
                 key: Some(key),
             }));
     }
@@ -156,39 +193,81 @@ pub fn plan_version_files(
                 "Configure at least one marker for this file.",
             ));
         }
-        if edits.contains_key(path) {
-            return Err(invalid(
-                path,
-                "A manifest or lockfile edit also changes this marker file.",
-            ));
-        }
-        let file = read_root_files(root, head, &[path])?.remove(path);
-        let source = match file {
-            Some(RootFile::Regular(bytes)) => String::from_utf8(bytes).ok(),
-            _ => None,
-        }
-        .ok_or_else(|| invalid(path, "Expected a tracked regular UTF-8 marker file."))?;
-        let editor = configured_editor(path, &source, markers, version)?;
-        if let Some(new) = editor.finish() {
-            edits.insert(path.clone(), new);
-        }
-        sources.insert(path.clone(), source);
+        plan_file(
+            root,
+            head,
+            path,
+            markers.iter().map(|file| (file, version.as_str())),
+            sources,
+            edits,
+        )?;
     }
     Ok(())
 }
 
-pub(super) fn configured_editor<'a>(
+/// Apply every selector owned by a releasing component, grouping edits to the same file.
+pub fn plan_component_version_files<V: AsRef<str>>(
+    root: &Path,
+    head: &str,
+    config: &crate::Config,
+    versions: &BTreeMap<String, V>,
+    sources: &mut BTreeMap<String, String>,
+    edits: &mut BTreeMap<String, String>,
+) -> Result<(), Diagnostic> {
+    let mut targets = BTreeMap::<_, Vec<_>>::new();
+    for file in &config.version_files {
+        if let Some(version) = file.component.as_ref().and_then(|name| versions.get(name)) {
+            targets
+                .entry(file.path.as_str())
+                .or_default()
+                .push((file, version.as_ref()));
+        }
+    }
+    for (path, selectors) in targets {
+        plan_file(root, head, path, selectors.into_iter(), sources, edits)?;
+    }
+    Ok(())
+}
+
+fn plan_file<'a>(
+    root: &Path,
+    head: &str,
+    path: &str,
+    selectors: impl Iterator<Item = (&'a VersionFile, &'a str)>,
+    sources: &mut BTreeMap<String, String>,
+    edits: &mut BTreeMap<String, String>,
+) -> Result<(), Diagnostic> {
+    if edits.contains_key(path) {
+        return Err(invalid(
+            path,
+            "A manifest or lockfile edit also changes this marker file.",
+        ));
+    }
+    let file = read_root_files(root, head, &[path])?.remove(path);
+    let source = match file {
+        Some(RootFile::Regular(bytes)) => String::from_utf8(bytes).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| invalid(path, "Expected a tracked regular UTF-8 marker file."))?;
+    let editor = configured_editor(path, &source, selectors)?;
+    if let Some(new) = editor.finish() {
+        edits.insert(path.to_owned(), new);
+    }
+    sources.insert(path.to_owned(), source);
+    Ok(())
+}
+
+pub(super) fn configured_editor<'a, 'b>(
     path: &str,
     source: &'a str,
-    markers: &[VersionFile],
-    version: &StableVersion,
+    selectors: impl Iterator<Item = (&'b VersionFile, &'b str)>,
 ) -> Result<Editor<'a>, Diagnostic> {
     let mut editor = Editor {
         source,
         replacements: vec![],
     };
     let mut spans = Vec::new();
-    for file in markers {
+    for (file, version) in selectors {
         for (span, value) in file
             .replacements(source, version)
             .map_err(|why| invalid(path, why))?

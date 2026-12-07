@@ -16,6 +16,109 @@ fn repository(files: &[(&str, &str)]) -> Repo {
 }
 
 #[test]
+fn metadata_presets_edit_only_the_declared_version_field() {
+    for (path, updater, before, after) in [
+        (
+            "Chart.yaml",
+            "helm-app-version",
+            "version: 1.0.0\nappVersion: '1.2.3' # image\n",
+            "version: 1.0.0\nappVersion: '2.0.0' # image\n",
+        ),
+        (
+            "CITATION.cff",
+            "citation",
+            "cff-version: 1.2.0\nversion: '1.2.3'\n",
+            "cff-version: 1.2.0\nversion: '2.0.0'\n",
+        ),
+        (
+            "codemeta.json",
+            "codemeta",
+            r#"{"@type":"SoftwareSourceCode", "version":"1.2.3"}"#,
+            r#"{"@type":"SoftwareSourceCode", "version":"2.0.0"}"#,
+        ),
+        (
+            "openapi.yaml",
+            "openapi",
+            "openapi: 3.1.0\ninfo: {version: '1.2.3'}\n",
+            "openapi: 3.1.0\ninfo: {version: '2.0.0'}\n",
+        ),
+        (
+            "openapi.json",
+            "openapi",
+            r#"{"openapi":"3.1.0","info":{ "version":"1.2.3" }}"#,
+            r#"{"openapi":"3.1.0","info":{ "version":"2.0.0" }}"#,
+        ),
+        (
+            "deno.json",
+            "deno",
+            r#"{"name":"@org/lib","version": "1.2.3"}"#,
+            r#"{"name":"@org/lib","version": "2.0.0"}"#,
+        ),
+        (
+            "jsr.json",
+            "jsr",
+            r#"{"name":"@org/lib", "version":"1.2.3"}"#,
+            r#"{"name":"@org/lib", "version":"2.0.0"}"#,
+        ),
+    ] {
+        let config = format!("[[version-files]]\npath='{path}'\nupdater='{updater}'");
+        let repo = repository(&[("bumpthis.toml", &config), (path, before)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(path)).unwrap(), after);
+    }
+}
+
+#[test]
+fn deploy_image_selectors_update_only_configured_repositories() {
+    for (path, updater, before, after) in [
+        (
+            "kustomization.yaml",
+            "kustomize",
+            "images:\n- name: reg:5000/api\n  newTag: '1.2.3' # pinned\n- name: reg:5000/worker\n  newTag: '1.2.3'\n",
+            "images:\n- name: reg:5000/api\n  newTag: '2.0.0' # pinned\n- name: reg:5000/worker\n  newTag: '1.2.3'\n",
+        ),
+        (
+            "docker-compose.yml",
+            "docker-compose",
+            "services:\n  api: {image: 'reg:5000/api:1.2.3'}\n  worker: {image: 'reg:5000/worker:1.2.3'}\n",
+            "services:\n  api: {image: 'reg:5000/api:2.0.0'}\n  worker: {image: 'reg:5000/worker:1.2.3'}\n",
+        ),
+    ] {
+        let config =
+            format!("[[version-files]]\npath='{path}'\nupdater='{updater}'\nkey='reg:5000/api'");
+        let repo = repository(&[("bumpthis.toml", &config), (path, before)]);
+        let result = repo.run("update-versions", &[&format!("{path}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(fs::read_to_string(repo.0.join(path)).unwrap(), after);
+    }
+}
+
+#[test]
+fn ambiguous_image_leaves_the_index_and_worktree_intact() {
+    let source = "services:\n  api: {image: 'team/api:1.0.0'}\n  job: {image: 'team/api:1.0.0'}\n";
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='compose.yml'\nupdater='docker-compose'\nkey='team/api'",
+        ),
+        ("compose.yml", source),
+    ]);
+    let result = repo.run("update-versions", &["compose.yml=2.0.0"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Multiple tag targets"));
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
 fn stages_literal_versions_without_reserializing_the_document() {
     for (file, before, after) in [
         (

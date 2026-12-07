@@ -193,6 +193,24 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
         .flat_map(|group| group.members)
         .map(|member| (member.component, member.tag))
         .collect();
+    let component_versions = sections
+        .iter()
+        .map(|(name, section)| (name.clone(), section.version.clone()))
+        .collect();
+    let mut pending = BTreeMap::new();
+    version_files::plan_component_version_files(
+        root,
+        snapshot.commit.as_str(),
+        &config,
+        &component_versions,
+        &mut BTreeMap::new(),
+        &mut pending,
+    )?;
+    if let Some(path) = pending.keys().next() {
+        return Err(invalid(format!(
+            "Merged version file '{path}' disagrees with the dated release notes."
+        )));
+    }
     let mut targets = BTreeMap::new();
     let mut releases = Vec::new();
     let mut packages = BTreeMap::new();
@@ -234,8 +252,8 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
             Some(tag) => tag,
             None => format.tag(section.version.as_str()),
         };
-        let dir = component.map_or(Path::new("."), |c| c.path.as_path());
-        let manifests = version_files::package_manifests(root, snapshot.commit.as_str(), dir)?;
+        let manifests =
+            version_files::release_manifests(root, snapshot.commit.as_str(), &config, &name)?;
         if let Some(&registry) = config.publish.get(&name) {
             let filename = match registry {
                 bumpthis_config::Registry::CratesIo => "Cargo.toml",

@@ -42,7 +42,7 @@ pub(super) fn span(source: &str, updater: Updater, key: &str) -> Result<Range<us
     literal(source, token, old)
 }
 
-fn literal(source: &str, token: Range<usize>, old: &str) -> Result<Range<usize>> {
+pub(super) fn literal(source: &str, token: Range<usize>, old: &str) -> Result<Range<usize>> {
     let raw = source.get(token.clone()).ok_or(NO_LITERAL)?;
     let mut matches = raw.match_indices(old);
     let (offset, _) = matches.next().ok_or(NO_LITERAL)?;
@@ -82,7 +82,7 @@ fn json(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
     Ok(token.start..token.end)
 }
 
-fn yaml(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
+pub(super) fn yaml(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
     let document: yaml_edit::Document = source
         .parse()
         .map_err(|e: yaml_edit::YamlError| e.to_string())?;

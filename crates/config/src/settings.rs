@@ -17,12 +17,22 @@ pub struct VersionFile {
     pub path: String,
     pub updater: Updater,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Updater {
+    HelmAppVersion,
+    Citation,
+    Codemeta,
+    Openapi,
+    Deno,
+    Jsr,
+    DockerCompose,
+    Kustomize,
     Json,
     Yaml,
     Toml,
@@ -354,6 +364,20 @@ impl Settings {
     }
 
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
+        for file in &self.version_files {
+            if let Some(name) = &file.component
+                && !self.components.contains_key(name)
+            {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    format!(
+                        "Unknown version-files component '{name}' for '{}'.",
+                        file.path
+                    ),
+                    "Choose a configured component.",
+                ));
+            }
+        }
         for name in self.notifications.keys() {
             if name.is_empty()
                 || !name

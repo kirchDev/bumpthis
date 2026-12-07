@@ -327,15 +327,11 @@ pub(crate) fn release_edits(
 ) -> Result<BTreeMap<String, String>, Diagnostic> {
     let mut versions = BTreeMap::new();
     for (name, version) in component_versions {
-        let dir = config
-            .components
-            .get(name)
-            .map_or(Path::new("."), |c| c.path.as_path());
-        for manifest in version_files::package_manifests(root, target, dir)? {
+        for manifest in version_files::release_manifests(root, target, config, name)? {
             versions.insert(manifest, version.clone());
         }
     }
-    if versions.is_empty() {
+    if component_versions.is_empty() {
         return Ok(BTreeMap::new());
     }
     let formats = versions
@@ -344,6 +340,14 @@ pub(crate) fn release_edits(
         .collect();
     let mut sources = manifest_sources(root, target, &formats)?;
     let mut edits = version_files::plan_versions(&sources, &versions, owners)?;
+    version_files::plan_component_version_files(
+        root,
+        target,
+        config,
+        component_versions,
+        &mut sources,
+        &mut edits,
+    )?;
     version_files::plan_lockfiles(root, target, &versions, &mut sources, &mut edits)?;
     for (path, sections) in notes {
         if sources.contains_key(path) || edits.contains_key(path) {

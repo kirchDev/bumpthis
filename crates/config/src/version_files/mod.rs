@@ -1,17 +1,21 @@
 //! Compute a complete release edit from the committed manifest contents.
 mod cargo;
+mod deploy;
 mod drift;
 pub use drift::version_drift;
 mod graph;
 mod lockfiles;
-pub use graph::{component_manifests, package_manifests};
+pub use graph::{component_manifests, package_manifests, release_manifests};
 pub(crate) use graph::{dependency_graph, dependency_manifest_paths, explicit_workspaces};
 pub use lockfiles::plan_lockfiles;
 mod ecosystems;
 mod markers;
 pub(crate) mod presets;
 mod structured;
-pub use markers::{plan_version_files, version_files_at_revision};
+pub use markers::{
+    plan_component_version_files, plan_version_files, version_files_at_revision,
+    version_files_for_component_at_revision,
+};
 mod npm;
 mod python;
 

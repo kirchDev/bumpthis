@@ -50,6 +50,7 @@ pub(crate) fn file(path: String, updater: Updater, key: Option<&str>) -> Version
     VersionFile {
         path,
         updater,
+        component: None,
         key: key.map(str::to_owned),
     }
 }
