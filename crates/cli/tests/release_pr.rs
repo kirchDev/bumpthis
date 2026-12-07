@@ -977,6 +977,40 @@ notifications = { team = "slack" }"#,
     }
 
     #[test]
+    fn only_the_publisher_creating_the_last_public_record_announces() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let (repo, path, _) =
+            merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
+        notification_fixtures(&repo, &[("slack", 200)]);
+        fs::write(repo.0.join("overlap-publishers"), "").unwrap();
+        let publish_batch = || {
+            let out = publish_with(&repo, &path, "17", &["--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            report["data"]["notifications"]["team"].clone()
+        };
+        thread::scope(|scope| {
+            let first = scope.spawn(publish_batch);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !repo.0.join("release-v0.1.0").exists() {
+                assert!(
+                    Instant::now() < deadline && !first.is_finished(),
+                    "first release missing"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(publish_batch(), "sent");
+            assert_eq!(first.join().unwrap(), "skipped");
+        });
+        let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+        assert_eq!(messages.lines().count(), 1);
+    }
+
+    #[test]
     fn skipped_announcement_explains_recovery_after_a_lost_create_response() {
         let (repo, path, _) = merged_packages(
             MergeMethod::FastForward,

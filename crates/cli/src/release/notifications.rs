@@ -47,7 +47,7 @@ pub(super) fn dispatch(
     releases: &[(&Tag, ConfirmedRelease)],
     resend: &[String],
 ) -> Report {
-    let created = releases.iter().any(|(_, record)| record.created);
+    let created = releases.last().is_some_and(|(_, record)| record.created);
     let lines: Option<Vec<_>> = releases
         .iter()
         .map(|(tag, record)| {
