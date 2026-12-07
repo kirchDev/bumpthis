@@ -46,6 +46,13 @@ fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
 impl VersionFile {
     fn span(&self, source: &str) -> Result<Range<usize>, String> {
         match self.updater {
+            Updater::Json | Updater::Yaml | Updater::Toml | Updater::Xml => {
+                super::structured::span(
+                    source,
+                    self.updater,
+                    self.key.as_deref().ok_or("Missing selector key.")?,
+                )
+            }
             Updater::Marker => {
                 version_span(source, self.key.as_deref().ok_or("Missing marker key.")?)
             }

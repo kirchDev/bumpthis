@@ -863,3 +863,65 @@ fn configured_plain_version_file_preserves_whitespace() {
     );
     assert_eq!(fs::read(repo.0.join("VERSION")).unwrap(), b"2.3.4\r\n");
 }
+
+#[test]
+fn configured_structured_files_change_only_the_selected_value() {
+    for (updater, key, source) in [
+        (
+            "json",
+            "$.pkgs[?@.name == 'tool'].v",
+            r#"{"pkgs":[{"name":"old","v":"1.0.0"},{"name":"tool","v":"TARGET"}]}"#,
+        ),
+        (
+            "yaml",
+            "$.pkgs[1].v",
+            "# café 1.0.0\r\npkgs:\r\n  - v: 1.0.0\r\n  - v: 'TARGET' # keep\r\n",
+        ),
+        ("toml", "$.pkg.v", "[pkg]\nv = 'TARGET' # keep 1.0.0\n"),
+        (
+            "xml",
+            "//pkg[@name='tool']/@version",
+            "<r><pkg version='1.0.0'/><pkg name='tool' version='TARGET'/></r>",
+        ),
+    ] {
+        let config = format!("[[version-files]]\npath='input'\nupdater='{updater}'\nkey=\"{key}\"");
+        let repo = repository(&[
+            ("bumpthis.toml", &config),
+            ("input", &source.replace("TARGET", "1.0.0")),
+        ]);
+        let result = repo.run("update-versions", &["input=2.3.4"]);
+        assert!(
+            result.status.success(),
+            "{updater}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join("input")).unwrap(),
+            source.replace("TARGET", "2.3.4")
+        );
+    }
+}
+
+#[test]
+fn missing_or_ambiguous_version_file_aborts_all_edits() {
+    for (updater, key, source) in [
+        (
+            "json",
+            "$.version",
+            r#"{"version":"1.0.0","version":"2.0.0"}"#,
+        ),
+        ("yaml", "$.*", "v: 1.0.0\nother: 2.0.0"),
+        ("toml", "$.missing", "version = '1.0.0'"),
+        ("xml", "//v", "<r><v>1.0.0</v><v>2.0.0</v></r>"),
+    ] {
+        let config = format!("[[version-files]]\npath='input'\nupdater='{updater}'\nkey='{key}'");
+        let repo = repository(&[
+            ("bumpthis.toml", &config),
+            ("input", source),
+            ("package.json", r#"{"version":"1.0.0"}"#),
+        ]);
+        let result = repo.run("update-versions", &["package.json=2.3.4", "input=2.3.4"]);
+        assert!(!result.status.success());
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}

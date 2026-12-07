@@ -6,6 +6,7 @@ pub use graph::{component_manifests, package_manifests};
 pub(crate) use graph::{dependency_graph, dependency_manifest_paths, explicit_workspaces};
 pub use lockfiles::plan_lockfiles;
 mod markers;
+mod structured;
 pub use markers::{plan_version_files, version_files_at_revision};
 mod npm;
 mod python;

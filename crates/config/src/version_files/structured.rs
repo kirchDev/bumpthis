@@ -1,0 +1,191 @@
+//! Evaluate the selector against the parsed document, then locate its literal in the source.
+use super::{Result, semver};
+use crate::Updater;
+use serde_json::Value;
+use serde_json_path::{JsonPath, NormalizedPath, PathElement};
+use std::ops::Range;
+use toml::de::{DeTable, DeValue};
+use xpath_eval::{Document, EvaluationContext, Node, NodeKind};
+use yaml_edit::YamlNode;
+
+const NO_LITERAL: &str = "Expected a single literal version string at the selected path.";
+
+pub(super) fn span(source: &str, updater: Updater, key: &str) -> Result<Range<usize>> {
+    let value: Value = match updater {
+        Updater::Xml => return xml(source, key),
+        Updater::Json => serde_json::from_str(source).map_err(|e| e.to_string())?,
+        Updater::Yaml => {
+            let yaml: serde_yaml_ng::Value =
+                serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+            serde_json::to_value(yaml).map_err(|e| e.to_string())?
+        }
+        Updater::Toml => toml::from_str(source).map_err(|e| e.to_string())?,
+        _ => return Err("Expected a structured updater.".into()),
+    };
+    let path = JsonPath::parse(key).map_err(|e| e.to_string())?;
+    let selected = path
+        .query_located(&value)
+        .exactly_one()
+        .map_err(|e| format!("{key}: {e}"))?;
+    let old = selected
+        .node()
+        .as_str()
+        .filter(|v| semver(v))
+        .ok_or(NO_LITERAL)?;
+    let location = selected.location();
+    let token = match updater {
+        Updater::Json => json(source, location)?,
+        Updater::Yaml => yaml(source, location)?,
+        Updater::Toml => toml_span(source, location)?,
+        _ => unreachable!(),
+    };
+    literal(source, token, old)
+}
+
+fn literal(source: &str, token: Range<usize>, old: &str) -> Result<Range<usize>> {
+    let raw = source.get(token.clone()).ok_or(NO_LITERAL)?;
+    let mut matches = raw.match_indices(old);
+    let (offset, _) = matches.next().ok_or(NO_LITERAL)?;
+    if matches.next().is_some() {
+        return Err(NO_LITERAL.into());
+    }
+    let start = token.start + offset;
+    Ok(start..start + old.len())
+}
+
+fn json(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
+    let tree = jsonc_parser::parse_to_ast(source, &Default::default(), &Default::default())
+        .map_err(|e| e.to_string())?;
+    let mut node = tree.value.as_ref().ok_or(NO_LITERAL)?;
+    for segment in path.iter() {
+        node = match segment {
+            PathElement::Name(key) => {
+                let mut fields = node
+                    .as_object()
+                    .ok_or(NO_LITERAL)?
+                    .properties
+                    .iter()
+                    .filter(|p| p.name.as_str() == *key);
+                let field = fields.next().ok_or(NO_LITERAL)?;
+                if fields.next().is_some() {
+                    return Err(format!("Duplicate JSON field '{key}'."));
+                }
+                &field.value
+            }
+            PathElement::Index(i) => node
+                .as_array()
+                .and_then(|a| a.elements.get(*i))
+                .ok_or(NO_LITERAL)?,
+        };
+    }
+    let token = &node.as_string_lit().ok_or(NO_LITERAL)?.range;
+    Ok(token.start..token.end)
+}
+
+fn yaml(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
+    let document: yaml_edit::Document = source
+        .parse()
+        .map_err(|e: yaml_edit::YamlError| e.to_string())?;
+    let mut node = document
+        .as_mapping()
+        .map(YamlNode::Mapping)
+        .or_else(|| document.as_sequence().map(YamlNode::Sequence))
+        .or_else(|| document.as_scalar().map(YamlNode::Scalar))
+        .ok_or(NO_LITERAL)?;
+    for segment in path.iter() {
+        node = match segment {
+            PathElement::Name(key) => node.as_mapping().and_then(|m| m.get(*key)),
+            PathElement::Index(i) => node.as_sequence().and_then(|a| a.get(*i)),
+        }
+        .ok_or(NO_LITERAL)?;
+    }
+    let token = node.as_scalar().ok_or(NO_LITERAL)?.byte_range();
+    Ok(token.start as usize..token.end as usize)
+}
+
+fn toml_span(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
+    let root = DeTable::parse(source).map_err(|e| e.to_string())?;
+    let root = toml::Spanned::new(root.span(), DeValue::Table(root.into_inner()));
+    let mut node = &root;
+    for segment in path.iter() {
+        node = match segment {
+            PathElement::Name(key) => node.get_ref().as_table().and_then(|t| t.get(*key)),
+            PathElement::Index(i) => node.get_ref().as_array().and_then(|a| a.get(*i)),
+        }
+        .ok_or(NO_LITERAL)?;
+    }
+    Ok(node.span())
+}
+
+fn xml(source: &str, key: &str) -> Result<Range<usize>> {
+    let tree = roxmltree::Document::parse(source).map_err(|e| e.to_string())?;
+    let doc = xml_adapters::XmlDoc::from_roxmltree(&tree);
+    let namespace = |prefix: &str| {
+        tree.root_element()
+            .lookup_namespace_uri(Some(prefix))
+            .map(str::to_owned)
+    };
+    let mut ctx = EvaluationContext::new(doc.root());
+    ctx.namespaces = Some(&namespace);
+    let expr = xpath_eval::parse(key).map_err(|e| e.to_string())?;
+    let xpath_eval::Value::NodeSet(nodes) =
+        xpath_eval::evaluate(&expr, &ctx).map_err(|e| e.to_string())?
+    else {
+        return Err("XPath must select a node.".into());
+    };
+    let [selected] = nodes.as_slice() else {
+        return Err(format!(
+            "{key}: expected one XPath match, found {}.",
+            nodes.len()
+        ));
+    };
+    let element = match selected.kind() {
+        NodeKind::Element => *selected,
+        NodeKind::Text | NodeKind::Attribute => selected.parent().ok_or(NO_LITERAL)?,
+        _ => return Err(NO_LITERAL.into()),
+    };
+    let offset = element.position().ok_or(NO_LITERAL)?.offset;
+    let owner = tree
+        .descendants()
+        .find(|n| n.is_element() && n.range().start == offset)
+        .ok_or(NO_LITERAL)?;
+    let token = match selected.kind() {
+        NodeKind::Attribute => {
+            let name = selected.expanded_name().ok_or(NO_LITERAL)?;
+            owner
+                .attributes()
+                .find(|a| {
+                    a.name() == name.local_name && a.namespace() == name.namespace_uri.as_deref()
+                })
+                .ok_or(NO_LITERAL)?
+                .range_value()
+        }
+        NodeKind::Text => {
+            let index = element
+                .children()
+                .filter(|n| n.kind() == NodeKind::Text)
+                .position(|n| n == *selected)
+                .ok_or(NO_LITERAL)?;
+            owner
+                .children()
+                .filter(|n| n.is_text())
+                .nth(index)
+                .ok_or(NO_LITERAL)?
+                .range()
+        }
+        _ => {
+            let mut children = owner.children().filter(|n| n.is_element() || n.is_text());
+            let text = children.next().filter(|n| n.is_text()).ok_or(NO_LITERAL)?;
+            if children.next().is_some() {
+                return Err(NO_LITERAL.into());
+            }
+            text.range()
+        }
+    };
+    let value = selected.string_value();
+    let old = value.trim();
+    if !semver(old) {
+        return Err(NO_LITERAL.into());
+    }
+    literal(source, token, old)
+}

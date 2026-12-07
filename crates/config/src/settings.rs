@@ -23,6 +23,10 @@ pub struct VersionFile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Updater {
+    Json,
+    Yaml,
+    Toml,
+    Xml,
     Plain,
     Marker,
 }
