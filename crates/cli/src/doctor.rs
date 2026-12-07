@@ -118,6 +118,21 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
             if check_forge && let Some(hub) = crate::notes::github(&args.path) {
                 report.check_forge_blocks(&hub, &prediction.state);
             }
+            if let (Some(release), Some(target)) =
+                (&prediction.state.last_release, &prediction.state.target)
+            {
+                match bumpthis_config::version_files::version_drift(
+                    &bumpthis_git::worktree_root(&args.path)?,
+                    &target.id,
+                    true,
+                    &preview.config,
+                    component,
+                    release,
+                ) {
+                    Ok(findings) => report.findings.extend(findings),
+                    Err(finding) => report.findings.push(finding),
+                }
+            }
             report.check_range(prediction);
         }
         Err(finding) if finding.code == "release.invalid_override" => {

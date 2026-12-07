@@ -68,6 +68,7 @@ pub struct Config {
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub version_scheme: VersionScheme,
     pub version_files: Vec<VersionFile>,
+    pub version_drift_exclude: BTreeSet<String>,
     pub version_markers: BTreeMap<String, Vec<String>>,
     pub release_as: Option<StableVersion>,
     pub initial_version: StableVersion,
@@ -101,6 +102,7 @@ impl Default for Config {
             maintenance_branches: BTreeMap::new(),
             version_scheme: VersionScheme::default(),
             version_files: Vec::new(),
+            version_drift_exclude: BTreeSet::new(),
             version_markers: BTreeMap::new(),
             release_as: None,
             initial_version: StableVersion::parse("0.1.0").unwrap(),
@@ -203,6 +205,8 @@ pub(crate) struct Settings {
     version_markers: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     version_files: Vec<VersionFile>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    version_drift_exclude: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     release_as: Option<String>,
     initial_version: Option<String>,
@@ -384,6 +388,7 @@ impl Settings {
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,
             version_scheme: self.version_scheme,
+            version_drift_exclude: self.version_drift_exclude,
             version_markers: self.version_markers,
             version_files: self.version_files,
             include_empty_commits: self.include_empty_commits,

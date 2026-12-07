@@ -50,6 +50,24 @@ pub fn package_manifests(
     revision: &str,
     directory_path: &Path,
 ) -> Result<Vec<String>, Diagnostic> {
+    let manifests = discover_package_manifests(root, revision, directory_path)?;
+    if manifests.is_empty() {
+        return Err(invalid(
+            &directory_path.to_string_lossy(),
+            format!(
+                "No tracked package manifest at component root '{}'.",
+                directory_path.display()
+            ),
+        ));
+    }
+    Ok(manifests)
+}
+
+pub(super) fn discover_package_manifests(
+    root: &Path,
+    revision: &str,
+    directory_path: &Path,
+) -> Result<Vec<String>, Diagnostic> {
     let paths = MANIFESTS.map(|filename| directory(&directory_path.join(filename)));
     let files =
         bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?;
@@ -62,15 +80,6 @@ pub fn package_manifests(
         if package.is_some() {
             manifests.push(path);
         }
-    }
-    if manifests.is_empty() {
-        return Err(invalid(
-            &directory_path.to_string_lossy(),
-            format!(
-                "No tracked package manifest at component root '{}'.",
-                directory_path.display()
-            ),
-        ));
     }
     Ok(manifests)
 }

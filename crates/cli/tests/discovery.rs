@@ -30,7 +30,11 @@ fn explains_the_selected_manifest_and_tag_family() {
         for cmd in ["explain", "doctor"] {
             for args in [vec![], vec!["--json"]] {
                 let out = repo.run(cmd, &args);
-                assert!(out.status.success(), "{out:?}");
+                assert_eq!(
+                    out.status.code(),
+                    Some(i32::from(cmd == "doctor")),
+                    "{out:?}"
+                );
                 let text = String::from_utf8(out.stdout).unwrap();
                 for expected in ["package.json", "widget", "0.4.0", selected] {
                     assert!(text.contains(expected), "{cmd} missing {expected}: {text}");

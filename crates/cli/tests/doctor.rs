@@ -286,3 +286,70 @@ fn execution_errors_use_the_failure_envelope() {
         assert!(doc["error"]["suggestion"].is_string());
     }
 }
+
+#[test]
+fn version_file_drift_reports_the_file_versions_and_repair() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("package.json"),
+        r#"{"name":"example","version":"1.0.1"}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "package.json"]);
+    repo.commit("chore: initialize");
+    repo.git(&["tag", "v1.0.0"]);
+    let out = repo.run("doctor", &["--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let finding = &doc["data"]["findings"][0];
+    assert_eq!(finding["code"], "doctor.version_file_drift");
+    assert_eq!(finding["location"]["value"], "package.json");
+    for version in ["1.0.0", "1.0.1"] {
+        assert!(finding["message"].as_str().unwrap().contains(version));
+    }
+    assert!(
+        finding["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("package.json=1.0.0")
+    );
+}
+
+#[test]
+fn version_file_drift_respects_component_tags_and_excluded_paths() {
+    let repo = Repo::new();
+    let config = r##"
+version-files = [{ path = "lib/deployed.txt", updater = "plain" }]
+version-drift-exclude = ["lib/dev.txt"]
+[components.lib]
+[components.app]
+[version-markers]
+"lib/dev.txt" = ["# version"]
+"app/deployed.txt" = ["# version"]
+"##;
+    std::fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+    for dir in ["lib", "app"] {
+        std::fs::create_dir(repo.0.join(dir)).unwrap();
+        std::fs::write(repo.0.join(dir).join("deployed.txt"), "2.0.0 # version").unwrap();
+    }
+    std::fs::write(repo.0.join("lib/deployed.txt"), "2.0.0").unwrap();
+    std::fs::write(repo.0.join("lib/dev.txt"), "2.0.0-dev # version").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: initialize");
+    repo.git(&["tag", "lib-v2.0.0"]);
+    repo.git(&["tag", "app-v1.0.0"]);
+    assert!(repo.run("doctor", &["--component", "lib"]).status.success());
+    std::fs::write(repo.0.join("lib/deployed.txt"), "1.2.3").unwrap();
+    let out = repo.run("doctor", &["--json", "--component", "lib"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = doc["data"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["location"]["value"], "lib/deployed.txt");
+    assert!(
+        findings[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected 2.0.0")
+    );
+}

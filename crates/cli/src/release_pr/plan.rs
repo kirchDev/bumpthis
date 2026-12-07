@@ -100,6 +100,19 @@ impl Plan {
         let mut published = Vec::new();
         for (name, prediction) in &predictions {
             prediction.check_line(line)?;
+            if let Some(release) = &prediction.state.last_release {
+                match version_files::version_drift(
+                    root,
+                    target,
+                    false,
+                    &config,
+                    config.components.get(name),
+                    release,
+                ) {
+                    Ok(findings) => findings.iter().for_each(crate::lint::print_warning),
+                    Err(warning) => crate::lint::print_warning(&warning),
+                }
+            }
             let Some(text) = prediction.version_text() else {
                 continue;
             };

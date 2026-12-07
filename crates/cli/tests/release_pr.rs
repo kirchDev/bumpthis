@@ -78,6 +78,28 @@ mod lifecycle {
         release_with(repo, path, &[])
     }
 
+    #[test]
+    fn version_file_drift_warns_and_opens_the_release_pr() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.5"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: initialize");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("fix: repair widget");
+        let out = release(&repo, &mock_forge(&repo));
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("doctor.version_file_drift"));
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:package.json"])
+                .contains("1.0.1")
+        );
+    }
+
     fn release_with(repo: &Repo, path: &std::ffi::OsStr, extra: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_bumpthis"))
             .current_dir(&repo.0)

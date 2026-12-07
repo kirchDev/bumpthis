@@ -346,7 +346,14 @@ fn doctor_matches_cli_for_healthy_repositories_findings_and_errors() {
     let launch = Repo::new();
     launch.commit("chore: initialize");
     let target = Repo::new();
-    target.commit("missing header");
+    std::fs::write(
+        target.0.join("package.json"),
+        r#"{"name":"test","version":"0.1.1"}"#,
+    )
+    .unwrap();
+    target.git(&["add", "package.json"]);
+    target.commit("chore: initialize");
+    target.git(&["tag", "v0.1.0"]);
 
     let mut client = Client::launch(&launch);
     client.initialize("2025-11-25");

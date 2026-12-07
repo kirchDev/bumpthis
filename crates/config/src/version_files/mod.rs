@@ -1,5 +1,7 @@
 //! Compute a complete release edit from the committed manifest contents.
 mod cargo;
+mod drift;
+pub use drift::version_drift;
 mod graph;
 mod lockfiles;
 pub use graph::{component_manifests, package_manifests};

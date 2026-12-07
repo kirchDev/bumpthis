@@ -96,21 +96,28 @@ pub fn version_files_at_revision(
         Some(head),
         &read_root_files(root, head, &crate::NAMES)?,
     )?;
+    Ok(configured_files(&config))
+}
+
+pub(super) fn configured_files(config: &crate::Config) -> BTreeMap<String, Vec<VersionFile>> {
     let mut files = BTreeMap::<_, Vec<_>>::new();
-    for (path, markers) in config.version_markers {
+    for (path, markers) in &config.version_markers {
         files
             .entry(path.clone())
             .or_default()
-            .extend(markers.into_iter().map(|key| VersionFile {
+            .extend(markers.iter().cloned().map(|key| VersionFile {
                 path: path.clone(),
                 updater: Updater::Marker,
                 key: Some(key),
             }));
     }
-    for file in config.version_files {
-        files.entry(file.path.clone()).or_default().push(file);
+    for file in &config.version_files {
+        files
+            .entry(file.path.clone())
+            .or_default()
+            .push(file.clone());
     }
-    Ok(files)
+    files
 }
 
 pub fn plan_version_files(
@@ -143,32 +150,42 @@ pub fn plan_version_files(
             _ => None,
         }
         .ok_or_else(|| invalid(path, "Expected a tracked regular UTF-8 marker file."))?;
-        let mut editor = Editor {
-            source: &source,
-            replacements: vec![],
-        };
-        let mut spans = Vec::new();
-        for file in markers {
-            for (span, value) in file
-                .replacements(&source, version)
-                .map_err(|why| invalid(path, why))?
-            {
-                if spans
-                    .iter()
-                    .any(|r: &Range<usize>| r.start < span.end && span.start < r.end)
-                {
-                    return Err(invalid(path, "Multiple selectors select the same version."));
-                }
-                spans.push(span.clone());
-                if source[span.clone()] != value {
-                    editor.replacements.push((span, value));
-                }
-            }
-        }
+        let editor = configured_editor(path, &source, markers, version)?;
         if let Some(new) = editor.finish() {
             edits.insert(path.clone(), new);
         }
         sources.insert(path.clone(), source);
     }
     Ok(())
+}
+
+pub(super) fn configured_editor<'a>(
+    path: &str,
+    source: &'a str,
+    markers: &[VersionFile],
+    version: &StableVersion,
+) -> Result<Editor<'a>, Diagnostic> {
+    let mut editor = Editor {
+        source,
+        replacements: vec![],
+    };
+    let mut spans = Vec::new();
+    for file in markers {
+        for (span, value) in file
+            .replacements(source, version)
+            .map_err(|why| invalid(path, why))?
+        {
+            if spans
+                .iter()
+                .any(|r: &Range<usize>| r.start < span.end && span.start < r.end)
+            {
+                return Err(invalid(path, "Multiple selectors select the same version."));
+            }
+            spans.push(span.clone());
+            if source[span.clone()] != value {
+                editor.replacements.push((span, value));
+            }
+        }
+    }
+    Ok(editor)
 }
