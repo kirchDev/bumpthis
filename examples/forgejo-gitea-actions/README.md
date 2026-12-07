@@ -1,6 +1,6 @@
 # Predict a release on Forgejo, Gitea, or Codeberg
 
-After the first CLI binary release, copy [predict.yml](predict.yml) into `.forgejo/workflows/` on Forgejo or Codeberg, or `.gitea/workflows/` on Gitea. Enable Actions on the repository and set `runs-on` to a registered Linux x86_64 or arm64 runner. The job environment needs Git, Bash, Python 3.12 or later, and Node.js for the checkout action.
+After the first CLI binary release, copy [predict.yml](predict.yml) into `.forgejo/workflows/` on Forgejo or Codeberg, or `.gitea/workflows/` on Gitea. Enable Actions on the repository and set `runs-on` to a registered Linux x86_64 or arm64 runner. The job environment needs Git, Bash, curl, GNU tar, sha256sum, and Node.js for the checkout action.
 
 The workflow pins both actions by full URL and commit SHA. Set `version` to the exact CLI release tag to install. Checkout fetches the complete history and tags so the default `next` command can find the previous version. The step exposes `pending`, `next-version`, and `bump`, and places the verified executable on the job’s PATH. See the [shared action inputs and outputs](../github-actions/README.md).
 

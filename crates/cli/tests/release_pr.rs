@@ -785,6 +785,39 @@ suite = ["cli", "lib"]
         }
     }
 
+    #[test]
+    fn local_action_binary_exports_the_verified_release_document() {
+        let (repo, path, _) = merged_group(MergeMethod::Squash);
+        let output = repo.0.join("outputs");
+        let run = Command::new("bash")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../scripts/action.sh"
+            ))
+            .current_dir(&repo.0)
+            .env("PATH", path)
+            .env("GITHUB_TOKEN", "fixture")
+            .env("GITHUB_PATH", repo.0.join("paths"))
+            .env("GITHUB_OUTPUT", &output)
+            .env_remove("BUMPTHIS_VERSION")
+            .env("BUMPTHIS_BINARY_PATH", env!("CARGO_BIN_EXE_bumpthis"))
+            .env(
+                "BUMPTHIS_COMMAND",
+                "release --write --pr 17 --target main --project org/repo --json",
+            )
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let record = fs::read_to_string(output).unwrap();
+        assert_eq!(record.lines().count(), 1);
+        assert_eq!(
+            record.strip_prefix("result=").unwrap().as_bytes(),
+            run.stdout
+        );
+        let document: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(document["data"]["releases"][0]["component"], "cli");
+    }
+
     fn publish(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
         publish_with(repo, path, "17", &[])
     }

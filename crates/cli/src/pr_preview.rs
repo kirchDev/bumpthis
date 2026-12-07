@@ -1,0 +1,167 @@
+use crate::{
+    impact,
+    repository::{LineArgs, RepositoryArgs},
+};
+use bumpthis_core::Diagnostic;
+use bumpthis_forge::{GitHub, PreviewPull, Repository, Token};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Mode {
+    Calculate,
+    Publish,
+}
+
+#[derive(Deserialize)]
+struct Event {
+    pull_request: PreviewPull,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Success,
+    Failure,
+    Error,
+}
+
+impl State {
+    fn status(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Success => ("success", "PR title passes bumpthis lint"),
+            Self::Failure => ("failure", "Invalid PR title"),
+            Self::Error => ("error", "Unable to evaluate the PR preview"),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Report {
+    state: State,
+    summary: String,
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+fn forecast(pr: &PreviewPull, paths: Option<std::collections::BTreeSet<String>>) -> Report {
+    let complete = paths.is_some();
+    let paths = paths
+        .unwrap_or_default()
+        .into_iter()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    let repository = RepositoryArgs {
+        path: ".".into(),
+        config_source: None,
+        component: None,
+        maintenance: LineArgs {
+            branch: Some(pr.base.branch.clone()),
+            line: None,
+        },
+    };
+    let (state, summary) = match impact::preview(&repository, &pr.title, Some(&paths)) {
+        Err(err) if matches!(err.code, "lint.invalid_message" | "lint.unknown_type") =>
+            (State::Failure, "The title fails Conventional Commit lint. Edit it and the preview will refresh.".into()),
+        Err(err) => (State::Error, format!("Preview unavailable (<code>{}</code>).", escape(err.code))),
+        Ok(_) if !complete => (State::Success, "Title passes. Forecast unavailable because GitHub returned an incomplete changed-file list.".into()),
+        Ok(rows) if rows.is_empty() => (State::Success, "No configured component is affected.".into()),
+        Ok(rows) => {
+            let mut summary = String::new();
+            for row in rows {
+                let forecast = row.after_next_version.map_or_else(|| "No release pending".into(), |v| format!("next version {v} (title bump: {})", row.bump));
+                let line = format!("- <code>{}</code>: {forecast}", escape(&row.name));
+                if summary.len() + line.len() > 60000 {
+                    summary.push_str("\n… (additional components omitted)");
+                    break;
+                }
+                if !summary.is_empty() { summary.push('\n'); }
+                summary.push_str(&line);
+            }
+            (State::Success, summary)
+        }
+    };
+    Report { state, summary }
+}
+
+type Failure = Box<dyn std::error::Error>;
+
+fn append(key: &str, record: &str) -> Result<(), Failure> {
+    let path = std::env::var(key)?;
+    writeln!(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?,
+        "{record}"
+    )?;
+    Ok(())
+}
+
+fn execute(mode: Mode) -> Result<String, Failure> {
+    let event: Event = serde_json::from_slice(&fs::read(std::env::var("GITHUB_EVENT_PATH")?)?)?;
+    let pr = event.pull_request;
+    let server = std::env::var("GITHUB_SERVER_URL")?;
+    let host = server
+        .strip_prefix("https://")
+        .ok_or("Expected HTTPS GitHub server URL")?;
+    let github = GitHub::new(
+        Repository::new(host, &std::env::var("GITHUB_REPOSITORY")?)?,
+        Some(&std::env::var("GITHUB_API_URL")?),
+        Token::from_env(host)?,
+    )?;
+    match mode {
+        Mode::Calculate => {
+            let Some(live) = github.current_preview(&pr)? else {
+                return Ok("stale".into());
+            };
+            if bumpthis_git::head_commit(Path::new("."))?.as_deref() != Some(&live.base.sha) {
+                return Err("Checked-out revision differs from PR base".into());
+            }
+            let paths = github.preview_paths(&live)?;
+            if github.current_preview(&pr)?.is_none() {
+                return Ok("stale".into());
+            }
+            let report = forecast(&pr, paths);
+            append(
+                "GITHUB_OUTPUT",
+                &format!("report={}", serde_json::to_string(&report)?),
+            )?;
+            Ok("calculated".into())
+        }
+        Mode::Publish => {
+            let report: Report = serde_json::from_str(&std::env::var("PREVIEW_REPORT")?)?;
+            let (state, description) = report.state.status();
+            Ok(github.publish_preview(&pr, &report.summary, state, description)?)
+        }
+    }
+}
+
+pub fn run(mode: Mode, json: bool) -> Result<(), Diagnostic> {
+    let diagnostic = |e: Failure| {
+        Diagnostic::new(
+            "preview.failed",
+            e.to_string(),
+            "Check the GitHub Actions environment, base checkout and token permissions.",
+        )
+    };
+    let outcome = execute(mode).map_err(diagnostic)?;
+    let message = format!("PR preview: {outcome}");
+    append("GITHUB_STEP_SUMMARY", &message).map_err(diagnostic)?;
+    if json {
+        crate::output::success("pr-preview", serde_json::json!({"outcome":outcome}));
+    } else {
+        println!("{message}");
+    }
+    Ok(())
+}

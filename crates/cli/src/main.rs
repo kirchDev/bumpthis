@@ -12,6 +12,7 @@ mod lint;
 mod next;
 mod notes;
 mod output;
+mod pr_preview;
 mod prediction;
 mod release;
 mod release_pr;
@@ -40,6 +41,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Calculate or publish the current GitHub pull request preview.
+    PrPreview { mode: pr_preview::Mode },
     /// Run a quoted command from a CI adapter.
     #[command(hide = true)]
     CiRun {
@@ -132,6 +135,10 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
         }
     };
     match cli.command {
+        Some(Command::PrPreview { mode }) => match pr_preview::run(mode, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => failure("pr-preview", err, cli.json),
+        },
         Some(Command::CiRun { provider, command }) => {
             if runner.is_some() {
                 return failure("ci-run", ci_output::invalid_command(), cli.json);

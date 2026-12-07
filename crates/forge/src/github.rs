@@ -7,6 +7,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub mod preview;
 #[cfg(test)]
 mod tests;
 

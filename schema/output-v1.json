@@ -39,6 +39,16 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "pr-preview" },
+          "data": {
+            "type": "object",
+            "required": ["outcome"],
+            "properties": { "outcome": { "type": "string" } }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "init" },
           "data": {
             "type": "object",

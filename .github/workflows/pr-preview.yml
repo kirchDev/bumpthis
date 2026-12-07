@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   calculate:
-    # Configured after a CLI release containing the impact command is available.
+    # Configured after a CLI release containing the pr-preview command is available.
     if: vars.BUMPTHIS_CLI_VERSION != ''
     runs-on: ubuntu-latest
     permissions:
@@ -21,15 +21,6 @@ jobs:
     outputs:
       report: ${{ steps.calculate.outputs.report }}
     steps:
-      - name: Load the helper from the trusted workflow revision
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: helper
-          sparse-checkout: scripts/pr-preview.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
       - name: Read history at the PR base
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -48,7 +39,7 @@ jobs:
         working-directory: base
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 -I ../helper/scripts/pr-preview.py calculate
+        run: bumpthis pr-preview calculate
 
   publish:
     needs: calculate
@@ -59,16 +50,14 @@ jobs:
       pull-requests: write
       statuses: write
     steps:
-      - name: Load the publisher from the trusted workflow revision
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install the pinned CLI
+        uses: kirchDev/bumpthis@6bf6bfb61cbff8e8c395f63533bef60d1494eeb6
         with:
-          ref: ${{ github.workflow_sha }}
-          sparse-checkout: scripts/pr-preview.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
+          version: ${{ vars.BUMPTHIS_CLI_VERSION }}
+          command: --version
 
       - name: Deliver the current preview
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PREVIEW_REPORT: ${{ needs.calculate.outputs.report }}
-        run: python3 -I scripts/pr-preview.py publish
+        run: bumpthis pr-preview publish

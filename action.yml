@@ -4,14 +4,20 @@ inputs:
   asset-base-url:
     description: HTTPS directory containing one subdirectory per CLI release tag
     required: false
+  binary-path:
+    description: Path to an already built trusted CLI executable
+    required: false
   version:
     description: Exact bumpthis CLI release tag, including the v prefix
-    required: true
+    required: false
   command:
     description: CLI subcommand and optional arguments
     required: false
     default: next
 outputs:
+  result:
+    description: Successful release JSON document
+    value: ${{ steps.run.outputs.result }}
   pending:
     description: Whether next found a pending release
     value: ${{ steps.run.outputs.pending }}
@@ -28,6 +34,7 @@ runs:
       shell: bash
       env:
         BUMPTHIS_ASSET_BASE_URL: ${{ inputs.asset-base-url }}
+        BUMPTHIS_BINARY_PATH: ${{ inputs.binary-path }}
         BUMPTHIS_VERSION: ${{ inputs.version }}
         BUMPTHIS_COMMAND: ${{ inputs.command }}
-      run: python3 -I "${GITHUB_ACTION_PATH:-${FORGEJO_ACTION_PATH:-$GITEA_ACTION_PATH}}/scripts/github-action.py"
+      run: bash "${GITHUB_ACTION_PATH:-${FORGEJO_ACTION_PATH:-$GITEA_ACTION_PATH}}/scripts/action.sh"
