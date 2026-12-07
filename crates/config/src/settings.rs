@@ -215,7 +215,7 @@ pub(crate) struct Settings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     version_markers: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    version_files: Vec<VersionFile>,
+    pub(crate) version_files: Vec<VersionFile>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     version_drift_exclude: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

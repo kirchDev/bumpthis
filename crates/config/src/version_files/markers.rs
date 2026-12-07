@@ -40,6 +40,14 @@ fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
 }
 
 impl VersionFile {
+    pub(crate) fn has_literal(&self, source: &str) -> bool {
+        match self.updater {
+            Updater::KrmBlueprint => source.contains("cnrm/") && source.contains("/v"),
+            Updater::Python => super::ecosystems::literal(self, source).is_ok(),
+            _ => unreachable!(),
+        }
+    }
+
     fn replacements(
         &self,
         source: &str,
@@ -91,11 +99,21 @@ pub fn version_files_at_revision(
     root: &Path,
     head: &str,
 ) -> Result<BTreeMap<String, Vec<VersionFile>>, Diagnostic> {
-    let config = crate::parse(
-        root,
-        Some(head),
-        &read_root_files(root, head, &crate::NAMES)?,
-    )?;
+    let files = crate::revision_files(root, head, crate::foreign::NAMES)?;
+    if files.is_empty() {
+        let names = crate::discovery::ROOT_FILES
+            .iter()
+            .copied()
+            .filter(|name| *name == "go.mod" || super::presets::manifest(name).is_some())
+            .collect::<Vec<_>>();
+        if read_root_files(root, head, &names)?.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        return Ok(configured_files(&crate::discovery::at_revision(
+            root, head,
+        )?));
+    }
+    let config = crate::parse(root, Some(head), &files)?;
     Ok(configured_files(&config))
 }
 

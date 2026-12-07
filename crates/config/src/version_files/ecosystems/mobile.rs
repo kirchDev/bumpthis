@@ -87,7 +87,13 @@ pub(super) fn changes(file: &VersionFile, source: &str, version: &str) -> Result
                 .next()
                 .unwrap();
             let mut value = sdk.parse::<u64>().map_err(|_| "Invalid Expo SDK major.")?;
-            for (part, scale) in version.split('.').zip([1000, 100, 100]) {
+            for (part, scale) in version
+                .split('+')
+                .next()
+                .unwrap()
+                .split('.')
+                .zip([1000, 100, 100])
+            {
                 let part = part.parse::<u64>().map_err(|_| "Invalid Expo version.")?;
                 value = value
                     .checked_mul(scale)

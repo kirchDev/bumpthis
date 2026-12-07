@@ -798,3 +798,151 @@ fn release_me_maps_comment_mention_and_prerelease_labels() {
     assert_eq!(config.prerelease_labels["alpha"], "release: alpha");
     assert!(!config.prerelease_labels.contains_key("rc"));
 }
+
+#[test]
+fn ecosystem_presets_discover_and_import() {
+    for (kind, path, source, after, updater, selector) in [
+        (
+            "php",
+            "composer.json",
+            r#"{ "name": "vendor/widget", "version":"1.0.0" }"#,
+            r#"{ "name": "vendor/widget", "version":"2.3.4" }"#,
+            "json",
+            "$.version",
+        ),
+        (
+            "maven",
+            "pom.xml",
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><parent><version>8</version></parent><artifactId>widget</artifactId><version>1.0.0</version></project>"#,
+            r#"<project xmlns="http://maven.apache.org/POM/4.0.0"><parent><version>8</version></parent><artifactId>widget</artifactId><version>2.3.4</version></project>"#,
+            "xml",
+            "/*[local-name()='project']/*[local-name()='version']",
+        ),
+        (
+            "helm",
+            "Chart.yaml",
+            "name: widget\nversion: 1.0.0 # chart\nappVersion: 1.0.0\n",
+            "name: widget\nversion: 2.3.4 # chart\nappVersion: 1.0.0\n",
+            "yaml",
+            "$.version",
+        ),
+    ] {
+        let repo = Repository::new();
+        fs::write(repo.0.join(path), source).unwrap();
+        let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+        assert_eq!(config.components.len(), 1, "{path}");
+        fs::write(
+            repo.0.join("release-please-config.json"),
+            serde_json::json!({"release-type":kind}).to_string(),
+        )
+        .unwrap();
+        let imported = bumpthis_config::load_preview(&repo.0).unwrap().config;
+        assert_eq!(imported.version_files, config.version_files);
+        assert_eq!(imported.version_files[0].key.as_deref(), Some(selector));
+        ecosystem_fixture(path, updater, Some(selector), source, after);
+    }
+}
+
+#[test]
+fn ecosystem_release_me_files_preserve_keys_and_paths() {
+    let repo = Repository::new();
+    fs::write(repo.0.join("release-me.yaml"),"files:\n  - {path: chart/Chart.yaml, updater: helm}\ncomponents:\n  cli:\n    path: cmd\n    files:\n      - {path: cmd/version.go, updater: go, key: BuildVersion}\n").unwrap();
+    let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+    assert!(
+        config
+            .version_files
+            .iter()
+            .any(|f| f.path == "chart/Chart.yaml"
+                && f.updater == bumpthis_config::Updater::Yaml
+                && f.key.as_deref() == Some("$.version"))
+    );
+    assert!(
+        config
+            .version_files
+            .iter()
+            .any(|f| f.path == "cmd/version.go"
+                && f.updater == bumpthis_config::Updater::Go
+                && f.key.as_deref() == Some("BuildVersion"))
+    );
+}
+
+#[test]
+fn ecosystem_ambiguous_source_fails_before_edits() {
+    let repo = Repository::new();
+    fs::write(
+        repo.0.join("version.py"),
+        "__version__ = '1.0.0'\n__version__ = '1.1.0'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "fixture"]);
+    let path = "version.py";
+    let target = bumpthis_core::StableVersion::parse("2.3.4").unwrap();
+    let file = bumpthis_config::VersionFile {
+        path: path.into(),
+        updater: bumpthis_config::Updater::Python,
+        key: None,
+    };
+    let mut edits = Default::default();
+    let result = bumpthis_config::version_files::plan_version_files(
+        &repo.0,
+        "HEAD",
+        &[(path.into(), target)].into(),
+        &[(path.into(), vec![file])].into(),
+        &mut Default::default(),
+        &mut edits,
+    );
+    assert!(result.unwrap_err().message.contains("Ambiguous"));
+    assert!(edits.is_empty());
+}
+
+#[test]
+fn ecosystem_detection_pairs_mobile_and_go_manifests() {
+    for (files, name, path, key) in [
+        (
+            vec![
+                (
+                    "app.json",
+                    r#"{"expo":{"slug":"store-app","version":"1.0.0"}}"#,
+                ),
+                (
+                    "package.json",
+                    r#"{"name":"mobile","dependencies":{"expo":"~54.0.0"}}"#,
+                ),
+            ],
+            "mobile",
+            "app.json",
+            Some("~54.0.0"),
+        ),
+        (
+            vec![(
+                "sfdx-project.json",
+                r#"{"packageDirectories":[{"package":"widgets","default":true,"versionNumber":"1.0.0.NEXT"}]}"#,
+            )],
+            "widgets",
+            "sfdx-project.json",
+            None,
+        ),
+        (
+            vec![
+                ("go.mod", "module example.com/cli\n"),
+                ("version.go", "package cli\nconst Version = \"1.0.0\"\n"),
+            ],
+            "example.com/cli",
+            "version.go",
+            Some("Version"),
+        ),
+    ] {
+        let repo = Repository::new();
+        for (file, source) in files {
+            fs::write(repo.0.join(file), source).unwrap();
+        }
+        let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+        assert!(config.components.contains_key(name), "{name}");
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-qm", "fixture"]);
+        let targets =
+            bumpthis_config::version_files::version_files_at_revision(&repo.0, "HEAD").unwrap();
+        assert_eq!(targets[path][0].key.as_deref(), key);
+    }
+}

@@ -105,7 +105,12 @@ pub(super) fn replacements(file: &VersionFile, source: &str, version: &str) -> R
                 r#"(?m)^version:[ \t]*["']?(<version>)["']?[ \t]*(?:#.*)?\r?$"#,
             )?;
             let old = &source[span.clone()];
-            let new = if let Some((base, build)) = old.split_once('+') {
+            let new = if let Some((_, build)) = version.split_once('+') {
+                build
+                    .parse::<u64>()
+                    .map_err(|_| "Expected a numeric Dart build number.")?;
+                version.to_owned()
+            } else if let Some((base, build)) = old.split_once('+') {
                 if base == version {
                     old.to_owned()
                 } else {

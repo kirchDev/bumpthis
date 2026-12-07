@@ -13,13 +13,13 @@ pub(super) fn import(
     root: &Path,
     revision: Option<&str>,
 ) -> Result<Config, Diagnostic> {
-    let source: Map<String, Value> =
+    let mut source: Map<String, Value> =
         serde_yaml_ng::from_str(text).map_err(|e| invalid(SOURCE, e))?;
     let locked = source
         .get("versioning")
         .is_some_and(|mode| mode == "locked");
+    let mut ecosystem_files = take_ecosystem_files(&mut source)?;
     let mut findings = Vec::new();
-    let mut source = source;
     let mention = source
         .remove("comment-mention")
         .unwrap_or_else(|| "@release-me".into());
@@ -61,7 +61,9 @@ pub(super) fn import(
         let mut components = Map::new();
         for (name, value) in object(SOURCE, "components", value)? {
             let path = format!("components.{name}");
-            let entry = object(SOURCE, &path, value)?;
+            let mut settings = object(SOURCE, &path, value)?.clone();
+            ecosystem_files.extend(take_ecosystem_files(&mut settings)?);
+            let entry = &settings;
             let mut component = translate(
                 entry,
                 Some(name),
@@ -135,6 +137,7 @@ pub(super) fn import(
     let mut config = settings
         .resolve()
         .map_err(|e| e.at(Location::File(SOURCE.into())))?;
+    config.version_files.extend(ecosystem_files);
     if locked
         && config.components.len() > 1
         && let Some(commit) = revision
@@ -313,4 +316,65 @@ fn effect(key: &str, value: &Value) -> Effect {
         ),
         _ => Effect::Unknown,
     }
+}
+
+fn take_ecosystem_files(
+    settings: &mut Map<String, Value>,
+) -> Result<Vec<crate::VersionFile>, Diagnostic> {
+    let Some(entries) = settings.get_mut("files").and_then(Value::as_array_mut) else {
+        return Ok(Vec::new());
+    };
+    let mut files = Vec::new();
+    let mut other = Vec::new();
+    for entry in std::mem::take(entries) {
+        use crate::Updater::*;
+        let kind = entry.get("updater").and_then(Value::as_str);
+        let updater = match kind {
+            Some("helm") => Yaml,
+            Some("go") => Go,
+            Some("gemfile-lock") => GemfileLock,
+            Some("python") => Python,
+            Some("ruby") => Ruby,
+            Some("elixir") => Elixir,
+            Some("ocaml") => Ocaml,
+            Some("r") => R,
+            Some("bazel") => Bazel,
+            Some("terraform-module") => TerraformModule,
+            Some("krm-blueprint") => KrmBlueprint,
+            Some("sfdx") => Sfdx,
+            Some("expo") => Expo,
+            Some("dart") => Dart,
+            _ => {
+                other.push(entry);
+                continue;
+            }
+        };
+        let path = entry
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(SOURCE, "files: missing path"))?;
+        let key = entry.get("key").and_then(Value::as_str);
+        let needs_key = matches!(updater, Go | Expo | GemfileLock);
+        if needs_key && key.is_none_or(str::is_empty) {
+            return Err(invalid(SOURCE, format!("{path}: missing updater key")));
+        }
+        if !needs_key && entry.get("key").is_some() {
+            return Err(invalid(SOURCE, format!("{path}: unexpected updater key")));
+        }
+        files.push(crate::version_files::presets::file(
+            path.into(),
+            updater,
+            if updater == Yaml {
+                Some("$.version")
+            } else {
+                key
+            },
+        ));
+    }
+    if other.is_empty() {
+        settings.remove("files");
+    } else {
+        *entries = other;
+    }
+    Ok(files)
 }
