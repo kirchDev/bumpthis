@@ -55,11 +55,23 @@
           "command": { "const": "release" },
           "data": {
             "type": "object",
-            "required": ["number", "commit", "tags"],
+            "required": ["number", "commit", "tags", "releases"],
             "properties": {
               "number": { "type": "integer" },
               "commit": { "type": "string" },
               "tags": { "type": "array", "items": { "type": "string" } },
+              "releases": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["component", "version", "tag"],
+                  "properties": {
+                    "component": { "type": "string" },
+                    "version": { "type": "string" },
+                    "tag": { "type": "string" }
+                  }
+                }
+              },
               "notifications": {
                 "type": "object",
                 "additionalProperties": {

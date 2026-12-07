@@ -434,3 +434,27 @@ fn writes_runner_outputs_from_the_prediction() {
         }
     }
 }
+
+#[test]
+fn ci_runner_preserves_quoted_arguments_and_command_status() {
+    let repo = Repo::new();
+    for (command, status) in [
+        ("lint 'feat: search for files'", 0),
+        ("lint 'bad title'", 1),
+        (" ", 2),
+        ("next --component missing", 2),
+    ] {
+        assert_eq!(
+            repo.run("ci-run", &["gitlab", "--", command]).status.code(),
+            Some(status)
+        );
+        assert!(!repo.0.join(".bumpthis-gitlab.env").exists());
+    }
+    let out = repo.run("ci-run", &["gitlab", "--", "--json next"]);
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["command"],
+        "next"
+    );
+    assert!(repo.0.join(".bumpthis-gitlab.env").exists());
+}
