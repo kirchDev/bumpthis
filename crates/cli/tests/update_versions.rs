@@ -1275,3 +1275,40 @@ fn mobile_gradle_project_versions_support_groovy_and_kotlin() {
         "version = \"1.1.0\""
     );
 }
+
+#[test]
+fn mixed_ecosystem_roots_keep_the_existing_npm_component() {
+    for (path, body) in [
+        (
+            "composer.json",
+            r#"{"name":"vendor/app","version":"1.0.0"}"#,
+        ),
+        ("go.mod", "module example.com/cli\n"),
+        (
+            "sfdx-project.json",
+            r#"{"packageDirectories":[{"package":"widgets","default":true,"versionNumber":"1.0.0.NEXT"}]}"#,
+        ),
+    ] {
+        let repo = repository(&[
+            ("package.json", r#"{"name":"frontend","version":"1.0.0"}"#),
+            (path, body),
+        ]);
+        let components = repo.run("components", &[]);
+        assert!(
+            components.status.success(),
+            "{}",
+            String::from_utf8_lossy(&components.stderr)
+        );
+        assert!(String::from_utf8_lossy(&components.stdout).contains("frontend"));
+        let update = repo.run("update-versions", &["package.json=2.3.4"]);
+        assert!(
+            update.status.success(),
+            "{}",
+            String::from_utf8_lossy(&update.stderr)
+        );
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            "package.json"
+        );
+    }
+}

@@ -396,18 +396,41 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
         .transpose()?
         .and_then(|c| c.workspace.package)
         .and_then(|p| p.version);
-    for (path, file) in files {
+    let established = |path: &str| {
+        matches!(
+            path.rsplit('/').next(),
+            Some("package.json" | "Cargo.toml" | "pyproject.toml")
+        )
+    };
+    let mut manifests: Vec<_> = files.iter().collect();
+    manifests.sort_by_key(|(path, _)| !established(path));
+    for (path, file) in manifests {
         let manifest = Path::new(path);
+        let parent = manifest.parent().unwrap();
+        let directory = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        // A second ecosystem may be tooling for an already identified package.
+        // Expo's app.json supplies additional version fields for its npm package.
+        if !established(path)
+            && path != "app.json"
+            && roots
+                .get(directory)
+                .is_some_and(|(_, owner): &(String, &String)| established(owner))
+        {
+            continue;
+        }
         let text = source(path, file)?;
-        if path == "version.go" && files.contains_key("go.mod") {
+        if path == "go.mod" && files.contains_key("version.go") {
             config
                 .version_files
                 .push(crate::version_files::presets::file(
-                    path.clone(),
+                    "version.go".into(),
                     crate::Updater::Go,
                     Some("Version"),
                 ));
-            continue;
         }
         let package: Option<Package> = match manifest.file_name().and_then(|n| n.to_str()) {
             Some("package.json") => Some(serde_json::from_str(text).map_err(|e| invalid(path, e))?),
@@ -470,12 +493,6 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
                 config.version_files.push(file);
             }
         }
-        let parent = manifest.parent().unwrap();
-        let directory = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
         if let Some((other_name, other_path)) = roots.insert(directory, (name.clone(), path))
             && other_name != name
         {
