@@ -208,7 +208,10 @@ fn offline_entries_credit_authors_and_link_commits_and_closing_references() {
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let markdown = doc["data"]["markdown"].as_str().unwrap();
     assert!(markdown.contains("Tester"));
-    assert!(markdown.contains(&format!("https://gitlab.com/team/demo/-/commit/{id}")));
+    assert!(markdown.contains(&format!(
+        "([{}](https://gitlab.com/team/demo/-/commit/{id}))",
+        &id[..7]
+    )));
     assert!(markdown.contains("[#4](https://gitlab.com/team/demo/-/issues/4)"));
     assert!(markdown.contains("[#6](https://gitlab.com/team/demo/-/issues/6)"));
     assert!(markdown.contains("[#14](https://gitlab.com/team/demo/-/issues/14)"));
@@ -275,4 +278,19 @@ fn gitlab_closing_clauses_only_link_issues_in_the_remote_project() {
             "[#{id}](https://gitlab.com/team/tools/demo/-/issues/{id})"
         )));
     }
+}
+
+#[test]
+fn squashed_pull_request_titles_render_like_commit_headers() {
+    let repo = Repo::new();
+    repo.commit("feat(search): find matches (#3)");
+    repo.commit("fix: skip stale matches (#4)");
+    let out = repo.run("changelog", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        doc["data"]["markdown"],
+        "# 0.1.0\n\n## Features\n\n- **search:** find matches\n\n## Bug fixes\n\n- skip stale matches\n"
+    );
+    assert_eq!(doc["data"]["entries"][0]["scope"], "search");
 }

@@ -3,7 +3,7 @@ use crate::{
     parse::{parse_checked, valid_type},
 };
 
-const TYPES: [&str; 11] = [
+pub(crate) const TYPES: [&str; 11] = [
     "build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test",
 ];
 

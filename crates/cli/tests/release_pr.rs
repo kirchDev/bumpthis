@@ -563,17 +563,19 @@ suite = ["cli", "lib"]
         let stored = repo.0.join("pull-body");
         let body = || -> String { serde_json::from_slice(&fs::read(&stored).unwrap()).unwrap() };
 
+        let footer =
+            "\n\n---\n\nManaged by [bumpthis](https://github.com/kirchDev/bumpthis) for main.";
         change("api", "feat: list widgets");
         let out = release(&repo, &path);
         assert!(out.status.success(), "{out:?}");
         let first = body();
         assert!(
-            first.starts_with("Managed by bumpthis for main.\n\n# api 0.1.0 (2026-02-03)\n"),
+            first.starts_with("# api 0.1.0 (2026-02-03)\n") && first.ends_with(footer),
             "{first}"
         );
         assert!(first.contains("list widgets") && !first.contains("# web"));
 
-        // A refresh replaces the text below the first line, including edits.
+        // A refresh replaces the text around the managed line, including edits.
         change("web", "feat: show widgets");
         fs::write(&stored, json!(format!("{first}\n\nedited")).to_string()).unwrap();
         let out = release(&repo, &path);
@@ -589,8 +591,14 @@ suite = ["cli", "lib"]
         fs::write(&stored, json!("Someone else's text").to_string()).unwrap();
         let out = release(&repo, &path);
         assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("first line of its body"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("\"Managed by\" line"));
         assert_eq!(body(), "Someone else's text");
+
+        // The plain sentence of older PRs is recognised and replaced.
+        fs::write(&stored, json!("Managed by bumpthis for main.").to_string()).unwrap();
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(body(), refreshed);
     }
 
     #[test]

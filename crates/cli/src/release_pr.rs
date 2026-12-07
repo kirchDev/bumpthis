@@ -150,20 +150,21 @@ fn today() -> Result<String, Diagnostic> {
 const BODY_LIMIT: usize = 30_000;
 
 fn pull_body(marker: &str, notes: &[String]) -> String {
-    let mut body = format!("{marker}\n");
-    let mut length = body.chars().count();
+    let mut body = String::new();
+    let mut length = 0;
     for line in notes.join("\n").lines() {
         length += line.chars().count() + 1;
         if length > BODY_LIMIT {
             body.push_str(
-                "\n\nThe changelog files in this pull request contain the remaining entries.",
+                "\nThe changelog files in this pull request contain the remaining entries.\n",
             );
             break;
         }
-        body.push('\n');
         body.push_str(line);
+        body.push('\n');
     }
-    body.trim_end().to_owned()
+    // The blank line keeps the rule from turning the last entry into a heading.
+    format!("{}\n\n---\n\n{marker}", body.trim_end())
 }
 
 enum PullObservation {
@@ -261,7 +262,7 @@ pub(crate) fn reconcile(
             && (pr.title != title || !bumpthis_forge::is_managed_body(&pr.body, &base))
         {
             return Err(forge_error(Error::Invalid(
-                "Unrecognised manual edit to the managed pull request. Restore its title and the first line of its body before retrying.",
+                "Unrecognised manual edit to the managed pull request. Restore its title and the \"Managed by\" line in its body before retrying.",
             )));
         }
         let config = bumpthis_config::load_at_revision(snapshot.path(), snapshot.target.as_str())?;
@@ -433,11 +434,11 @@ mod tests {
             [entry.as_str(); 400].join("\n")
         )];
         let body = pull_body("Managed.", &notes);
-        assert!(body.starts_with("Managed.\n\n# 1.0.0 (2026-02-03)\n\n- ä"));
+        assert!(body.starts_with("# 1.0.0 (2026-02-03)\n\n- ä"));
         assert!(body.chars().count() < BODY_LIMIT + 100);
+        let body = body.strip_suffix("\n\n---\n\nManaged.").unwrap();
         let (entries, hint) = body.rsplit_once("\n\n").unwrap();
         assert!(entries.ends_with(&entry));
         assert!(hint.contains("remaining entries"));
-        assert!(!pull_body("Managed.", &notes[..0]).contains('\n'));
     }
 }

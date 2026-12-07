@@ -46,7 +46,7 @@ fn merge_notes_use_the_pr_title_and_only_surviving_member_bumps() {
         let entries = notes["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 2);
         let group = entries.iter().find(|e| e["pullRequest"] == 17).unwrap();
-        assert_eq!(group["subject"], "feat!: Search overhaul");
+        assert_eq!(group["subject"], "Search overhaul");
         assert_eq!(group["section"], section);
         assert!(entries.iter().any(|e| e["subject"] == "standalone"));
     }
@@ -175,7 +175,7 @@ printf '%s\n200' "$FIXTURE"
             if command == "changelog" {
                 assert_eq!(online["entries"].as_array().unwrap().len(), count);
                 if count == 1 {
-                    assert_eq!(online["entries"][0]["subject"], "fix!: PR title");
+                    assert_eq!(online["entries"][0]["subject"], "PR title");
                     assert_eq!(online["entries"][0]["section"], "Features");
                     assert_eq!(online["entries"][0]["author"], "@tester");
                     assert_eq!(
@@ -229,7 +229,7 @@ printf '%s\n200' "$FIXTURE"
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     let entries = doc["data"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["subject"], "fix!: PR title");
+    assert_eq!(entries[0]["subject"], "PR title");
 }
 
 #[test]
