@@ -190,8 +190,12 @@ impl Forge for GitHub {
         if pulls {
             available.push(Capability::PullRequestMetadata);
         }
-        // Installation tokens may omit permissions. GitHub authorizes each write.
-        if !access.archived && !access.disabled && access.permissions.is_none_or(|p| p.push) {
+        // `permissions` is a user's role. Actions and App installation tokens have
+        // none and can report `push: false` despite write access, so GitHub
+        // authorizes each of their writes.
+        let role_allows =
+            self.api.token.secret.starts_with("ghs_") || access.permissions.is_none_or(|p| p.push);
+        if !access.archived && !access.disabled && role_allows {
             available.extend([Capability::ManagedBranch, Capability::ReleaseCreate]);
             if pulls {
                 available.push(Capability::ManagedPullRequest);
