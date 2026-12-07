@@ -303,6 +303,16 @@ impl<'a> Drafts<'a> {
         tag: &Tag,
         target: &ObjectId,
     ) -> Result<ConfirmedRelease, Error> {
+        self.finish_with_visibility(release, tag, target, false)
+    }
+
+    pub fn finish_with_visibility(
+        &self,
+        release: &DraftRelease,
+        tag: &Tag,
+        target: &ObjectId,
+        keep_draft: bool,
+    ) -> Result<ConfirmedRelease, Error> {
         if !self.forge.tag_at(tag, target)? {
             return Err(Error::Invalid("Verified release tag disappeared"));
         }
@@ -327,6 +337,12 @@ impl<'a> Drafts<'a> {
         if current.draft {
             if !release.draft {
                 return Err(Error::Invalid("Published release is now a draft"));
+            }
+            if keep_draft {
+                return Ok(ConfirmedRelease {
+                    created: false,
+                    notes_url: current.html_url,
+                });
             }
             let patched = self
                 .api

@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 #[serde(default, rename_all = "kebab-case")]
 struct Package {
     component: Option<String>,
+    draft: Option<bool>,
     release_as: Option<String>,
     package_name: Option<String>,
     tag_separator: Option<String>,
@@ -71,7 +72,9 @@ fn unmapped(settings: &Map<String, Value>, package: Option<(&str, &str)>) -> Vec
         .iter()
         .filter_map(|(key, value)| {
             let effect = match key.as_str() {
-                "changelog-sections"
+                "signoff" if package.is_none() => return None,
+                "draft"
+                | "changelog-sections"
                 | "include-commit-authors"
                 | "date-format"
                 | "component"
@@ -89,7 +92,6 @@ fn unmapped(settings: &Map<String, Value>, package: Option<(&str, &str)>) -> Vec
                 }
                 "$schema"
                 | "changelog-path"
-                | "draft"
                 | "draft-pull-request"
                 | "pull-request-title-pattern"
                 | "pull-request-header"
@@ -147,6 +149,13 @@ pub(super) fn import(files: &Files) -> Result<Config, Diagnostic> {
     }
     let mut findings = unmapped(&defaults, None);
     let mut settings = Settings::default();
+    settings.draft = serde_json::from_value(defaults.get("draft").cloned().unwrap_or(false.into()))
+        .map_err(|e| invalid(source, format!("draft: {e}")))?;
+    settings.signoff = defaults
+        .get("signoff")
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|e| invalid(source, format!("signoff: {e}")))?;
     settings.changelog = changelog(&defaults, None, &mut findings)?;
     for (path, overrides) in packages {
         let mut effective = defaults.clone();
@@ -174,6 +183,8 @@ pub(super) fn import(files: &Files) -> Result<Config, Diagnostic> {
         }
         template.push_str("{version}");
         let component = ComponentSettings {
+            draft: package.draft,
+            major_tag: None,
             initial_version: None,
             release_as: package.release_as.filter(|s| !s.is_empty()),
             changelog: changelog(&overrides, Some((&path, &name)), &mut findings)?,

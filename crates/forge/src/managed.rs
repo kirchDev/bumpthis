@@ -164,13 +164,21 @@ fn checked(cmd: &mut Command) -> Result<String, Error> {
     stdout(cmd.output().map_err(|_| Error::Transport)?)
 }
 
-fn managed_message(base: &Branch, tree: &str, promotion: Option<u64>) -> String {
+fn managed_message(
+    base: &Branch,
+    tree: &str,
+    promotion: Option<u64>,
+    signoff: Option<&str>,
+) -> String {
     let mut message = format!(
         "chore: prepare release for {}\n\nBumpthis-Tree: {tree}",
         base.as_str()
     );
     if let Some(number) = promotion {
         message.push_str(&format!("\nBumpthis-Promote: {number}"));
+    }
+    if let Some(identity) = signoff {
+        message.push_str(&format!("\nSigned-off-by: {identity}"));
     }
     message
 }
@@ -181,10 +189,11 @@ fn managed_commit(
     tree: &str,
     parent: &str,
     promotion: Option<u64>,
+    signoff: Option<&str>,
 ) -> Result<ObjectId, Error> {
     let timestamp = checked(git(dir).args(["show", "-s", "--format=%ct", parent]))?;
     let date = format!("@{} +0000", timestamp.trim_end());
-    let message = managed_message(base, tree, promotion);
+    let message = managed_message(base, tree, promotion, signoff);
     let id = checked(
         git(dir)
             .env("GIT_AUTHOR_DATE", &date)
@@ -201,8 +210,12 @@ fn managed_parent(
     head: &ObjectId,
 ) -> Result<(ObjectId, Option<u64>), Error> {
     let body = checked(git(dir).args(["show", "-s", "--format=%B", head.as_str()]))?;
-    let promotion = body
-        .trim_end()
+    let body = body.trim_end_matches('\n');
+    let (trailers, signoff) = body
+        .rsplit_once("\nSigned-off-by: ")
+        .filter(|(_, value)| !value.is_empty() && !value.contains(char::is_control))
+        .map_or((body, None), |(before, identity)| (before, Some(identity)));
+    let promotion = trailers
         .lines()
         .last()
         .and_then(|line| line.strip_prefix("Bumpthis-Promote: "))
@@ -211,10 +224,10 @@ fn managed_parent(
     let fields: Vec<_> = info.split_whitespace().collect();
     if let [tree, parent] = fields.as_slice() {
         let recognized = if let Some(api) = remote.actions_api {
-            body.trim_end_matches('\n') == managed_message(base, tree, promotion)
+            body.trim_end_matches('\n') == managed_message(base, tree, promotion, signoff)
                 && actions::verified_head(api, head)?
         } else {
-            managed_commit(dir, base, tree, parent, promotion)? == *head
+            managed_commit(dir, base, tree, parent, promotion, signoff)? == *head
         };
         if recognized {
             return Ok((ObjectId::new(parent)?, promotion));
@@ -368,6 +381,7 @@ impl ReleaseSnapshot {
             tree.as_str(),
             self.target.as_str(),
             promotion,
+            None,
         )
     }
 

@@ -194,6 +194,9 @@ fn translate(
                 native.insert("changelog-sections".into(), sections.into());
                 continue;
             }
+            "github-release-draft" => "draft",
+            "major-tag" => "major-tag",
+            "signoff" if component.is_none() => "signoff",
             "initial-version" => "initial-version",
             "bump-minor-pre-major" => "breaking-as-minor-before-one",
             "bump-patch-for-minor-pre-major" => "feature-as-patch-before-one",

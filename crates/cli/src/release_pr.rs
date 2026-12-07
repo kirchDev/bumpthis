@@ -243,16 +243,16 @@ pub(crate) fn reconcile(
                 "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
             )));
         }
-        let edits = if let Some(number) = promote {
-            crate::release::promotion::plan(
+        let (edits, signoff) = if let Some(number) = promote {
+            let promotion = crate::release::promotion::plan(
                 client.as_ref(),
                 &base,
                 number,
                 &snapshot.target,
                 &date,
                 Some(&args.workspace_owner),
-            )?
-            .edits
+            )?;
+            (promotion.edits, promotion.signoff)
         } else {
             let mut plan =
                 plan::Plan::load(&snapshot, base.as_str(), &date, args.prerelease.as_ref())?;
@@ -270,7 +270,11 @@ pub(crate) fn reconcile(
                     _ => continue,
                 }
             }
-            plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?
+            let signoff = plan.config.signoff.clone();
+            (
+                plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?,
+                signoff,
+            )
         };
         let (state, number, expected) = if edits.is_empty() {
             if !snapshot
@@ -299,7 +303,7 @@ pub(crate) fn reconcile(
             }
         } else {
             let commit = remote
-                .prepare_commit(&snapshot, &edits, promote)
+                .prepare_commit_with_signoff(&snapshot, &edits, promote, signoff.as_deref())
                 .map_err(forge_error)?;
             if !snapshot.publish(&remote, &commit).map_err(forge_error)? {
                 continue;

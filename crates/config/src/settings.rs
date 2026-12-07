@@ -46,6 +46,9 @@ pub enum Updater {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub draft: bool,
+    pub major_tag: bool,
+    pub signoff: Option<String>,
     pub changelog: ChangelogOptions,
     pub verification: Verification,
     pub notifications: BTreeMap<String, NotificationService>,
@@ -80,6 +83,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             changelog: ChangelogOptions::default(),
+            draft: false,
+            major_tag: false,
+            signoff: None,
             verification: Verification::default(),
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
@@ -130,6 +136,8 @@ pub enum Registry {
 
 #[derive(Clone, Debug)]
 pub struct Component {
+    pub draft: bool,
+    pub major_tag: bool,
     pub initial_version: Option<StableVersion>,
     pub name: String,
     pub release_as: Option<StableVersion>,
@@ -161,6 +169,12 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    #[serde(skip_serializing_if = "is_default")]
+    pub(super) draft: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    major_tag: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) signoff: Option<String>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
     #[serde(skip_serializing_if = "is_default")]
@@ -205,6 +219,10 @@ pub(crate) struct Settings {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct ComponentSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) draft: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) major_tag: Option<bool>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -271,6 +289,9 @@ impl Settings {
     /// Discovery and declarative imports supply release defaults and named components.
     pub(super) fn from_import(config: &Config) -> Self {
         Self {
+            draft: config.draft,
+            major_tag: config.major_tag,
+            signoff: config.signoff.clone(),
             include_empty_commits: config.include_empty_commits,
             linked_groups: config.linked_groups.clone(),
             version_files: config.version_files.clone(),
@@ -288,6 +309,8 @@ impl Settings {
                     (
                         name.clone(),
                         ComponentSettings {
+                            draft: (c.draft != config.draft).then_some(c.draft),
+                            major_tag: (c.major_tag != config.major_tag).then_some(c.major_tag),
                             initial_version: c.initial_version.as_ref().map(ToString::to_string),
                             release_as: c.release_as.as_ref().map(ToString::to_string),
                             changelog: c.changelog.clone(),
@@ -326,7 +349,32 @@ impl Settings {
             }
         }
         crate::changelog::validate(&self.changelog)?;
+        let signoff = self.signoff.filter(|value| !value.is_empty());
+        if let Some(identity) = &signoff {
+            let valid = identity
+                .strip_suffix('>')
+                .and_then(|s| s.rsplit_once(" <"))
+                .is_some_and(|(name, email)| {
+                    !name.trim().is_empty()
+                        && !name.contains(['<', '>'])
+                        && !email.contains(['<', '>'])
+                        && !email.contains(char::is_whitespace)
+                        && email
+                            .split_once('@')
+                            .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty())
+                });
+            if !valid || identity.contains(char::is_control) {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    "Invalid signoff identity.",
+                    "Set signoff to a single Name <email> identity.",
+                ));
+            }
+        }
         let mut config = Config {
+            signoff,
+            draft: self.draft,
+            major_tag: self.major_tag,
             release_as: release_as(self.release_as.as_deref())?,
             changelog: self.changelog,
             verification: self.verification,
@@ -440,6 +488,8 @@ impl Settings {
             config.components.insert(
                 name.clone(),
                 Component {
+                    draft: component.draft.unwrap_or(config.draft),
+                    major_tag: component.major_tag.unwrap_or(config.major_tag),
                     initial_version,
                     name,
                     release_as: release_as(component.release_as.as_deref())?,

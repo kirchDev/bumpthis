@@ -39,8 +39,8 @@ pub(super) fn reconcile(
     let section = &publication.section;
     let prerelease = section.version.candidate_base().is_some();
     let artifacts = policy.artifacts.get(&publication.name);
-    let drafts = artifacts
-        .map(|_| client.drafts())
+    let drafts = (publication.draft || artifacts.is_some())
+        .then(|| client.drafts())
         .transpose()
         .map_err(forge_error)?;
     let key = policy
@@ -69,7 +69,7 @@ pub(super) fn reconcile(
             mode = PublicationMode::PublishTagged;
         }
     }
-    let (Some(drafts), Some(names)) = (drafts, artifacts) else {
+    let Some(drafts) = drafts else {
         let record = client
             .reconcile_version(tag, &repo.commit, &section.markdown, prerelease, mode)
             .map_err(forge_error)?;
@@ -81,6 +81,12 @@ pub(super) fn reconcile(
     let release = drafts
         .stage(tag, &repo.commit, &section.markdown, prerelease, mode)
         .map_err(forge_error)?;
+    let Some(names) = artifacts else {
+        verify_tag(false)?;
+        return drafts
+            .finish_with_visibility(&release, tag, &repo.commit, publication.draft)
+            .map_err(forge_error);
+    };
     let work = repo.path().join(".git").join("bumpthis-evidence");
     fs::create_dir_all(&work).map_err(|_| error("Cannot prepare private evidence directory."))?;
     let inputs = if mode == PublicationMode::VerifyOnly {
@@ -102,7 +108,7 @@ pub(super) fn reconcile(
     verify_tag(false)?;
     evidence
         .drafts
-        .finish(&evidence.release, tag, &repo.commit)
+        .finish_with_visibility(&evidence.release, tag, &repo.commit, publication.draft)
         .map_err(forge_error)
 }
 

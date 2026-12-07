@@ -74,7 +74,7 @@ pub(crate) fn destinations(config: &Config) -> Result<BTreeMap<String, String>, 
 }
 
 pub(crate) struct Plan {
-    config: Config,
+    pub(super) config: Config,
     pub predictions: BTreeMap<String, Prediction>,
 }
 

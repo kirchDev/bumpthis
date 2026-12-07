@@ -588,6 +588,38 @@ tag-template = "v{{version}}"
     }
 
     #[test]
+    fn keeps_drafts_and_moves_only_the_major_alias_on_stable_release() {
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::Squash,
+            "draft = true\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'",
+        );
+        let commit = pull["merge_commit_sha"].as_str().unwrap();
+        let head = pull["head"]["sha"].as_str().unwrap();
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", head])
+                .ends_with("Signed-off-by: Release Bot <bot@example.org>")
+        );
+        repo.git(&["tag", "v0", &format!("{commit}^")]);
+        for _ in 0..2 {
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            for (tag, alias) in [("v0.1.0", "v0"), ("lib-v0.1.0", "lib-v0")] {
+                let record: Value = serde_json::from_slice(
+                    &fs::read(repo.0.join(format!("release-{tag}"))).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(record["draft"], true);
+                assert_eq!(repo.git(&["rev-parse", alias]), commit);
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                    commit
+                );
+            }
+        }
+        assert!(repo.git(&["tag", "-l", "v0.1"]).is_empty());
+    }
+
+    #[test]
     fn draft_waits_for_verified_artifacts_and_reuses_uploaded_evidence() {
         let (repo, path, pull) = merged_packages(
             MergeMethod::Squash,
@@ -932,7 +964,7 @@ notifications = { team = "slack" }"#,
         fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
         fs::write(
             repo.0.join("bumpthis.toml"),
-            "changelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+            "major-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
         )
         .unwrap();
         repo.git(&["add", "."]);
@@ -1016,6 +1048,7 @@ notifications = { team = "slack" }"#,
             );
             if !advance_before_merge {
                 assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), integrated);
+                assert_eq!(repo.git(&["rev-parse", "v0"]), integrated);
                 assert_ne!(integrated, candidate["merge_commit_sha"].as_str().unwrap());
                 assert!(publish_with(&repo, &path, "18", &options).status.success());
             } else {
