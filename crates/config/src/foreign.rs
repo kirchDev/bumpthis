@@ -233,7 +233,6 @@ enum Effect {
     DefaultAnalysis,
     Plugins,
     Unknown,
-    Unsupported(&'static str),
 }
 
 impl Unmapped {
@@ -252,7 +251,6 @@ impl Unmapped {
                 "uses the default commit analyzer without custom release rules".into()
             }
             Effect::Presentation(ref reason) => reason.clone(),
-            Effect::Unsupported(reason) => reason.into(),
             Effect::Unknown => "unsupported setting could change the predicted version".into(),
             Effect::Plugins => {
                 let names: Vec<_> = value
@@ -300,6 +298,7 @@ impl Config {
         let group = component.and_then(|selected| {
             self.linked_groups
                 .values()
+                .chain(self.version_families.values())
                 .find(|members| members.iter().any(|name| name == selected))
         });
         if let Some(blocker) = self.unmapped.iter().find(|item| {

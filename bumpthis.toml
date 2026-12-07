@@ -2,6 +2,18 @@
 bump-dependents = true
 changelog-commit-links = true
 
+# Released crates take the next version of one shared line. The others keep theirs.
+[version-families]
+workspace = [
+  "bumpthis",
+  "bumpthis-config",
+  "bumpthis-core",
+  "bumpthis-forge",
+  "bumpthis-git",
+  "bumpthis-mcp",
+  "bumpthis-playground"
+]
+
 [components.bumpthis]
 path = "crates/cli"
 tag-template = "v{version}"

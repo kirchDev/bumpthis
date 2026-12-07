@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bumpthis_config::Config;
-use bumpthis_core::Diagnostic;
+use bumpthis_core::{Diagnostic, StableVersion};
 use bumpthis_git::TagFormat;
 use serde::Serialize;
 
@@ -30,6 +30,24 @@ pub fn validate_baselines<'a>(
     Ok(())
 }
 
+/// The highest last release in each version family, by member.
+pub fn family_baselines<'c, 'v>(
+    config: &'c Config,
+    last: impl Fn(&str) -> Option<&'v StableVersion>,
+) -> BTreeMap<&'c str, StableVersion> {
+    let mut baselines = BTreeMap::new();
+    for members in config.version_families.values() {
+        let highest = members
+            .iter()
+            .filter_map(|name| last(name))
+            .max_by(|a, b| a.precedence(b));
+        if let Some(highest) = highest {
+            baselines.extend(members.iter().map(|name| (name.as_str(), highest.clone())));
+        }
+    }
+    baselines
+}
+
 pub(super) fn apply(
     path: &std::path::Path,
     config: &Config,
@@ -45,11 +63,27 @@ pub(super) fn apply(
                 .as_ref()
                 .map(|r| r.version.as_str())
         })?;
+    }
+    let groups = config
+        .linked_groups
+        .values()
+        .map(|all| (all, all.iter().collect::<Vec<_>>()));
+    // A family releases only the members that have something to release.
+    let families = config.version_families.values().map(|all| {
+        let pending = all
+            .iter()
+            .filter(|name| predictions[*name].version.is_some());
+        (all, pending.collect())
+    });
+    for (all, members) in groups.chain(families).collect::<Vec<_>>() {
+        if members.is_empty() {
+            continue;
+        }
         let forced = members
             .iter()
             .rev()
             .filter_map(|name| {
-                predictions[name]
+                predictions[*name]
                     .overrides
                     .forced
                     .as_ref()
@@ -62,9 +96,10 @@ pub(super) fn apply(
                 members
                     .iter()
                     .rev()
-                    .max_by_key(|name| (predictions[*name].bump, predictions[*name].report.bump))
+                    .max_by_key(|name| (predictions[**name].bump, predictions[**name].report.bump))
             })
-            .expect("validated nonempty group");
+            .copied()
+            .expect("nonempty group");
         let winner = &predictions[deciding];
         let bump = winner.bump;
         if bump == Bump::None {
@@ -75,7 +110,7 @@ pub(super) fn apply(
         let build = winner.effective_build(build);
         let mut tags = Vec::new();
         if calendar || build.prerelease.is_some() {
-            for name in members {
+            for name in all {
                 tags.extend_from_slice(&predictions[name].state.version_tags);
             }
         }
@@ -91,7 +126,7 @@ pub(super) fn apply(
             path,
             members
                 .iter()
-                .flat_map(|name| predictions[name].candidate_changes(upstream.get(name))),
+                .flat_map(|name| predictions[*name].candidate_changes(upstream.get(*name))),
             &build,
             version.as_ref(),
             &winner.state,
@@ -99,7 +134,7 @@ pub(super) fn apply(
         )?;
         let winning_override = winner.overrides.forced.clone();
         let conflicting = members.iter().any(|name| {
-            let other = &predictions[name].overrides;
+            let other = &predictions[*name].overrides;
             other.conflict
                 || other.forced.as_ref().is_some_and(|forced| {
                     winning_override
@@ -147,8 +182,19 @@ pub fn release_plan<'a>(
     version_of: impl Fn(&str) -> Option<&'a str>,
 ) -> Result<Vec<GroupRelease>, Diagnostic> {
     let mut plan = Vec::new();
-    for (group, names) in &config.linked_groups {
-        let first = version_of(&names[0]);
+    let groups = config
+        .linked_groups
+        .iter()
+        .map(|(group, names)| (group, names.iter().collect::<Vec<_>>()));
+    let families = config.version_families.iter().map(|(group, names)| {
+        let pending = names.iter().filter(|name| version_of(name).is_some());
+        (group, pending.collect())
+    });
+    for (group, names) in groups.chain(families) {
+        if names.is_empty() {
+            continue;
+        }
+        let first = version_of(names[0]);
         if names.iter().any(|name| version_of(name) != first) {
             return Err(Diagnostic::new(
                 "release.inconsistent_versions",

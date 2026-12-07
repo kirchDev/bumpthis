@@ -13,7 +13,7 @@ pub struct Args {
     /// Cargo.toml owning workspace.package.version for inherited release targets.
     #[arg(long, value_name = "CARGO_TOML")]
     workspace_owner: Vec<String>,
-    /// Stage the predicted stable release of a configured linked group.
+    /// Stage the predicted stable release of a configured linked group or version family.
     #[arg(long, value_name = "NAME", conflicts_with = "targets")]
     group: Option<String>,
     /// Update only the configured version fields owned by this component.
@@ -126,11 +126,15 @@ fn group_versions(
     maintenance: &crate::repository::LineArgs,
     date: Option<bumpthis_core::UtcDate>,
 ) -> Result<BTreeMap<String, StableVersion>, Diagnostic> {
-    let members = config.linked_groups.get(group).ok_or_else(|| {
+    let group_members = config
+        .linked_groups
+        .get(group)
+        .or_else(|| config.version_families.get(group));
+    let members = group_members.ok_or_else(|| {
         Diagnostic::new(
             "config.unknown_linked_group",
             format!("Unknown linked group '{group}' at the release commit."),
-            "Choose a name from linked-groups in the committed configuration.",
+            "Choose a name from linked-groups or version-families in the committed configuration.",
         )
     })?;
     let line = maintenance.resolve(root, config)?;

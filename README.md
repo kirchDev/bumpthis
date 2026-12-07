@@ -61,7 +61,7 @@ To prepare and publish a release, see [Manage a release pull request](docs/3.gui
 - **🏷️ Git tags are the only state** — no manifest and no state file, so a local run and a CI run give the same result.
 - **✈️ Offline, no token** — `next`, `explain`, `changelog` and `lint` need only the checkout. [How a version is decided](docs/2.concepts/1.how-a-version-is-decided.md)
 - **📝 One release note per identified PR** — and a revert removes the entry it reverts.
-- **📦 Monorepos** — components with their own versions, [linked groups and dependents](docs/3.guides/01.release-a-monorepo.md).
+- **📦 Monorepos** — components with their own versions, [linked groups, version families and dependents](docs/3.guides/01.release-a-monorepo.md).
 - **🤖 Built for agents** — `--json` on every command with a [versioned schema](docs/4.reference/2.json-output.md), and a read-only [MCP server](docs/3.guides/12.connect-an-agent.md).
 - **🔁 Runs in your CI** — [GitHub, GitLab, Bitbucket, Forgejo, Gitea and Woodpecker](docs/3.guides/11.run-in-ci.md).
 - **🦀 Checks Rust APIs** — `next --check-api` [compares the bump with the public API](docs/3.guides/14.check-a-rust-api.md).
@@ -112,7 +112,7 @@ The Node package at the root is only the meta layer — lint, format, commit hoo
 
 ## 🛣️ Versioning
 
-Each crate follows [Semantic Versioning](https://semver.org/) with its own version. bumpthis prepares the release PR and publishes the verified tags and per-crate release notes. See the [release instructions](CONTRIBUTING.md#releases).
+The crates follow [Semantic Versioning](https://semver.org/) on one shared version line, and only changed crates and their dependents release. bumpthis prepares the release PR and publishes the verified tags and per-crate release notes. See the [release instructions](CONTRIBUTING.md#releases).
 
 ## 📄 License
 

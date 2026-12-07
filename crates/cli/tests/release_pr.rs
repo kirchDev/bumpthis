@@ -780,7 +780,7 @@ suite = ["cli", "lib"]
         assert_eq!(repo.git(&["show-ref", "--tags"]), tags);
         assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
 
-        // Later, only the changed crate and the CLI that contains it release.
+        // Later, only the changed crate and the CLI that contains it release, at one version.
         fs::write(repo.0.join("crates/forge/feature"), "feature").unwrap();
         repo.git(&["add", "crates/forge/feature"]);
         repo.commit("feat(forge): add another forge");
@@ -799,7 +799,7 @@ suite = ["cli", "lib"]
             ]
         );
         let cli = repo.git(&["show", "bumpthis/release/main:crates/cli/Cargo.toml"]);
-        assert!(cli.contains("version = \"0.1.1\""), "{cli}");
+        assert!(cli.contains("\nversion = \"0.2.0\""), "{cli}");
         assert!(
             cli.contains("bumpthis-forge = { path = \"../forge\", version = \"0.2.0\" }"),
             "{cli}"
