@@ -84,7 +84,7 @@ impl Http for Server {
             self.0.borrow_mut().pop_front().expect("unexpected request");
         assert_eq!(method, verb);
         assert_eq!(url, format!("https://api.github.com/repos/org/repo{path}"));
-        assert_eq!(token.secret, "test-token");
+        assert_eq!(token.secret.trim_start_matches("ghs_"), "test-token");
         assert_eq!(body, payload.as_ref());
         Ok((status, serde_json::to_vec(&response).unwrap()))
     }
@@ -228,6 +228,28 @@ fn omitted_permissions_leave_write_authorization_to_github() {
             assert_eq!(result.unwrap(), vec![Applied::Branch]);
         } else {
             assert!(matches!(result, Err(Error::Http(403))));
+        }
+    }
+}
+
+#[test]
+fn installation_tokens_ignore_the_user_role_but_not_an_archived_repository() {
+    for (archived, writable) in [(false, true), (true, false)] {
+        let mut hub = server(vec![Exchange(
+            "GET",
+            "",
+            None,
+            200,
+            json!({"archived":archived,"permissions":{"pull":false,"push":false}}),
+        )]);
+        hub.api.token.secret = "ghs_test-token".into();
+        let available = hub.capabilities().unwrap();
+        for capability in [
+            Capability::ManagedBranch,
+            Capability::ManagedPullRequest,
+            Capability::ReleaseCreate,
+        ] {
+            assert_eq!(available.contains(&capability), writable);
         }
     }
 }
