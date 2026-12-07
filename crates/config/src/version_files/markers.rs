@@ -53,7 +53,7 @@ impl VersionFile {
         source: &str,
         version: &str,
         date: Option<&str>,
-        tagged_build: u64,
+        tagged_build: Option<u64>,
     ) -> super::Result<Vec<(Range<usize>, String)>> {
         let span = match self.updater {
             Updater::Json | Updater::Yaml | Updater::Toml | Updater::Xml => {
@@ -345,7 +345,7 @@ fn plan_file<'a>(
         path,
         input,
         selectors.into_iter(),
-        tagged_build,
+        Some(tagged_build),
     )?;
     if let Some(new) = editor.finish() {
         edits.insert(path.to_owned(), new);
@@ -360,7 +360,7 @@ pub(super) fn configured_editor<'a, 'b>(
     path: &str,
     source: &'a str,
     selectors: impl Iterator<Item = (&'b VersionFile, &'b str)>,
-    tagged_build: u64,
+    tagged_build: Option<u64>,
 ) -> Result<Editor<'a>, Diagnostic> {
     let mut editor = Editor {
         source,

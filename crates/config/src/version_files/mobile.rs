@@ -299,7 +299,7 @@ pub(super) fn replacements(
     source: &str,
     version: &str,
     mode: Option<&str>,
-    tagged_build: u64,
+    tagged_build: Option<u64>,
 ) -> Result<Vec<(Range<usize>, String)>> {
     let fields = fields(updater, source, false)?;
     if mode.is_some() && fields.builds.is_empty() {
@@ -324,7 +324,10 @@ pub(super) fn replacements(
             .map(|n| n.max(max))
             .map_err(|_| "Expected an unsigned integer build number.")
     })?;
-    if !fields.builds.is_empty() && changed {
+    if let Some(tagged_build) = tagged_build
+        && !fields.builds.is_empty()
+        && changed
+    {
         let previous = if mode == "increment" {
             previous.max(tagged_build)
         } else {
