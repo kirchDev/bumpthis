@@ -1,10 +1,11 @@
 //! Inspect the same version literals that the release updaters edit.
 use super::{Document, Editor, cargo, graph, invalid, markers};
-use crate::{Component, Config, VersionFile, file_text, manifest_files};
+use crate::{Component, Config, file_text, manifest_files};
 use bumpthis_core::{Diagnostic, Location, ReleaseVersion, StableVersion};
 use bumpthis_git::{Release, manifest_sources};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     path::Path,
 };
 
@@ -60,7 +61,18 @@ pub fn version_drift(
     configured.retain(|_, selectors| !selectors.is_empty());
     paths.retain(|p| !config.version_drift_exclude.contains(p));
     let committed = manifest_files(root, Some(head), &paths)?;
-    paths.retain(|p| configured.contains_key(p) || committed.contains_key(p));
+    let released = manifest_files(
+        root,
+        Some(&release.commit),
+        &native
+            .iter()
+            .filter(|p| paths.contains(*p))
+            .cloned()
+            .collect(),
+    )?;
+    paths.retain(|p| {
+        configured.contains_key(p) || committed.contains_key(p) || released.contains_key(p)
+    });
     let checkout;
     let files = if working {
         checkout = manifest_files(root, None, &paths)?;
@@ -68,6 +80,7 @@ pub fn version_drift(
     } else {
         &committed
     };
+    let mut differences = BTreeMap::<String, BTreeMap<usize, Difference>>::new();
     for path in paths {
         let Some(file) = files.get(&path) else {
             findings.push(invalid(&path, "Missing version file."));
@@ -80,56 +93,90 @@ pub fn version_drift(
                 continue;
             }
         };
-        let selectors = configured.get(&path).map(Vec::as_slice);
-        let mut differences = BTreeMap::new();
-        // A manifest can declare a native package version and additional selectors.
-        let checks = native
-            .contains(&path)
-            .then_some(None)
-            .into_iter()
-            .chain(selectors.map(Some));
-        for check in checks {
-            match inspect_file(root, head, working, &path, source, check, release) {
-                Ok((found, mut fix)) => {
-                    if check.is_some()
-                        && let Some(owner) = component
-                        && config
-                            .version_files
-                            .iter()
-                            .any(|f| f.path == path && f.component.is_some())
-                    {
-                        fix = format!(
-                            "bumpthis update-versions --component {} -- {}",
-                            argument(&owner.name),
-                            argument(&format!("{path}={}", release.version))
-                        );
-                    }
-                    for (value, expected) in found {
-                        let suggestion = if (working && committed.get(&path) != Some(file))
-                            || (check.is_none() && selectors.is_some())
-                        {
-                            format!(
-                                "From the repository root, run `vi {}` and change only the version field from {value} to {expected}.",
-                                argument(&format!("./{path}"))
-                            )
-                        } else {
-                            format!("Run `{fix}` from the repository root with a clean checkout.")
-                        };
-                        differences.insert((value, expected), suggestion);
-                    }
+        if native.contains(&path) {
+            match native_difference(
+                root,
+                head,
+                working,
+                &path,
+                source,
+                released.get(&path),
+                &release.version,
+            ) {
+                Ok(Some((literal_path, difference))) => {
+                    differences
+                        .entry(literal_path)
+                        .or_default()
+                        .insert(difference.start(), difference);
                 }
-                Err(finding) => findings.push(finding),
+                Ok(None) => (),
+                Err(error) => findings.push(error),
             }
         }
-        for ((value, expected), suggestion) in differences {
+        if let Some(selectors) = configured.get(&path) {
+            match markers::configured_replacements(
+                root,
+                &release.commit,
+                &path,
+                source,
+                selectors.iter().map(|f| (f, release.version.as_str())),
+                None,
+            ) {
+                Ok(changes) => {
+                    for (selector, span, expected) in changes {
+                        let prefix = &source[..span.start];
+                        let line = prefix.bytes().filter(|b| *b == b'\n').count() + 1;
+                        let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+                        let field = selector
+                            .key
+                            .clone()
+                            .unwrap_or_else(|| format!("value at line {line}, column {column}"));
+                        differences
+                            .entry(path.clone())
+                            .or_default()
+                            .entry(span.start)
+                            .or_insert_with(|| Difference::literal(field, source, span, expected));
+                    }
+                }
+                Err(error) => findings.push(error),
+            }
+        }
+    }
+    for (path, fields) in differences {
+        let command = if fields.len() == 1
+            && (!working || !bumpthis_git::has_edit_conflict(root, |p| p == path)?)
+        {
+            repair_command(
+                root,
+                head,
+                &path,
+                component,
+                &release.version,
+                fields.first_key_value().unwrap().1,
+            )
+        } else {
+            None
+        };
+        for difference in fields.into_values() {
+            let Difference {
+                field,
+                found,
+                expected,
+                ..
+            } = difference;
             findings.push(
                 Diagnostic::new(
                     "doctor.version_file_drift",
                     format!(
-                        "{path} contains {value}, expected {expected} from tag {}.",
+                        "{path} ({field}) contains {found}, expected {expected} from tag {}.",
                         release.tag
                     ),
-                    suggestion,
+                    command.as_ref().map_or_else(
+                        || format!("Set {field} in {path} to {expected}."),
+                        |cmd| {
+                            format!("Run `{cmd}` from the repository root with a clean checkout.")
+                        },
+                    ),
                 )
                 .at(Location::File(path.clone())),
             );
@@ -155,76 +202,143 @@ pub(super) fn inferred_owner<'a>(config: &'a Config, file: &Path) -> Option<&'a 
     owner.map(|c| c.name.as_str())
 }
 
-type Differences = BTreeSet<(String, String)>;
+struct Difference {
+    field: String,
+    found: String,
+    expected: String,
+    span: Option<Range<usize>>,
+}
 
-fn inspect_file(
+impl Difference {
+    fn start(&self) -> usize {
+        self.span.as_ref().map_or(usize::MAX, |r| r.start)
+    }
+
+    fn literal(field: String, source: &str, span: Range<usize>, expected: String) -> Self {
+        Self {
+            field,
+            found: source[span.clone()].to_owned(),
+            expected,
+            span: Some(span),
+        }
+    }
+}
+
+fn native_field(doc: &Document) -> (&'static str, bool) {
+    match doc {
+        Document::Npm(p) => ("version", p.version.is_some()),
+        Document::Cargo(t) => (
+            "package.version",
+            t.get("package")
+                .and_then(|p| p.get_ref().get("version"))
+                .is_some(),
+        ),
+        Document::Python(t) => (
+            "project.version",
+            t.get("project")
+                .and_then(|p| p.get_ref().get("version"))
+                .is_some(),
+        ),
+    }
+}
+
+fn native_difference(
     root: &Path,
     head: &str,
     working: bool,
     path: &str,
     source: &str,
-    selectors: Option<&[VersionFile]>,
-    release: &Release,
-) -> Result<(Differences, String), Diagnostic> {
-    let expected = &release.version;
-    let target = argument(&format!("{path}={expected}"));
-    let fix = format!("bumpthis update-versions -- {target}");
-    let mut found = Differences::new();
-    let edit = if let Some(settings) = selectors {
-        markers::configured_editor(
-            root,
-            &release.commit,
-            path,
-            source,
-            settings.iter().map(|file| (file, expected.as_str())),
-            None, // Comparing a tagged version does not allocate another build.
-        )?
-    } else {
-        let doc = Document::parse(path.rsplit('/').next().unwrap(), source)
-            .map_err(|why| invalid(path, why))?;
-        let has_version = match &doc {
-            Document::Npm(p) => p.version.is_some(),
-            Document::Cargo(t) => t
-                .get("package")
-                .and_then(|p| p.get_ref().get("version"))
-                .is_some(),
-            Document::Python(t) => t
-                .get("project")
-                .and_then(|p| p.get_ref().get("version"))
-                .is_some(),
-        };
-        if !has_version || doc.name().map_err(|why| invalid(path, why))?.is_none() {
-            return Ok((found, fix));
-        }
-        if let Document::Cargo(table) = &doc
-            && cargo::inherits(table)
-        {
-            let (version, command) = inherited_version(root, head, working, path, expected)?;
-            if version != expected.as_str() {
-                found.insert((version, expected.to_string()));
+    released: Option<&bumpthis_git::RootFile>,
+    expected: &StableVersion,
+) -> Result<Option<(String, Difference)>, Diagnostic> {
+    let name = path.rsplit('/').next().unwrap();
+    let parse = |text| Document::parse(name, text).map_err(|why| invalid(path, why));
+    let doc = parse(source)?;
+    let (field, present) = native_field(&doc);
+    if !present {
+        if let Some(file) = released {
+            let previous = parse(file_text(path, file)?)?;
+            if native_field(&previous).1
+                && previous.name().map_err(|why| invalid(path, why))?.is_some()
+            {
+                return Ok(Some((
+                    path.into(),
+                    Difference {
+                        field: field.into(),
+                        found: "no version".into(),
+                        expected: expected.to_string(),
+                        span: None,
+                    },
+                )));
             }
-            return Ok((found, command));
         }
-        let mut edit = Editor {
-            source,
-            replacements: vec![],
-        };
-        doc.edit(
-            path,
-            &mut edit,
-            Some(&ReleaseVersion::from(expected.clone())),
-            &Default::default(),
-            None,
-        )
-        .map_err(|why| invalid(path, why))?;
-        edit
+        return Ok(None);
+    }
+    if doc.name().map_err(|why| invalid(path, why))?.is_none() {
+        return Ok(None);
+    }
+    if let Document::Cargo(table) = &doc
+        && cargo::inherits(table)
+    {
+        return inherited_difference(root, head, working, path, expected);
+    }
+    let mut edit = Editor {
+        source,
+        replacements: vec![],
     };
-    found.extend(
-        edit.replacements
-            .into_iter()
-            .map(|(range, value)| (source[range].to_owned(), value)),
-    );
-    Ok((found, fix))
+    doc.edit(
+        path,
+        &mut edit,
+        Some(&ReleaseVersion::from(expected.clone())),
+        &Default::default(),
+        None,
+    )
+    .map_err(|why| invalid(path, why))?;
+    Ok(edit.replacements.pop().map(|(range, value)| {
+        (
+            path.into(),
+            Difference::literal(field.into(), source, range, value),
+        )
+    }))
+}
+
+/// Check the command's committed selectors and planned edit before offering it.
+fn repair_command(
+    root: &Path,
+    head: &str,
+    path: &str,
+    component: Option<&Component>,
+    version: &StableVersion,
+    difference: &Difference,
+) -> Option<String> {
+    let span = difference.span.clone()?;
+    let committed = markers::version_files_for_component_at_revision(root, head, None).ok()?;
+    let targets = BTreeMap::from([(path.to_owned(), version.clone())]);
+    let mut command = "bumpthis update-versions".to_owned();
+    let (sources, edits) = if committed.contains_key(path) {
+        let selected = if let Some(c) = component {
+            command.push_str(&format!(" --component {}", argument(&c.name)));
+            markers::version_files_for_component_at_revision(root, head, Some(&c.name)).ok()?
+        } else {
+            committed
+        };
+        let mut sources = BTreeMap::new();
+        let mut edits = BTreeMap::new();
+        markers::plan_version_files(root, head, &targets, &selected, &mut sources, &mut edits)
+            .ok()?;
+        (sources, edits)
+    } else {
+        let sources = manifest_sources(root, head, &[path.rsplit('/').next()?].into()).ok()?;
+        let edits = super::plan(&sources, &targets, &[]).ok()?;
+        (sources, edits)
+    };
+    let mut repaired = sources.get(path)?.clone();
+    if repaired.get(span.clone())? != difference.found {
+        return None;
+    }
+    repaired.replace_range(span, &difference.expected);
+    (edits.get(path)? == &repaired)
+        .then(|| format!("{command} -- {}", argument(&format!("{path}={version}"))))
 }
 
 fn argument(value: &str) -> String {
@@ -238,13 +352,13 @@ fn argument(value: &str) -> String {
     }
 }
 
-fn inherited_version(
+fn inherited_difference(
     root: &Path,
     head: &str,
     working: bool,
     path: &str,
     expected: &StableVersion,
-) -> Result<(String, String), Diagnostic> {
+) -> Result<Option<(String, Difference)>, Diagnostic> {
     let sources = manifest_sources(root, head, &["Cargo.toml"].into())?;
     let files = manifest_files(
         root,
@@ -262,23 +376,24 @@ fn inherited_version(
     let manifests: cargo::Workspaces = tables.iter().map(|(name, table)| (*name, table)).collect();
     let owner =
         cargo::owner(path, manifests[path], &manifests).map_err(|why| invalid(path, why))?;
-    let version = manifests[owner.as_str()]
-        .get("workspace")
-        .and_then(|w| w.get_ref().get("package"))
-        .and_then(|p| p.get_ref().get("version"))
-        .and_then(|v| v.get_ref().as_str())
-        .ok_or_else(|| invalid(&owner, "Missing workspace.package.version."))?;
-    let mut fix = format!(
-        "bumpthis update-versions --workspace-owner {} --",
-        argument(&owner)
-    );
-    for (name, table) in &manifests {
-        if cargo::inherits(table)
-            && cargo::owner(name, table, &manifests).map_err(|why| invalid(name, why))? == owner
-        {
-            fix.push(' ');
-            fix.push_str(&argument(&format!("{name}={expected}")));
-        }
-    }
-    Ok((version.into(), fix))
+    let workspace = super::table(manifests[owner.as_str()].get("workspace").unwrap())
+        .map_err(|why| invalid(&owner, why))?;
+    let source = file_text(&owner, &files[&owner])?;
+    let mut edit = Editor {
+        source,
+        replacements: vec![],
+    };
+    super::toml_version(
+        &mut edit,
+        workspace,
+        "package",
+        &ReleaseVersion::from(expected.clone()),
+    )
+    .map_err(|why| invalid(&owner, why))?;
+    Ok(edit.replacements.pop().map(|(span, value)| {
+        (
+            owner,
+            Difference::literal("workspace.package.version".into(), source, span, value),
+        )
+    }))
 }

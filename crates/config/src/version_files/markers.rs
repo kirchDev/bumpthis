@@ -363,7 +363,7 @@ fn plan_file<'a>(
     let tagged_builds =
         super::mobile::tagged_builds(root, head, selectors.iter().map(|(file, _)| *file))?;
     let tagged_build = tagged_builds.get(path).copied().unwrap_or(0);
-    let editor = configured_editor(
+    let fields = configured_replacements(
         root,
         date_revision,
         path,
@@ -371,6 +371,13 @@ fn plan_file<'a>(
         selectors.into_iter(),
         Some(tagged_build),
     )?;
+    let editor = Editor {
+        source: input,
+        replacements: fields
+            .into_iter()
+            .map(|(_, span, value)| (span, value))
+            .collect(),
+    };
     if let Some(new) = editor.finish() {
         edits.insert(path.to_owned(), new);
     }
@@ -378,18 +385,17 @@ fn plan_file<'a>(
     Ok(())
 }
 
-pub(super) fn configured_editor<'a, 'b>(
+pub(super) type FieldReplacement<'a> = (&'a VersionFile, Range<usize>, String);
+
+pub(super) fn configured_replacements<'b>(
     root: &Path,
     head: &str,
     path: &str,
-    source: &'a str,
+    source: &str,
     selectors: impl Iterator<Item = (&'b VersionFile, &'b str)>,
     tagged_build: Option<u64>,
-) -> Result<Editor<'a>, Diagnostic> {
-    let mut editor = Editor {
-        source,
-        replacements: vec![],
-    };
+) -> Result<Vec<FieldReplacement<'b>>, Diagnostic> {
+    let mut changes = Vec::new();
     let mut spans = Vec::new();
     let mut date = None;
     for (file, version) in selectors {
@@ -411,9 +417,9 @@ pub(super) fn configured_editor<'a, 'b>(
             }
             spans.push(span.clone());
             if source[span.clone()] != value {
-                editor.replacements.push((span, value));
+                changes.push((file, span, value));
             }
         }
     }
-    Ok(editor)
+    Ok(changes)
 }

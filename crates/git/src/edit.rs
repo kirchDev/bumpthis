@@ -101,28 +101,7 @@ pub fn stage_edits(
         patch_lines(&mut patch, '-', old);
         patch_lines(&mut patch, '+', new);
     }
-    let status = output_bytes(git(
-        root,
-        &[
-            "-c",
-            "core.fsmonitor=false",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--untracked-files=no",
-        ],
-    )?)?;
-    let conflict = status
-        .split(|b| *b == 0)
-        .filter(|entry| !entry.is_empty())
-        .any(|entry| {
-            entry[0] != b' '
-                || entry
-                    .get(3..)
-                    .and_then(|path| str::from_utf8(path).ok())
-                    .is_some_and(|path| originals.contains_key(path))
-        });
+    let conflict = has_edit_conflict(root, |path| originals.contains_key(path))?;
     if conflict || crate::head_commit(root)?.as_deref() != Some(head) {
         return Err(Error::new(
             "manifest.conflict",
@@ -166,4 +145,30 @@ pub fn stage_edits(
         })?;
         sent.map_err(io_error)
     })
+}
+
+/// Whether the index has staged changes or a participating file has working edits.
+pub fn has_edit_conflict(root: &Path, participates: impl Fn(&str) -> bool) -> Result<bool, Error> {
+    let status = output_bytes(git(
+        root,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+        ],
+    )?)?;
+    Ok(status
+        .split(|b| *b == 0)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            entry[0] != b' '
+                || entry
+                    .get(3..)
+                    .and_then(|path| str::from_utf8(path).ok())
+                    .is_some_and(&participates)
+        }))
 }
