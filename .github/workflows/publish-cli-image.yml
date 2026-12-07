@@ -42,7 +42,12 @@ jobs:
           tag=${version//+/_}
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [[ "${version%%+*}" != *-* ]]; then echo "stable=true" >> "$GITHUB_OUTPUT"; fi
-          if skopeo inspect --raw "docker://$IMAGE:$tag" >/dev/null 2>error; then
+          if skopeo inspect --raw "docker://$IMAGE:$tag" >index.json 2>error; then
+            jq -e '[.manifests[].platform | select(.os == "linux").architecture] |
+              index("amd64") != null and index("arm64") != null' index.json >/dev/null || {
+              echo "Expected $IMAGE:$tag to include linux/amd64 and linux/arm64." >&2
+              exit 1
+            }
             echo "exists=true" >> "$GITHUB_OUTPUT"
           elif ! grep -Eiq '(manifest unknown|name unknown)' error; then
             cat error >&2; exit 1
