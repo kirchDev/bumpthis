@@ -89,6 +89,7 @@ dependencies = [
  "bumpthis-git",
  "jiff",
  "jsonc-parser",
+ "regex",
  "roxmltree",
  "serde",
  "serde_json",

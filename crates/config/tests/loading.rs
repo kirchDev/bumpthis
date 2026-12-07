@@ -631,3 +631,81 @@ fn init_refuses_a_symbolic_link_before_or_after_preview() {
         assert_eq!(fs::read_to_string(target).unwrap(), "keep");
     }
 }
+
+fn ecosystem_fixture(path: &str, updater: &str, key: Option<&str>, before: &str, after: &str) {
+    use std::collections::BTreeMap;
+    let repo = Repository::new();
+    fs::write(repo.0.join(path), before).unwrap();
+    repo.git(&["add", "."]);
+    let head = {
+        repo.git(&["commit", "-qm", "fixture"]);
+        repo.git(&["rev-parse", "HEAD"])
+    };
+    let file = serde_json::from_value(serde_json::json!({"path":path,"updater":updater,"key":key}))
+        .unwrap();
+    let mut edits = BTreeMap::new();
+    bumpthis_config::version_files::plan_version_files(
+        &repo.0,
+        &head,
+        &[(
+            path.into(),
+            bumpthis_core::StableVersion::parse("2.3.4").unwrap(),
+        )]
+        .into(),
+        &[(path.into(), vec![file])].into(),
+        &mut BTreeMap::new(),
+        &mut edits,
+    )
+    .unwrap();
+    assert_eq!(
+        edits.get(path).map(String::as_str).unwrap_or(before),
+        after,
+        "{path}"
+    );
+}
+
+#[test]
+fn ecosystem_source_files() {
+    ecosystem_fixture(
+        "version.go",
+        "go",
+        Some("Version"),
+        "const Version string = \"1.0.0\" // current\r\n",
+        "const Version string = \"2.3.4\" // current\r\n",
+    );
+    ecosystem_fixture(
+        "__init__.py",
+        "python",
+        None,
+        "__version__ = '1.0.0'\n",
+        "__version__ = '2.3.4'\n",
+    );
+    ecosystem_fixture(
+        "setup.py",
+        "python",
+        None,
+        "setup(name='p', version='1.0.0')\n",
+        "setup(name='p', version='2.3.4')\n",
+    );
+    ecosystem_fixture(
+        "setup.cfg",
+        "python",
+        None,
+        "[metadata]\nversion = 1.0.0 # release\n",
+        "[metadata]\nversion = 2.3.4 # release\n",
+    );
+    ecosystem_fixture(
+        "version.rb",
+        "ruby",
+        None,
+        "  VERSION = '1.0.0'.freeze\n",
+        "  VERSION = '2.3.4'.freeze\n",
+    );
+    ecosystem_fixture(
+        "Gemfile.lock",
+        "gemfile-lock",
+        Some("sample"),
+        "PATH\n  specs:\n    sample (1.0.0)\n      other (1.0.0)\n",
+        "PATH\n  specs:\n    sample (2.3.4)\n      other (1.0.0)\n",
+    );
+}

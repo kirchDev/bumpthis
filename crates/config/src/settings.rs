@@ -29,6 +29,10 @@ pub enum Updater {
     Xml,
     Plain,
     Marker,
+    Go,
+    Python,
+    Ruby,
+    GemfileLock,
 }
 
 #[derive(Clone, Debug)]

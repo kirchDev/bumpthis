@@ -53,6 +53,9 @@ impl VersionFile {
                     self.key.as_deref().ok_or("Missing selector key.")?,
                 )
             }
+            Updater::Go | Updater::Python | Updater::Ruby | Updater::GemfileLock => {
+                super::ecosystems::literal(self, source)
+            }
             Updater::Marker => {
                 version_span(source, self.key.as_deref().ok_or("Missing marker key.")?)
             }

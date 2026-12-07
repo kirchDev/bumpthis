@@ -15,6 +15,7 @@ bumpthis-git = { path = "../git", version = "0.0.0" }
 jiff = { version = "1.1", default-features = false, features = ["alloc"] }
 jsonc-parser = "0.29"
 roxmltree = "0.21"
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 serde_json_path = "0.7"
