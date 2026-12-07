@@ -100,6 +100,53 @@ mod lifecycle {
         );
     }
 
+    #[test]
+    fn release_pr_updates_configured_version_file_alongside_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0","buildVersion":"1.0.0"}"#,
+        )
+        .unwrap();
+        prepare_version_file_release(
+            &repo,
+            ", {path='package.json', updater='json', key='$.buildVersion'}",
+        );
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:package.json"]),
+            r#"{"name":"widget","version":"1.0.1","buildVersion":"1.0.1"}"#
+        );
+    }
+
+    #[test]
+    fn release_pr_updates_configured_version_file_without_package_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        prepare_version_file_release(&repo, "");
+    }
+
+    fn prepare_version_file_release(repo: &Repo, extra: &str) {
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("version-files = [{{path='VERSION', updater='plain'}}{extra}]"),
+        )
+        .unwrap();
+        fs::write(repo.0.join("VERSION"), "0.9.9\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: initialize");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("fix: repair widget");
+        let out = release(repo, &mock_forge(repo));
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:VERSION"]),
+            "1.0.1"
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+                .contains("1.0.1")
+        );
+    }
+
     fn release_with(repo: &Repo, path: &std::ffi::OsStr, extra: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_bumpthis"))
             .current_dir(&repo.0)

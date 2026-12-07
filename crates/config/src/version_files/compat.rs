@@ -72,7 +72,7 @@ pub(super) fn release_please(
             edits.push((span, version.into()));
         }
     }
-    let parts: Vec<_> = version.split(['.', '+']).take(3).collect();
+    let parts: Vec<_> = version.split(['.', '+', '-']).take(3).collect();
     let mut block = None;
     let mut block_targets = 0;
     let mut offset = 0;

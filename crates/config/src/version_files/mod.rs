@@ -14,8 +14,8 @@ mod markers;
 pub(crate) mod presets;
 mod structured;
 pub use markers::{
-    plan_component_version_files, plan_version_files, version_files_at_revision,
-    version_files_for_component_at_revision,
+    plan_component_version_files, plan_release_version_files, plan_version_files,
+    version_files_at_revision, version_files_for_component_at_revision,
 };
 mod npm;
 mod python;

@@ -198,9 +198,10 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
         .map(|(name, section)| (name.clone(), section.version.clone()))
         .collect();
     let mut pending = BTreeMap::new();
-    version_files::plan_component_version_files(
+    version_files::plan_release_version_files(
         root,
         snapshot.commit.as_str(),
+        snapshot.parent.as_str(),
         &config,
         &component_versions,
         &mut BTreeMap::new(),

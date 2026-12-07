@@ -340,8 +340,9 @@ pub(crate) fn release_edits(
         .collect();
     let mut sources = manifest_sources(root, target, &formats)?;
     let mut edits = version_files::plan_versions(&sources, &versions, owners)?;
-    version_files::plan_component_version_files(
+    version_files::plan_release_version_files(
         root,
+        target,
         target,
         config,
         component_versions,

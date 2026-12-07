@@ -224,6 +224,7 @@ pub fn plan_version_files(
         plan_file(
             root,
             head,
+            head,
             path,
             markers.iter().map(|file| (file, version.as_str())),
             sources,
@@ -252,7 +253,53 @@ pub fn plan_component_version_files<V: AsRef<str>>(
         }
     }
     for (path, selectors) in targets {
-        plan_file(root, head, path, selectors.into_iter(), sources, edits)?;
+        plan_file(
+            root,
+            head,
+            head,
+            path,
+            selectors.into_iter(),
+            sources,
+            edits,
+        )?;
+    }
+    Ok(())
+}
+
+/// Managed releases include explicitly assigned fields and those owned by their directory.
+pub fn plan_release_version_files<V: AsRef<str>>(
+    root: &Path,
+    head: &str,
+    date_revision: &str,
+    config: &crate::Config,
+    versions: &BTreeMap<String, V>,
+    sources: &mut BTreeMap<String, String>,
+    edits: &mut BTreeMap<String, String>,
+) -> Result<(), Diagnostic> {
+    for (path, files) in configured_files(config, root, head)? {
+        let mut selectors = Vec::new();
+        for file in &files {
+            let owner = file
+                .component
+                .as_deref()
+                .or_else(|| super::drift::inferred_owner(config, Path::new(&path)))
+                .or_else(|| config.components.is_empty().then_some("."))
+                .ok_or_else(|| invalid(&path, "Specify a component for this version file."))?;
+            if let Some(version) = versions.get(owner) {
+                selectors.push((file, version.as_ref()));
+            }
+        }
+        if !selectors.is_empty() {
+            plan_file(
+                root,
+                head,
+                date_revision,
+                &path,
+                selectors.into_iter(),
+                sources,
+                edits,
+            )?;
+        }
     }
     Ok(())
 }
@@ -260,24 +307,20 @@ pub fn plan_component_version_files<V: AsRef<str>>(
 fn plan_file<'a>(
     root: &Path,
     head: &str,
+    date_revision: &str,
     path: &str,
     selectors: impl Iterator<Item = (&'a VersionFile, &'a str)>,
     sources: &mut BTreeMap<String, String>,
     edits: &mut BTreeMap<String, String>,
 ) -> Result<(), Diagnostic> {
-    if edits.contains_key(path) {
-        return Err(invalid(
-            path,
-            "A manifest or lockfile edit also changes this marker file.",
-        ));
-    }
     let file = read_root_files(root, head, &[path])?.remove(path);
     let source = match file {
         Some(RootFile::Regular(bytes)) => String::from_utf8(bytes).ok(),
         _ => None,
     }
     .ok_or_else(|| invalid(path, "Expected a tracked regular UTF-8 marker file."))?;
-    let editor = configured_editor(root, head, path, &source, selectors)?;
+    let input = edits.get(path).unwrap_or(&source);
+    let editor = configured_editor(root, date_revision, path, input, selectors)?;
     if let Some(new) = editor.finish() {
         edits.insert(path.to_owned(), new);
     }

@@ -74,10 +74,19 @@ pub fn release_manifests(
         .components
         .get(name)
         .map_or(Path::new("."), |c| c.path.as_path());
-    if config
-        .version_files
+    let owned = |path: &str, explicit: Option<&str>| {
+        explicit
+            .or_else(|| super::drift::inferred_owner(config, Path::new(path)))
+            .or_else(|| config.components.is_empty().then_some("."))
+            == Some(name)
+    };
+    if super::markers::configured_files(config, root, revision)?
         .iter()
-        .any(|f| f.component.as_deref() == Some(name))
+        .any(|(path, selectors)| {
+            selectors
+                .iter()
+                .any(|f| owned(path, f.component.as_deref()))
+        })
     {
         discover_package_manifests(root, revision, dir)
     } else {
