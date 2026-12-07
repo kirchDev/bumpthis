@@ -264,13 +264,14 @@ pub(super) fn import(
         .transpose()
         .map_err(|e| invalid(source, format!("signoff: {e}")))?;
     settings.changelog = changelog(&defaults, None, &mut findings)?;
-    let mut version_files = Vec::new();
     for (path, overrides) in packages {
         let mut effective = defaults.clone();
         effective.extend(overrides.clone());
-        if let Some(entries) = effective.get("extra-files") {
-            version_files.extend(extra_files(entries, &path, effective.get("date-format"))?);
-        }
+        let extras = effective
+            .get("extra-files")
+            .map(|entries| extra_files(entries, &path, effective.get("date-format")))
+            .transpose()?
+            .unwrap_or_default();
         let package: Package = serde_json::from_value(Value::Object(effective))
             .map_err(|e| invalid(source, format!("packages.{path}: {e}")))?;
         let name = package
@@ -283,6 +284,10 @@ pub(super) fn import(
                     .unwrap_or(&path)
                     .to_owned()
             });
+        for mut file in extras {
+            file.component = Some(name.clone());
+            settings.version_files.push(file);
+        }
         if let Some(kind) = package.release_type.as_deref() {
             settings.version_files.extend(strategy_files(
                 root,
@@ -333,7 +338,6 @@ pub(super) fn import(
     let mut config = settings
         .resolve()
         .map_err(|e| e.at(Location::File(source.into())))?;
-    config.version_files.extend(version_files);
     config.unmapped = findings;
     Ok(config)
 }

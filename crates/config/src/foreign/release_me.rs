@@ -102,12 +102,11 @@ pub(super) fn import(
             source.remove("labels");
         }
     }
-    let inherited_files = source
+    let mut version_files = source
         .get("files")
         .map(files)
         .transpose()?
         .unwrap_or_default();
-    let mut version_files = Vec::new();
     let mut native = translate(&source, None, false, &mut findings);
     native.insert("comment-mention".into(), mention);
     native.insert("prerelease-labels".into(), serde_json::json!(labels));
@@ -121,12 +120,9 @@ pub(super) fn import(
             let path = format!("components.{name}");
             let entry = object(SOURCE, &path, value)?;
             if let Some(value) = entry.get("files") {
-                version_files.extend(files(value)?);
-            } else {
-                for file in &inherited_files {
-                    if !version_files.contains(file) {
-                        version_files.push(file.clone());
-                    }
+                for mut file in files(value)? {
+                    file.component = Some(name.clone());
+                    version_files.push(file);
                 }
             }
             let mut component = translate(
@@ -196,13 +192,6 @@ pub(super) fn import(
             (!components.is_empty()).into(),
         );
         native.insert("components".into(), components.into());
-    }
-    if source
-        .get("components")
-        .and_then(Value::as_object)
-        .is_none_or(Map::is_empty)
-    {
-        version_files = inherited_files;
     }
     let settings: Settings =
         serde_path_to_error::deserialize(Value::Object(native)).map_err(|e| invalid(SOURCE, e))?;
