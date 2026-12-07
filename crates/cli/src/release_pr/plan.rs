@@ -225,13 +225,24 @@ impl Plan {
     }
 }
 
+/// Name the component in a section that leaves its own changelog file.
+pub(crate) fn pull_section(config: &Config, name: &str, section: &str) -> String {
+    match section.strip_prefix("# ") {
+        Some(rest) if config.changelog_aggregation.is_none() && name != "." => {
+            format!("# {name} {rest}")
+        }
+        _ => section.to_owned(),
+    }
+}
+
+/// The file edits of the release commit and the changelog for the PR body.
 pub(super) fn edits(
     snapshot: &ReleaseSnapshot,
     plan: Plan,
     date: &str,
     owners: &[String],
     summaries: &super::summaries::Summaries,
-) -> Result<BTreeMap<String, String>, Diagnostic> {
+) -> Result<(BTreeMap<String, String>, Vec<String>), Diagnostic> {
     let root = snapshot.path();
     let target = snapshot.target.as_str();
     let Plan {
@@ -248,6 +259,7 @@ pub(super) fn edits(
     )?;
     let mut versions = BTreeMap::new();
     let mut notes = BTreeMap::<&str, Vec<String>>::new();
+    let mut pull_notes = Vec::new();
     for (name, prediction) in predictions {
         let Some(text) = prediction.version_text() else {
             continue;
@@ -270,9 +282,11 @@ pub(super) fn edits(
             prediction.changelog.changelog_date_format.as_deref(),
             &mut section,
         )?;
+        pull_notes.push(pull_section(&config, &name, &section));
         notes.entry(path).or_default().push(section);
     }
-    release_edits(root, target, &config, &versions, notes, Some(owners))
+    let edits = release_edits(root, target, &config, &versions, notes, Some(owners))?;
+    Ok((edits, pull_notes))
 }
 
 fn latest_version(

@@ -527,7 +527,8 @@ suite = ["cli", "lib"]
         repo.git(&["add", "NEWS.md"]);
         repo.commit("fix: later change");
         let pull = json!({
-            "number": 17, "title": "chore: release main", "body": "Managed by bumpthis for main.",
+            "number": 17, "title": "chore: release main",
+            "body": "Managed by bumpthis for main.\r\n\r\n# 1.0.0 (2026-02-03)\r\n",
             "state": "closed", "merged_at": "2026-02-04", "merge_commit_sha": integrated,
             "head": {"ref":"bumpthis/release/main", "sha":head, "repo":{"full_name":"org/repo"}},
             "base": {"ref":"main","repo":{"full_name":"org/repo"}}
@@ -535,6 +536,61 @@ suite = ["cli", "lib"]
         fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
         executable(repo, "curl", include_str!("fixtures/release-curl.py"));
         pull
+    }
+
+    #[test]
+    fn the_pull_request_body_shows_the_current_changelog_of_each_component() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "[components.api]\npath = 'api'\n[components.web]\npath = 'web'\n",
+        )
+        .unwrap();
+        for component in ["api", "web"] {
+            let dir = repo.0.join(component);
+            fs::create_dir(&dir).unwrap();
+            let manifest = json!({"name": component, "version": "0.0.0"}).to_string();
+            fs::write(dir.join("package.json"), manifest).unwrap();
+        }
+        repo.git(&["add", "bumpthis.toml", "api", "web"]);
+        repo.commit("chore: initialize");
+        let change = |component: &str, message: &str| {
+            fs::write(repo.0.join(component).join("file"), message).unwrap();
+            repo.git(&["add", component]);
+            repo.commit(message);
+        };
+        let path = mock_forge(&repo);
+        let stored = repo.0.join("pull-body");
+        let body = || -> String { serde_json::from_slice(&fs::read(&stored).unwrap()).unwrap() };
+
+        change("api", "feat: list widgets");
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        let first = body();
+        assert!(
+            first.starts_with("Managed by bumpthis for main.\n\n# api 0.1.0 (2026-02-03)\n"),
+            "{first}"
+        );
+        assert!(first.contains("list widgets") && !first.contains("# web"));
+
+        // A refresh replaces the text below the first line, including edits.
+        change("web", "feat: show widgets");
+        fs::write(&stored, json!(format!("{first}\n\nedited")).to_string()).unwrap();
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        let refreshed = body();
+        assert!(
+            refreshed.contains("# web 0.1.0 (2026-02-03)"),
+            "{refreshed}"
+        );
+        assert!(refreshed.contains("list widgets") && refreshed.contains("show widgets"));
+        assert!(!refreshed.contains("edited"));
+
+        fs::write(&stored, json!("Someone else's text").to_string()).unwrap();
+        let out = release(&repo, &path);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("first line of its body"));
+        assert_eq!(body(), "Someone else's text");
     }
 
     #[test]

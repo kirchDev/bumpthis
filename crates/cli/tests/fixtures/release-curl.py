@@ -109,21 +109,25 @@ if path == "/git/commits" and method == "POST":
 if path.startswith("/git/commits/") and method == "GET":
     record = root / ("signature-" + path.split("/")[-1])
     respond(json.loads(record.read_text()) if record.exists() else {}, 200 if record.exists() else 404)
-if path.startswith("/pulls?") or path == "/pulls":
+body_file = root / "pull-body"
+if path.startswith("/pulls") and method in ("POST", "PATCH") and "body" in payload:
+    body_file.write_text(json.dumps(payload["body"]))
+if path.startswith("/pulls?") or path == "/pulls" or (path.startswith("/pulls/") and method == "PATCH"):
+    managed_body = json.loads(body_file.read_text()) if body_file.exists() else "Managed by bumpthis for main."
     if method == "POST":
         (root / "promotion-open").touch()
     if not (root / "promotion-open").exists():
         respond([])
     if not (root / "pull.json").exists():
-        pr = {"number": 17, "title": "chore: release main", "body": "Managed by bumpthis for main.",
+        pr = {"number": 17, "title": "chore: release main", "body": managed_body,
               "state": "open", "head": {"ref": "bumpthis/release/main",
               "sha": git("rev-parse", "bumpthis/release/main"), "repo": {"full_name": "org/repo"}},
               "base": {"ref": "main"}}
-        respond(pr if method == "POST" else [pr])
+        respond([pr] if method == "GET" else pr)
     pr = json.loads((root / "pull.json").read_text())
-    pr.update(number=18, state="open", merged_at=None)
+    pr.update(number=18, state="open", merged_at=None, body=managed_body)
     pr["head"]["sha"] = git("rev-parse", "bumpthis/release/main")
-    respond(pr if method == "POST" else [pr])
+    respond([pr] if method == "GET" else pr)
 if path == "/pulls/18":
     respond(json.loads((root / "promotion.json").read_text()))
 if path == "/pulls/17":
