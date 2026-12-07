@@ -36,7 +36,9 @@ pub(super) fn update(
     if !matches!(format.split('.').next(), Some("1" | "2")) {
         return Err("Unsupported Composer lockfile.".into());
     }
-    if let Some((before, after)) = owner {
+    if let Some((before, after)) = owner
+        && before != after
+    {
         let old = super::hashes::composer(before)?;
         let new = super::hashes::composer(after)?;
         if old != new {
@@ -72,6 +74,30 @@ pub(super) fn update(
                 changes.insert(name, r);
             }
             locals.push(pkg);
+        }
+    }
+    if let Some((_, after)) = owner
+        && !changes.is_empty()
+    {
+        let manifest: Value = serde_json::from_str(after).map_err(|e| e.to_string())?;
+        for (name, release) in &changes {
+            for group in ["require", "require-dev"] {
+                if let Some(spec) = manifest[group][name].as_str() {
+                    let exact = spec
+                        .trim()
+                        .trim_start_matches('=')
+                        .trim_start()
+                        .trim_start_matches('v');
+                    if crate::version_files::semver(exact) && exact != release.new {
+                        let consumer = std::path::Path::new(lock).with_file_name("composer.json");
+                        return Err(format!(
+                            "{} requires {name} {spec}, incompatible with {}.",
+                            consumer.display(),
+                            release.new
+                        ));
+                    }
+                }
+            }
         }
     }
     for pkg in locals {

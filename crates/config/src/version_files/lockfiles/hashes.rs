@@ -34,6 +34,13 @@ fn compact_php(source: &str) -> Result<String> {
             let value = parser.next().unwrap().map_err(|e| e.to_string())?;
             out.push_str(&ascii_json_string(&value, true));
             tail = &tail[parser.byte_offset()..];
+        } else if let Some(rest) = tail
+            .strip_prefix('{')
+            .and_then(|s| s.trim_start().strip_prefix('}'))
+        {
+            // Composer decodes JSON objects as associative PHP arrays.
+            out.push_str("[]");
+            tail = rest;
         } else {
             let c = tail.chars().next().unwrap();
             if !c.is_whitespace() {

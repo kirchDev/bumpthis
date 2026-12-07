@@ -1397,3 +1397,170 @@ fn mixed_ecosystem_roots_keep_the_existing_npm_component() {
         );
     }
 }
+
+#[test]
+fn more_lockfiles_rejects_an_exact_composer_consumer_pin_before_staging() {
+    let repo = repository(&[
+        (
+            "lib/composer.json",
+            r#"{"name":"vendor/lib","version":"1.0.0"}"#,
+        ),
+        (
+            "app/composer.json",
+            r#"{"name":"vendor/app","repositories":[{"type":"path","url":"../lib"}],"require":{"vendor/lib":"1.0.0"}}"#,
+        ),
+        (
+            "app/composer.lock",
+            include_str!("fixtures/more-lockfiles/composer.lock"),
+        ),
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='lib/composer.json'\nupdater='json'\nkey='$.version'\n",
+        ),
+    ]);
+    let result = repo.run("update-versions", &["lib/composer.json=2.0.0"]);
+    assert!(!result.status.success());
+    let message = String::from_utf8_lossy(&result.stderr);
+    for expected in ["app/composer.json", "vendor/lib", "1.0.0"] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn more_lockfiles_yarn_classic_tracks_file_dependency_without_workspaces() {
+    let lock = include_str!("fixtures/more-lockfiles/yarn-classic.lock");
+    let repo = repository(&[
+        ("package.json", r#"{"dependencies":{"lib":"file:lib"}}"#),
+        ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+        ("yarn.lock", lock),
+    ]);
+    let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":yarn.lock"]),
+        lock.replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
+fn more_lockfiles_poetry_preserves_markers_on_conditional_requirements() {
+    let lock = include_str!("fixtures/more-lockfiles/poetry.lock").replace(
+        r#"lib = "^1.0.0""#,
+        r#"lib = {version = "==1.0.0", markers = "python_version >= '3.10'"}"#,
+    );
+    let helper = "[project]\nname='helper'\nversion='0.1.0'\ndependencies=[\"lib==1.0.0; python_version >= '3.10'\"]\n";
+    let repo = repository(&[
+        (
+            "lib/pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+        ),
+        ("helper/pyproject.toml", helper),
+        (
+            "app/pyproject.toml",
+            "[tool.poetry.dependencies]\nhelper={path='../helper'}\n",
+        ),
+        ("app/poetry.lock", &lock),
+    ]);
+    let result = repo.run("update-versions", &["lib/pyproject.toml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":helper/pyproject.toml"]),
+        helper.replace("1.0.0", "2.0.0").trim_end()
+    );
+    assert_eq!(
+        repo.git(&["show", ":app/poetry.lock"]),
+        lock.replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
+fn more_lockfiles_poetry_finds_classic_package_metadata() {
+    let lock = include_str!("fixtures/more-lockfiles/poetry.lock");
+    let repo = repository(&[
+        (
+            "lib/pyproject.toml",
+            "[tool.poetry]\nname='lib'\nversion='1.0.0'\n",
+        ),
+        (
+            "app/pyproject.toml",
+            "[tool.poetry.dependencies]\nlib={path='../lib'}\n",
+        ),
+        ("app/poetry.lock", lock),
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='lib/pyproject.toml'\nupdater='toml'\nkey='$.tool.poetry.version'\n",
+        ),
+    ]);
+    let result = repo.run("update-versions", &["lib/pyproject.toml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":app/poetry.lock"]),
+        lock.replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
+fn more_lockfiles_yarn_berry_finds_an_unnamed_private_root() {
+    let lock = include_str!("fixtures/more-lockfiles/yarn-berry.lock")
+        .replace("app@workspace:.", "root-workspace-0b6124@workspace:.");
+    let repo = repository(&[
+        (
+            "package.json",
+            r#"{"private":true,"workspaces":["lib"],"dependencies":{"lib":"workspace:^1.0.0"}}"#,
+        ),
+        ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+        ("yarn.lock", &lock),
+    ]);
+    let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":yarn.lock"]),
+        lock.replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
+fn more_lockfiles_composer_hash_encodes_empty_requirement_maps() {
+    let lock = r#"{"plugin-api-version":"2.9.0","content-hash":"e9f5416ec3e64ebae8b8996e52647328","packages":[]}"#;
+    let repo = repository(&[
+        (
+            "composer.json",
+            r#"{"name":"vendor/app","version":"1.0.0","require":{}}"#,
+        ),
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='composer.json'\nupdater='json'\nkey='$.version'\n",
+        ),
+        ("composer.lock", lock),
+    ]);
+    let result = repo.run("update-versions", &["composer.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":composer.lock"]),
+        lock.replace(
+            "e9f5416ec3e64ebae8b8996e52647328",
+            "a501e7d8275704219b3bc6875d65a9ec"
+        )
+    );
+}

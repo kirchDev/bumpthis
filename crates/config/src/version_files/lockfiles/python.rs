@@ -189,6 +189,7 @@ pub(super) fn update(
             }
         } else if let Some(deps) = pkg.get("dependencies") {
             for (key, node) in table(deps)? {
+                let node = node.get_ref().get("version").unwrap_or(node);
                 if let Some(Some(r)) = unique.get(&normalized(key.get_ref()))
                     && let Some(spec) = node.get_ref().as_str()
                     && spec.trim_start_matches(['^', '~', '=']) == r.old

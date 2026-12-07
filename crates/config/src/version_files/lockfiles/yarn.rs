@@ -14,6 +14,21 @@ fn replace(edit: &mut Editor, token: &str, new: &str) {
     }
 }
 
+pub(super) fn file_members<'a>(
+    lock: &'a str,
+    source: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    source
+        .lines()
+        .filter(|line| !line.starts_with([' ', '#']))
+        .filter_map(|line| line.strip_suffix(':'))
+        .flat_map(|header| header.split(", "))
+        .filter_map(move |selector| {
+            let (_, dir) = selector.trim_matches('"').rsplit_once("@file:")?;
+            crate::version_files::graph::relative_manifest(lock, dir, "package.json")
+        })
+}
+
 fn classic(edit: &mut Editor, projects: &[Project]) -> Result<()> {
     // Yarn Classic omits linked workspaces. Directory dependencies have a
     // file selector and a real version. Registry entries may share the name.
@@ -116,10 +131,23 @@ fn berry(edit: &mut Editor, projects: &[Project]) -> Result<()> {
         } else {
             &p.directory
         };
-        let locator = format!(
-            "{}@workspace:{dir}",
-            p.before["name"].as_str().ok_or("Missing workspace name.")?
-        );
+        let name = p.before["name"].as_str();
+        let locator = match name {
+            Some(name) => format!("{name}@workspace:{dir}"),
+            None if p.directory.is_empty() => {
+                let mut roots = lock
+                    .packages
+                    .values()
+                    .filter_map(|e| e.resolution)
+                    .filter(|r| r.ends_with("@workspace:."));
+                let root = roots.next().ok_or("Missing Yarn root workspace.")?;
+                if roots.next().is_some() {
+                    return Err("Ambiguous Yarn root workspace.".into());
+                }
+                root.to_owned()
+            }
+            None => return Err("Missing workspace name.".into()),
+        };
         let entry = lock
             .packages
             .values()

@@ -190,8 +190,15 @@ pub fn plan_lockfiles(
                     if Some(dir) != path.parent() {
                         if !memberships.contains_key(&key) {
                             let filename = path.file_name().unwrap().to_str().unwrap();
-                            let members =
+                            let mut members =
                                 workspace_members(root, head, dir, filename, name, sources)?;
+                            if *name == "yarn.lock"
+                                && let RootFile::Regular(bytes) = &files[&key]
+                                && let Ok(source) = std::str::from_utf8(bytes)
+                                && source.lines().any(|line| line == "# yarn lockfile v1")
+                            {
+                                members.extend(yarn::file_members(&key, source));
+                            }
                             memberships.insert(key.clone(), members);
                         }
                         if !memberships[&key].contains(manifest) {
@@ -255,14 +262,21 @@ pub fn plan_lockfiles(
             Some("package-lock.json") => node::projects(&path, &manifests, sources, edits)
                 .and_then(|projects| npm::update(&mut edit, &mut version, &projects))
                 .map(|()| edit.finish()),
-            Some("composer.lock") => composer::update(
-                &mut edit,
-                &path,
-                &mut version,
-                &releases,
-                owner("composer.json"),
-            )
-            .map(|()| edit.finish()),
+            Some("composer.lock") => {
+                let manifest = format!(
+                    "{}composer.json",
+                    path.strip_suffix("composer.lock").unwrap()
+                );
+                let files = read_root_files(root, head, &[&manifest])?;
+                let before = files
+                    .get(&manifest)
+                    .map(|file| crate::file_text(&manifest, file))
+                    .transpose()?;
+                let owner =
+                    before.map(|text| (text, edits.get(&manifest).map_or(text, String::as_str)));
+                composer::update(&mut edit, &path, &mut version, &releases, owner)
+                    .map(|()| edit.finish())
+            }
             Some("uv.lock" | "poetry.lock") => python::update(
                 &mut edit,
                 &path,

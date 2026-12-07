@@ -29,7 +29,10 @@ pub(super) fn releases(sources: &Sources, edits: &Sources) -> Result<Releases> {
                 }
                 Some("pyproject.toml") => {
                     let doc: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
-                    let Some(project) = doc.get("project") else {
+                    let Some(project) = doc
+                        .get("project")
+                        .or_else(|| doc.get("tool")?.get("poetry"))
+                    else {
                         return Ok(None);
                     };
                     Ok(project
