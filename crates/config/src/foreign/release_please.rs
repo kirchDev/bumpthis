@@ -188,10 +188,7 @@ fn extra_files(
                         ),
                     ),
                     "generic" => (Updater::Generic, date_key),
-                    "pom" => (
-                        Updater::Xml,
-                        Some("/*[local-name()='project']/*[local-name()='version']".into()),
-                    ),
+                    "pom" => (Updater::Xml, Some(presets::MAVEN.into())),
                     kind => {
                         return Err(invalid(
                             RP_CONFIG,

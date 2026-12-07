@@ -225,17 +225,7 @@ impl<'a> Project<'a> {
                     let source = self
                         .source(&path)?
                         .ok_or_else(|| invalid(&path, "Missing POM."))?;
-                    let doc = roxmltree::Document::parse(&source).map_err(|e| invalid(&path, e))?;
-                    let root = doc.root_element();
-                    let direct = root.children().any(|n| n.has_tag_name("version"));
-                    let suffix = if direct {
-                        ""
-                    } else {
-                        "/*[local-name()='parent']"
-                    };
-                    file.key = Some(format!(
-                        "/*[local-name()='project']{suffix}/*[local-name()='version']"
-                    ));
+                    file.key = Some(presets::MAVEN.into());
                     if source.contains("x-release-please-") {
                         files.push(presets::file(path.clone(), Generic, None));
                     }

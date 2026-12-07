@@ -869,3 +869,39 @@ fn migrated_version_files_update_the_original_files_without_reformatting() {
         );
     }
 }
+
+#[test]
+fn migrated_pom_prefers_project_version_and_falls_back_to_parent() {
+    let repo = Repo::new();
+    let config = "release-please-config.json";
+    fs::write(
+        repo.0.join(config),
+        r#"{"extra-files":[{"path":"*.xml","glob":true,"type":"pom"}]}"#,
+    )
+    .unwrap();
+    let parent = "<parent><version>1.0.0</version></parent>";
+    for (name, direct) in [("child.xml", ""), ("own.xml", "<version>1.1.0</version>")] {
+        fs::write(
+            repo.0.join(name),
+            format!("<project>{parent}{direct}</project>"),
+        )
+        .unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    let init = repo.run("init", &["--config-source", config]);
+    assert!(init.status.success(), "{init:?}");
+    fs::remove_file(repo.0.join(config)).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: migrate");
+    let out = repo.run("update-versions", &["child.xml=2.3.4", "own.xml=2.3.4"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        repo.git(&["show", ":child.xml"]),
+        "<project><parent><version>2.3.4</version></parent></project>"
+    );
+    assert_eq!(
+        repo.git(&["show", ":own.xml"]),
+        format!("<project>{parent}<version>2.3.4</version></project>")
+    );
+}
