@@ -1,0 +1,7 @@
+// !$*UTF8*$!
+{
+    buildSettings = {
+        CURRENT_PROJECT_VERSION = 47;
+        MARKETING_VERSION = 1.4.0;
+    };
+}
