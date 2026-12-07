@@ -16,12 +16,11 @@ impl Commands {
     pub fn read(
         discussion: &Discussion<'_>,
         config: &Config,
-        mut highest_version: impl FnMut() -> Result<Option<StableVersion>, Diagnostic>,
+        validate_version: impl Fn(&StableVersion) -> Result<(), Diagnostic>,
     ) -> Result<Self, Diagnostic> {
         let comments = discussion.comments().map_err(forge_error)?;
         let mut result = Self::default();
         let mut permissions = BTreeMap::new();
-        let mut minimum = None;
         let mut runner = None;
         for comment in &comments {
             let Some((prefix, rest)) = comment.body.trim().split_once(char::is_whitespace) else {
@@ -64,23 +63,17 @@ impl Commands {
                         }
                     },
                     "release-as" => match StableVersion::parse(value) {
-                        Some(version) => {
-                            let highest = minimum
-                                .get_or_insert_with(&mut highest_version)
-                                .as_ref()
-                                .map_err(Clone::clone)?;
-                            if let Some(higher) = highest
-                                && higher.precedence(&version).is_gt()
-                            {
-                                detail = format!(
-                                    "Ignored release-as {version} because the current release already requires {higher}."
-                                );
-                                &detail
-                            } else {
+                        Some(version) => match validate_version(&version) {
+                            Ok(()) => {
                                 result.instructions.version = Some(version);
                                 "Applied release-as command."
                             }
-                        }
+                            Err(reason) => {
+                                detail =
+                                    format!("Ignored release-as {version}. {}", reason.message);
+                                &detail
+                            }
+                        },
                         None => "Ignored release-as command because it requires a stable version.",
                     },
                     "notes" | "release-notes"

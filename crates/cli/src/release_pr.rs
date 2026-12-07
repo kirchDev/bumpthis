@@ -249,7 +249,7 @@ pub(crate) fn reconcile(
             (Some(pr), None) => commands::Commands::read(
                 &client.discussion(pr.number).map_err(forge_error)?,
                 &config,
-                || plan::highest_forced(&snapshot, &config, base.as_str()),
+                |version| plan::validate_release_as(&snapshot, &config, base.as_str(), version),
             )?,
             _ => commands::Commands::default(),
         };

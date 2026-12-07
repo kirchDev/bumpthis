@@ -1,6 +1,8 @@
 use crate::prediction::{BuildArgs, Prediction, component_predictions};
 use bumpthis_config::{Config, version_files};
-use bumpthis_core::{BuildChannel, CandidateChannel, Diagnostic, ReleaseVersion, UtcDate};
+use bumpthis_core::{
+    BuildChannel, CandidateChannel, Diagnostic, ReleaseVersion, StableVersion, UtcDate,
+};
 use bumpthis_forge::ReleaseSnapshot;
 use bumpthis_git::{RootFile, manifest_sources, read_root_files};
 use std::{
@@ -78,23 +80,48 @@ pub(crate) struct Plan {
     pub predictions: BTreeMap<String, Prediction>,
 }
 
-/// Use the same revert-aware selection as offline prediction before accepting an override.
-pub(super) fn highest_forced(
+fn apply_release_as(config: &mut Config, requested: &StableVersion) {
+    // The highest override wins, including any component or inherited configuration.
+    let select = |configured: Option<&StableVersion>| {
+        Some(
+            configured
+                .filter(|version| version.precedence(requested).is_gt())
+                .unwrap_or(requested)
+                .clone(),
+        )
+    };
+    for component in config.components.values_mut() {
+        component.release_as = select(component.release_as.as_ref().or(config.release_as.as_ref()));
+    }
+    config.release_as = select(config.release_as.as_ref());
+}
+
+pub(super) fn validate_release_as(
     snapshot: &ReleaseSnapshot,
     config: &Config,
     branch: &str,
-) -> Result<Option<bumpthis_core::StableVersion>, Diagnostic> {
-    let (predictions, _) = component_predictions(
-        snapshot.path(),
-        config,
-        config.branch_line(branch)?,
-        None,
-        &BuildArgs::default(),
-    )?;
-    Ok(predictions
-        .into_values()
-        .filter_map(|prediction| prediction.overrides.forced.map(|forced| forced.version))
-        .max_by(|a, b| a.precedence(b)))
+    requested: &StableVersion,
+) -> Result<(), Diagnostic> {
+    let mut trial = config.clone();
+    apply_release_as(&mut trial, requested);
+    let line = trial.branch_line(branch)?;
+    let (predictions, _) =
+        component_predictions(snapshot.path(), &trial, line, None, &BuildArgs::default())?;
+    for (name, prediction) in predictions {
+        prediction.check_line(line)?;
+        if prediction.version.as_ref() != Some(requested) {
+            let selected = prediction
+                .version
+                .as_ref()
+                .map_or("no release", StableVersion::as_str);
+            return Err(Diagnostic::new(
+                "release.invalid_override",
+                format!("The prediction for {name} selects {selected}."),
+                "Choose the version selected by release history and configuration.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Plan {
@@ -115,10 +142,7 @@ impl Plan {
             instructions.channel.as_ref().or(channel)
         };
         if let Some(version) = &instructions.version {
-            config.release_as = Some(version.clone());
-            for component in config.components.values_mut() {
-                component.release_as = Some(version.clone());
-            }
+            apply_release_as(&mut config, version);
         }
         let line = config.branch_line(branch)?;
         let build = BuildArgs {

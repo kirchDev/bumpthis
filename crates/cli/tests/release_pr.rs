@@ -325,17 +325,47 @@ mod lifecycle {
 
     #[test]
     fn lower_version_command_is_refused_when_history_forces_a_higher_release() {
-        let (repo, path) = command_repo("fix: first change\n\nRelease-As: 3.0.0", &[]);
+        assert_version_command_refused(
+            "fix: first change\n\nRelease-As: 3.0.0",
+            "2.0.0",
+            "3.0.0",
+            "3.0.0",
+        );
+    }
+
+    #[test]
+    fn version_command_rejects_a_build_metadata_mismatch() {
+        assert_version_command_refused(
+            "fix: first change\n\nRelease-As: 2.0.0+build.1",
+            "2.0.0+build.2",
+            "2.0.0+build.1",
+            "2.0.0+build.1",
+        );
+    }
+
+    #[test]
+    fn version_command_below_the_tagged_baseline_leaves_the_patch_release_pending() {
+        assert_version_command_refused("fix: first change", "0.9.0", "1.0.0", "1.0.1");
+    }
+
+    fn assert_version_command_refused(
+        message: &str,
+        requested: &str,
+        reason: &str,
+        expected: &str,
+    ) {
+        let (repo, path) = command_repo(message, &[]);
         set_comments(
             &repo,
-            json!([{"id":11,"user":{"login":"writer"},"body":"/bumpthis release-as 2.0.0"}]),
+            json!([{"id":11,"user":{"login":"writer"},"body":format!("/bumpthis release-as {requested}")}]),
         );
         let result = release(&repo, &path);
         assert!(result.status.success(), "{result:?}");
         let replies = fs::read_to_string(repo.0.join("replies")).unwrap();
         assert!(
             replies.contains("Ignored")
-                && replies.contains("3.0.0")
+                && replies.contains(requested)
+                && replies.contains(reason)
                 && !replies.contains("Applied"),
             "{replies}"
         );
@@ -347,7 +377,7 @@ mod lifecycle {
         let package: Value =
             serde_json::from_str(&repo.git(&["show", "bumpthis/release/main:package.json"]))
                 .unwrap();
-        assert_eq!(package["version"], "3.0.0");
+        assert_eq!(package["version"], expected);
     }
 
     #[test]
