@@ -480,7 +480,22 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
         } else {
             "no static version declared".into()
         };
-        if let Some(mut file) = crate::version_files::presets::manifest(path) {
+        if path == "composer.json" && version.is_none() {
+            if let Some(id) = commit
+                && matches!(
+                    bumpthis_git::read_root_files(root, id, &["VERSION"])?.get("VERSION"),
+                    Some(RootFile::Regular(_))
+                )
+            {
+                config
+                    .version_files
+                    .push(crate::version_files::presets::file(
+                        "VERSION".into(),
+                        crate::Updater::Plain,
+                        None,
+                    ));
+            }
+        } else if let Some(mut file) = crate::version_files::presets::manifest(path) {
             if file.updater == crate::Updater::Expo
                 && let Some(npm) = files.get("package.json")
             {
@@ -489,6 +504,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
                 file.key = doc
                     .pointer("/dependencies/expo")
                     .or_else(|| doc.pointer("/devDependencies/expo"))
+                    .or_else(|| doc.pointer("/peerDependencies/expo"))
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
                 config.version_files.push(file);

@@ -259,12 +259,7 @@ impl<'a> Project<'a> {
                         continue;
                     }
                     if !file.has_literal(&text) {
-                        if updater == Python && text.contains("__version__") {
-                            // Source versions may use PEP 440 rather than SemVer.
-                            files.push(file);
-                        } else {
-                            notice(&path, "no supported version target found");
-                        }
+                        notice(&path, "no supported version target found");
                         continue;
                     }
                 }

@@ -1018,3 +1018,36 @@ fn discovered_maven_child_uses_its_parent_version() {
         "<project><parent><version>2.3.4</version></parent><artifactId>child</artifactId><dependencies><dependency><version>1.0.0</version></dependency></dependencies></project>",
     );
 }
+
+#[test]
+fn native_php_uses_a_tracked_version_file_for_an_unversioned_package() {
+    let repo = Repository::new();
+    fs::write(
+        repo.0.join("composer.json"),
+        r#"{"name":"vendor/lib","require":{}}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "composer.json"]);
+    repo.git(&["commit", "-qm", "add package"]);
+    fs::write(repo.0.join("VERSION"), "1.0.0\n").unwrap();
+    assert!(
+        bumpthis_config::load_preview(&repo.0)
+            .unwrap()
+            .config
+            .version_files
+            .is_empty()
+    );
+    repo.git(&["add", "VERSION"]);
+    repo.git(&["commit", "-qm", "track version"]);
+    for config in [
+        bumpthis_config::load_preview(&repo.0).unwrap().config,
+        bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap(),
+    ] {
+        assert!(config.components.contains_key("vendor/lib"));
+        let [file] = config.version_files.as_slice() else {
+            panic!("expected exactly one version file")
+        };
+        assert_eq!(file.path, "VERSION");
+        assert_eq!(file.updater, bumpthis_config::Updater::Plain);
+    }
+}

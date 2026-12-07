@@ -84,7 +84,9 @@ pub(super) fn literal(file: &VersionFile, source: &str) -> Result<Range<usize>> 
         Updater::Python if file.path.ends_with("setup.py") => {
             r#"(?m)(?:^[ \t]*|[(,][ \t]*)version[ \t]*=[ \t]*["'](<python>)["']"#.into()
         }
-        Updater::Python => r#"(?m)^[ \t]*__version__[ \t]*=[ \t]*["'](<python>)["']"#.into(),
+        Updater::Python => {
+            r#"(?m)^[ \t]*__version__[ \t]*=[ \t]*["'](<python>)["'][ \t]*(?:#.*)?\r?$"#.into()
+        }
         _ => unreachable!("only source formats use literal selectors"),
     };
     unique(source, &pattern)

@@ -264,3 +264,15 @@ fn extra_file_braces_select_existing_alternatives() {
     );
     assert_eq!(paths(&config), ["meta.json"]);
 }
+
+#[test]
+fn python_skips_an_initializer_that_reexports_the_version() {
+    let config = import(
+        json!({"release-type":"python","component":"widget"}),
+        &[
+            ("src/widget/__init__.py", "from .version import __version__"),
+            ("src/widget/version.py", "__version__ = '1.0rc1'"),
+        ],
+    );
+    assert_eq!(paths(&config), ["src/widget/version.py"]);
+}
