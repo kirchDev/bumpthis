@@ -3,7 +3,7 @@
 use serde::Serialize;
 use std::{collections::HashMap, fmt::Write};
 
-use crate::{Bump, BumpReport, Commit};
+use crate::{Bump, BumpReport, Commit, lint::TYPES, parse::parse};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -121,7 +121,7 @@ pub struct ChangelogEntry<'a, Id> {
     section: String,
     #[serde(skip)]
     rank: usize,
-    pub scope: Option<&'a str>,
+    pub scope: Option<String>,
     pub subject: String,
     #[serde(flatten)]
     pub details: EntryDetails,
@@ -130,6 +130,17 @@ pub struct ChangelogEntry<'a, Id> {
 pub struct Changelog<'a, Id> {
     pub markdown: String,
     pub entries: Vec<ChangelogEntry<'a, Id>>,
+}
+
+/// Split a Conventional Commits title like a commit header. Other prefixes, as in
+/// "Windows: fix paths", belong to the text.
+fn title_parts(title: &str) -> (Option<String>, String) {
+    match parse(title) {
+        Ok(commit) if TYPES.iter().any(|t| t.eq_ignore_ascii_case(&commit.kind)) => {
+            (commit.scope, commit.description)
+        }
+        _ => (None, title.to_owned()),
+    }
 }
 
 /// Render a pending version and its surviving release-affecting commits.
@@ -178,26 +189,30 @@ pub fn configured_changelog<'a, Id>(
             continue;
         };
         let (scope, subject) = match &decision.commit {
-            Ok(commit) => (commit.scope.as_deref(), commit.description.as_str()),
-            Err(raw) => (None, raw.message.lines().next().unwrap_or_default()),
+            Ok(commit) => (commit.scope.clone(), commit.description.clone()),
+            Err(raw) => (
+                None,
+                raw.message.lines().next().unwrap_or_default().to_owned(),
+            ),
         };
         let pull = membership(&decision.id);
-        let title = pull.and_then(|(_, title)| title);
-        let subject = title.unwrap_or(subject);
+        let (scope, subject) = pull
+            .and_then(|(_, title)| title)
+            .map_or((scope, subject), title_parts);
         let subject = if options.changelog_sentence_case == Some(true) {
             let mut chars = subject.chars();
             chars.next().map_or_else(String::new, |c| {
                 c.to_uppercase().collect::<String>() + chars.as_str()
             })
         } else {
-            subject.to_owned()
+            subject
         };
         let mut entry = ChangelogEntry {
             id: &decision.id,
             section,
             rank,
             pull_request: pull.map(|(number, _)| number),
-            scope: if title.is_some() { None } else { scope },
+            scope,
             subject,
             details: details(&decision.id),
         };
@@ -233,7 +248,7 @@ pub fn configured_changelog<'a, Id>(
             previous = Some(&entry.section);
         }
         markdown.push_str("- ");
-        if let Some(scope) = entry.scope {
+        if let Some(scope) = &entry.scope {
             write!(markdown, "**{scope}:** ").unwrap();
         }
         markdown.push_str(&entry.subject);
@@ -241,7 +256,9 @@ pub fn configured_changelog<'a, Id>(
             write!(markdown, " ({author})").unwrap();
         }
         if let Some(url) = &entry.details.commit_url {
-            write!(markdown, " [commit]({url})").unwrap();
+            let id = url.rsplit('/').next().unwrap_or_default();
+            let short = id.get(..7).unwrap_or(id);
+            write!(markdown, " ([{short}]({url}))").unwrap();
         }
         for issue in &entry.details.issues {
             write!(markdown, " [#{}]({})", issue.number, issue.url).unwrap();
