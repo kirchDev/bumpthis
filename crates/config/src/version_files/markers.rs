@@ -53,6 +53,7 @@ impl VersionFile {
         source: &str,
         version: &str,
         date: Option<&str>,
+        tagged_build: u64,
     ) -> super::Result<Vec<(Range<usize>, String)>> {
         let span = match self.updater {
             Updater::Json | Updater::Yaml | Updater::Toml | Updater::Xml => {
@@ -105,6 +106,7 @@ impl VersionFile {
                     source,
                     version,
                     self.key.as_deref(),
+                    tagged_build,
                 );
             }
             Updater::Marker => {
@@ -333,7 +335,18 @@ fn plan_file<'a>(
     }
     .ok_or_else(|| invalid(path, "Expected a tracked regular UTF-8 marker file."))?;
     let input = edits.get(path).unwrap_or(&source);
-    let editor = configured_editor(root, date_revision, path, input, selectors)?;
+    let selectors: Vec<_> = selectors.collect();
+    let tagged_builds =
+        super::mobile::tagged_builds(root, head, selectors.iter().map(|(file, _)| *file))?;
+    let tagged_build = tagged_builds.get(path).copied().unwrap_or(0);
+    let editor = configured_editor(
+        root,
+        date_revision,
+        path,
+        input,
+        selectors.into_iter(),
+        tagged_build,
+    )?;
     if let Some(new) = editor.finish() {
         edits.insert(path.to_owned(), new);
     }
@@ -347,6 +360,7 @@ pub(super) fn configured_editor<'a, 'b>(
     path: &str,
     source: &'a str,
     selectors: impl Iterator<Item = (&'b VersionFile, &'b str)>,
+    tagged_build: u64,
 ) -> Result<Editor<'a>, Diagnostic> {
     let mut editor = Editor {
         source,
@@ -362,7 +376,7 @@ pub(super) fn configured_editor<'a, 'b>(
             date = Some(bumpthis_git::commit_date(root, head)?);
         }
         for (span, value) in file
-            .replacements(source, version, date.as_deref())
+            .replacements(source, version, date.as_deref(), tagged_build)
             .map_err(|why| invalid(path, why))?
         {
             if spans

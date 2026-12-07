@@ -416,6 +416,40 @@ fn tag_refs(path: &Path) -> Result<Vec<u8>, Error> {
     )?)
 }
 
+fn tagged_commit(path: &Path, oid: &str, tag: &str) -> Result<Option<String>, Error> {
+    let target = format!("{oid}^{{commit}}");
+    let peeled = git(path, &["rev-parse", "--verify", "--quiet", &target])?;
+    if peeled.output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let id = output_text(peeled)
+        .map_err(|e| e.at(Location::Tag(tag.into())))?
+        .trim_end()
+        .to_owned();
+    Ok(Some(id))
+}
+
+/// Pin all locally available release-tag commits, including divergent maintenance lines.
+pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSet<String>, Error> {
+    let mut commits = BTreeSet::new();
+    for record in tag_refs(path)?.split(|b| *b == b'\n') {
+        let Some((oid, tag)) = str::from_utf8(record)
+            .ok()
+            .and_then(|line| line.split_once('\0'))
+        else {
+            continue;
+        };
+        let is_release = formats
+            .iter()
+            .filter_map(|f| f.version_text(tag))
+            .any(|v| bumpthis_core::ReleaseVersion::parse(v).is_some() || v.contains("-nightly."));
+        if is_release && let Some(commit) = tagged_commit(path, oid, tag)? {
+            commits.insert(commit);
+        }
+    }
+    Ok(commits)
+}
+
 #[derive(Default)]
 struct ReleaseTags {
     last: Option<Release>,
@@ -449,15 +483,9 @@ fn release_tags(
         {
             continue;
         }
-        let target = format!("{oid}^{{commit}}");
-        let peeled = git(path, &["rev-parse", "--verify", "--quiet", &target])?;
-        if peeled.output.status.code() == Some(1) {
+        let Some(id) = tagged_commit(path, oid, tag)? else {
             continue;
-        }
-        let id = output_text(peeled)
-            .map_err(|e| e.at(Location::Tag(tag.into())))?
-            .trim_end()
-            .to_owned();
+        };
         if !graph.contains_key(&id) {
             continue;
         }

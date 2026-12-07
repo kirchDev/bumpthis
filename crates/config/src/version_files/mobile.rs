@@ -1,6 +1,9 @@
 //! Edit literal fields without reserializing build scripts or project files.
-use crate::Updater;
+use crate::{Updater, VersionFile};
+use bumpthis_core::Diagnostic;
+use bumpthis_git::{RootFile, TagFormat, read_root_files, release_tag_commits};
 use std::ops::Range;
+use std::{collections::BTreeMap, path::Path};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -68,7 +71,7 @@ fn uncomment(source: &str, ruby: bool) -> String {
     String::from_utf8(clean).expect("only complete comments were replaced with ASCII")
 }
 
-fn script_fields(updater: Updater, source: &str) -> Result<Fields> {
+fn script_fields(updater: Updater, source: &str, builds_only: bool) -> Result<Fields> {
     let clean = if updater == Updater::GradleProperties {
         source.to_owned()
     } else {
@@ -105,7 +108,7 @@ fn script_fields(updater: Updater, source: &str) -> Result<Fields> {
             .find(|c: char| c == '=' || c.is_whitespace())
             .unwrap_or(line.len());
         let key = &line[..end];
-        let target = if key == version_key {
+        let target = if !builds_only && key == version_key {
             &mut fields.versions
         } else if Some(key) == build_key {
             &mut fields.builds
@@ -144,6 +147,9 @@ fn script_fields(updater: Updater, source: &str) -> Result<Fields> {
         }
         target.push(span(&clean, inner));
     }
+    if builds_only {
+        return Ok(fields);
+    }
     if fields.versions.is_empty() || (build_key.is_some() && fields.builds.is_empty()) {
         return Err(format!("Missing required {updater:?} version field."));
     }
@@ -154,7 +160,7 @@ fn script_fields(updater: Updater, source: &str) -> Result<Fields> {
     Ok(fields)
 }
 
-fn plist_fields(source: &str) -> Result<Fields> {
+fn plist_fields(source: &str, builds_only: bool) -> Result<Fields> {
     let doc = roxmltree::Document::parse_with_options(
         source,
         roxmltree::ParsingOptions {
@@ -169,17 +175,93 @@ fn plist_fields(source: &str) -> Result<Fields> {
             &doc,
             &format!("/plist/dict/key[.='{key}']/following-sibling::*[1][self::string]"),
             |s| Ok(s.trim()),
-        )?.ok_or_else(|| format!("Missing plist key {key}."))
+        )?
+        .ok_or_else(|| format!("Missing plist key {key}."))
     };
+    let mut fields = Fields {
+        versions: vec![],
+        builds: vec![field("CFBundleVersion")?],
+    };
+    if builds_only {
+        return Ok(fields);
+    }
     let version = field("CFBundleShortVersionString")?;
     if !source[version.clone()].starts_with(|c: char| c.is_ascii_digit()) {
         return Err("Expected a literal CFBundleShortVersionString.".into());
     }
-    let fields = Fields {
-        versions: vec![version],
-        builds: vec![field("CFBundleVersion")?],
-    };
+    fields.versions.push(version);
     Ok(fields)
+}
+
+fn fields(updater: Updater, source: &str, builds_only: bool) -> Result<Fields> {
+    if updater == Updater::Plist {
+        plist_fields(source, builds_only)
+    } else {
+        script_fields(updater, source, builds_only)
+    }
+}
+
+/// Read the same paths across local release tags once per tagged commit.
+pub(super) fn tagged_builds<'a>(
+    root: &Path,
+    head: &str,
+    files: impl Iterator<Item = &'a VersionFile>,
+) -> std::result::Result<BTreeMap<String, u64>, Diagnostic> {
+    let counters: BTreeMap<_, _> = files
+        .filter(|f| {
+            matches!(
+                f.updater,
+                Updater::Android | Updater::Xcode | Updater::Plist
+            ) && matches!(f.key.as_deref(), None | Some("increment"))
+        })
+        .map(|f| (f.path.as_str(), f.updater))
+        .collect();
+    let mut maxima = BTreeMap::<String, u64>::new();
+    if counters.is_empty() {
+        return Ok(maxima);
+    }
+
+    let config = crate::parse(
+        root,
+        Some(head),
+        &read_root_files(root, head, &crate::NAMES)?,
+    )?;
+    let mut formats = vec![TagFormat::for_component(None, Some(&config.tag_template))?];
+    for (name, component) in &config.components {
+        formats.push(TagFormat::for_component(
+            Some(name),
+            Some(&component.tag_template),
+        )?);
+    }
+    let paths: Vec<_> = counters.keys().copied().collect();
+    for commit in release_tag_commits(root, &formats)? {
+        for (path, file) in read_root_files(root, &commit, &paths)? {
+            let RootFile::Regular(bytes) = file else {
+                continue;
+            };
+            let Ok(source) = str::from_utf8(&bytes) else {
+                continue;
+            };
+            let Ok(fields) = fields(counters[path.as_str()], source, true) else {
+                continue;
+            };
+            for range in fields.builds {
+                let digits = &source[range];
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                let number = digits.parse::<u64>().map_err(|_| {
+                    super::invalid(
+                        &path,
+                        format!("Tagged build number overflows at commit {commit}."),
+                    )
+                })?;
+                let previous = maxima.entry(path.clone()).or_default();
+                *previous = (*previous).max(number);
+            }
+        }
+    }
+    Ok(maxima)
 }
 
 fn next_build(mode: &str, version: &str, previous: u64) -> Result<u64> {
@@ -217,12 +299,9 @@ pub(super) fn replacements(
     source: &str,
     version: &str,
     mode: Option<&str>,
+    tagged_build: u64,
 ) -> Result<Vec<(Range<usize>, String)>> {
-    let fields = if updater == Updater::Plist {
-        plist_fields(source)?
-    } else {
-        script_fields(updater, source)?
-    };
+    let fields = fields(updater, source, false)?;
     if mode.is_some() && fields.builds.is_empty() {
         return Err(format!("{updater:?} has no build number strategy."));
     }
@@ -246,6 +325,11 @@ pub(super) fn replacements(
             .map_err(|_| "Expected an unsigned integer build number.")
     })?;
     if !fields.builds.is_empty() && changed {
+        let previous = if mode == "increment" {
+            previous.max(tagged_build)
+        } else {
+            previous
+        };
         let build = next_build(mode, version, previous)?;
         if updater == Updater::Android && build > 2_100_000_000 {
             return Err("Android versionCode exceeds 2100000000.".into());

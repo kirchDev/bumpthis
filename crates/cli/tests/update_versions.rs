@@ -1194,16 +1194,30 @@ fn mobile_version_file_fixtures() {
 }
 
 #[test]
-fn mobile_build_numbers_advance_from_each_committed_file() {
+fn mobile_build_numbers_across_release_lines() {
     let repo = repository(&[
         (
             "bumpthis.toml",
-            "version-files = [{path='app.gradle', updater='android'}, {path='sdk.gradle', updater='android', key='semver'}]",
+            "version-files = [{path='app.gradle', updater='android'}, {path='sdk.gradle', updater='android', key='semver'}]\n[components.sdk]\npath='sdk'",
         ),
         ("app.gradle", "versionName '2.0.0'\nversionCode 51"),
         ("sdk.gradle", "versionName '1.4.0'\nversionCode 27"),
     ]);
-    repo.git(&["switch", "-c", "maintenance"]);
+    repo.git(&["branch", "maintenance"]);
+    fs::write(
+        repo.0.join("app.gradle"),
+        "versionName '2.1.0'\nversionCode 96",
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("sdk.gradle"),
+        "versionName '3.0.0'\nversionCode 3000000",
+    )
+    .unwrap();
+    repo.git(&["add", "app.gradle", "sdk.gradle"]);
+    repo.commit("feat: main release");
+    repo.git(&["tag", "-a", "sdk-v2.1.0", "-m", "SDK release"]);
+    repo.git(&["switch", "maintenance"]);
     let result = repo.run("update-versions", &["app.gradle=1.4.1", "sdk.gradle=1.5.0"]);
     assert!(
         result.status.success(),
@@ -1212,7 +1226,7 @@ fn mobile_build_numbers_advance_from_each_committed_file() {
     );
     assert_eq!(
         repo.git(&["show", ":app.gradle"]),
-        "versionName '1.4.1'\nversionCode 52"
+        "versionName '1.4.1'\nversionCode 97"
     );
     assert_eq!(
         repo.git(&["show", ":sdk.gradle"]),

@@ -177,6 +177,7 @@ fn inspect_file(
             path,
             source,
             settings.iter().map(|file| (file, expected.as_str())),
+            0,
         )?
     } else {
         let doc = Document::parse(path.rsplit('/').next().unwrap(), source)
