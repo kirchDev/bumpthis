@@ -7,6 +7,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub mod preview;
 #[cfg(test)]
 mod tests;
 
@@ -34,11 +35,16 @@ impl GitHub {
         } else {
             format!("https://{}/api/v3", repository.host)
         };
-        let alternate_host = (repository.host == "github.com").then_some("api.github.com");
+        let tenant = repository
+            .host
+            .strip_suffix(".ghe.com")
+            .is_some_and(|label| !label.contains('.'));
+        let alternate_host =
+            (repository.host == "github.com" || tenant).then(|| format!("api.{}", repository.host));
         let base = validated_base(
             api_base.unwrap_or(&default),
             &repository.host,
-            alternate_host,
+            alternate_host.as_deref(),
         )?;
         let endpoint = format!("{base}/repos/{}", repository.project);
         Ok(Self {

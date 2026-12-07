@@ -36,15 +36,14 @@ With the locked Cargo dependencies cached, run `cargo test --locked --offline -p
 
 ### Cut a release
 
-**The first public release is on hold.** The maintainer must review the complete implementation and separately approve the first live operation. A passing rehearsal, green CI or a merge grants no publication approval. Live acceptance remains outstanding until the managed PR, its verified tags and forge notes, the publisher handoffs and a repeat run have been checked on GitHub.
+Before the first release, a maintainer creates the GitHub environment `release`, restricts it to `main` and configures required reviewers. Enable **Allow GitHub Actions to create and approve pull requests** in the repository's Actions settings so the workflow token can open the managed PR. The maintainer owns the first live publication.
 
-1. After approval, open **Actions → Release → Run workflow**, select `main` and choose `prepare`. Leave the PR number empty and confirm approval. Only a repository maintainer or admin can run the writer. It builds the CLI from the reviewed full commit SHA in `release.yml`, using that revision's Rust toolchain and committed Cargo.lock. Updating the bootstrap requires a reviewed change to the pin and another rehearsal.
-2. Open the managed PR from `bumpthis/release/main`. A writer selects **Approve workflows to run** in the PR merge box. GitHub queues CI and CodeQL for approval when the workflow token opens, synchronizes or reopens the PR. A second `prepare` refreshes the same PR. After a head change, approve the new runs if prompted. [GitHub workflow-token event behavior](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)
-3. Review the shared versions, path dependencies, Cargo.lock and each crate's dated changelog. Confirm that the current head shows **Verified** for the Actions bot, the lint and format job actually ran, `CI / Gate` passed and the required CodeQL analysis reported for that head. Use **Create a merge commit** once the ruleset permits the merge.
-4. Dispatch **Release** on `main` again, choose `publish`, enter the merged **managed release PR** number and confirm approval. bumpthis verifies the merge and publishes annotated tags and per-crate notes at its exact commit. The binary publisher receives the successful release JSON. Its verified CLI tag also selects the image to publish.
-5. Verify the forge notes, tags, Linux archives, SHA-256 checksums and image for that CLI tag. To resume an interrupted publication, repeat `publish` with the same PR number. bumpthis checks the existing records before completing missing writes.
+1. Promote `dev` into `main` with a merge commit. The push starts **Release**, which builds the CLI from that checkout with its committed lockfile. The repository's own Action runs `release-pr --github-actions-signing` with that binary to open or refresh `bumpthis/release/main`. This works even before a CLI binary has been published.
+2. Review the versions, dependencies, Cargo.lock and dated changelogs in the managed PR. A writer approves CI and CodeQL runs if prompted. Check the Actions bot's **Verified** signature and the required checks for the current head, then use **Create a merge commit**.
+3. The push for that merge builds the x86-64 and Arm64 Linux archives, `SHA256SUMS` and SPDX documents. Review the commit and build in **Actions → Release** and approve the pending `release` deployment. The local Action runs `bumpthis release` with the merged PR number. It verifies the managed commit, tags it and attaches the binaries, checksums and signed evidence before making the CLI release public.
+4. The image workflow receives the CLI tag from the successful release result. Verify the per-crate notes, CLI downloads and image for that tag. To resume an interrupted run, choose **Re-run failed jobs** on the original run. Publication reuses the staged build inputs, checks the existing tags, assets and signatures, and completes missing writes.
 
-Both operations use the repository-scoped `GITHUB_TOKEN` and the same pinned CLI with `--github-actions-signing`. Prepare submits the planned Git tree and single parent through the GitHub API under the Actions bot identity. GitHub supplies the signature. bumpthis checks the verified identity, returned SHA, tree, parent and managed message before updating the branch. Publish checks GitHub's verification for the merged PR's original head before writing tags or notes. The former `74a457a` bootstrap predates this mode. The only operator inputs are the dispatch operation, its approval and, for publish, the merged PR number. GitHub supplies the token and signing key. [GitHub bot signature verification](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification#signature-verification-for-bots)
+Self-release is this repository's exception to the shared-workflow rule. CI, CodeQL and promotion still call `kirchDev/workflows`.
 
 ### Publish the GitLab Catalog component
 
@@ -54,7 +53,7 @@ The external GitLab project distributes the reviewed component from this reposit
 
    ```sh
    scratch=$(mktemp -d)
-   python3 scripts/export_gitlab_component.py "$source_sha" "$scratch/catalog"
+   cargo run --locked -p bumpthis --example export_gitlab_component -- "$source_sha" "$scratch/catalog"
    ```
 
    The export contains the template, Catalog README, license, consumer example, tag pipeline and `SOURCE_COMMIT`. Run `pnpm check:gitlab` to exercise the export against two local revisions and run the component and downstream job on generated histories.
@@ -65,7 +64,7 @@ The external GitLab project distributes the reviewed component from this reposit
 
 **Checks awaiting the first approved release**
 
-- Confirm the CLI image publication builds and verifies the released binary and Python interpreter in both Linux image variants, and passes the amd64 runtime smoke test.
+- Confirm the CLI image contains the released binaries for Linux amd64 and arm64 and runs a prediction against a mounted checkout.
 - Find the released component version in the GitLab CI/CD Catalog. On GitLab.com, resolve its versioned include and pull the released CLI image on a consumer runner.
 - Run the consumer example on pending and no-release histories. Verify that GitLab uploads `.bumpthis-gitlab.env` and passes all three variables to the downstream job, including the empty `BUMPTHIS_NEXT_VERSION=` for a no-release history.
 - Repeat the include, image pull, report upload and downstream checks on self-managed GitLab using a tagged import or mirror of the component and a registry mirror of the multi-platform image.

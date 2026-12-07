@@ -4,7 +4,7 @@ import { join } from 'node:path';
 const output = 'dist/playground';
 const shim = 'node_modules/@bjorn3/browser_wasi_shim';
 mkdirSync(output, { recursive: true });
-cpSync('playground', output, { recursive: true });
+cpSync('crates/playground/web/site', output, { recursive: true });
 cpSync(join(shim, 'dist'), join(output, 'wasi'), { recursive: true });
 copyFileSync(join(shim, 'LICENSE-MIT'), join(output, 'wasi/LICENSE-MIT'));
 copyFileSync(

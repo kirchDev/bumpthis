@@ -62,6 +62,7 @@ mod drafts;
 pub use drafts::{DraftRelease, Drafts};
 mod gitea;
 mod github;
+pub use github::preview::PreviewPull;
 mod gitlab;
 mod http;
 mod managed;

@@ -386,3 +386,75 @@ fn newest_unreverted_prerelease_channel_wins_offline() {
         "{out:?}"
     );
 }
+
+#[test]
+fn writes_runner_outputs_from_the_prediction() {
+    for (provider, variable) in [
+        ("github", "GITHUB_OUTPUT"),
+        ("forgejo", "FORGEJO_OUTPUT"),
+        ("gitea", "GITEA_OUTPUT"),
+        ("bitbucket", "BITBUCKET_PIPELINES_VARIABLES_PATH"),
+        ("gitlab", ""),
+    ] {
+        let repo = Repo::new();
+        repo.commit("docs: guide");
+        repo.git(&["tag", "v2.1.0"]);
+        let file = repo.0.join(".bumpthis-gitlab.env");
+        for (msg, pending, version, bump) in [
+            ("docs: guide", false, "", "none"),
+            ("fix: typo", true, "2.1.1", "patch"),
+        ] {
+            repo.commit(msg);
+            fs::write(&file, "existing=keep\n").unwrap();
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_bumpthis"));
+            command
+                .current_dir(&repo.0)
+                .args(["next", "--ci-output", provider, "--json"]);
+            if !variable.is_empty() {
+                command.env(variable, &file);
+            }
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let record = if matches!(provider, "gitlab" | "bitbucket") {
+                format!(
+                    "BUMPTHIS_PENDING={pending}\nBUMPTHIS_NEXT_VERSION={version}\nBUMPTHIS_BUMP={bump}\n"
+                )
+            } else {
+                format!("pending={pending}\nnext-version={version}\nbump={bump}\n")
+            };
+            let prefix = if provider == "gitlab" {
+                ""
+            } else {
+                "existing=keep\n"
+            };
+            assert_eq!(
+                fs::read_to_string(&file).unwrap(),
+                format!("{prefix}{record}")
+            );
+        }
+    }
+}
+
+#[test]
+fn ci_runner_preserves_quoted_arguments_and_command_status() {
+    let repo = Repo::new();
+    for (command, status) in [
+        ("lint 'feat: search for files'", 0),
+        ("lint 'bad title'", 1),
+        (" ", 2),
+        ("next --component missing", 2),
+    ] {
+        assert_eq!(
+            repo.run("ci-run", &["gitlab", "--", command]).status.code(),
+            Some(status)
+        );
+        assert!(!repo.0.join(".bumpthis-gitlab.env").exists());
+    }
+    let out = repo.run("ci-run", &["gitlab", "--", "--json next"]);
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["command"],
+        "next"
+    );
+    assert!(repo.0.join(".bumpthis-gitlab.env").exists());
+}

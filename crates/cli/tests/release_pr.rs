@@ -625,29 +625,8 @@ suite = ["cli", "lib"]
                 .unwrap();
             assert!(copied.success());
         }
-        let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
-        let adapters: Vec<_> = config
-            .components
-            .into_iter()
-            .filter(|(_, c)| root.join(&c.path).join("pyproject.toml").is_file())
-            .collect();
-        assert!(
-            adapters
-                .iter()
-                .any(|(name, _)| name == "bumpthis-woodpecker")
-        );
-        for (_, adapter) in &adapters {
-            let manifest = adapter.path.join("pyproject.toml");
-            fs::create_dir_all(repo.0.join(&adapter.path)).unwrap();
-            fs::copy(root.join(&manifest), repo.0.join(manifest)).unwrap();
-        }
         repo.git(&["add", "."]);
         repo.commit("chore: configure the workspace");
-        for (_, adapter) in &adapters {
-            fs::write(repo.0.join(&adapter.path).join("fix"), "fix").unwrap();
-        }
-        repo.git(&["add", "."]);
-        repo.commit("fix: repair adapters");
         fs::write(repo.0.join("crates/core/feature"), "feature").unwrap();
         repo.git(&["add", "."]);
         repo.commit("feat(core): add a feature");
@@ -665,6 +644,10 @@ suite = ["cli", "lib"]
         assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), head);
         assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
         let pull = merge_prepared(&repo, MergeMethod::MergeCommit);
+        let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+        for name in &config.verification.artifacts["bumpthis"] {
+            artifact_fixture(&repo, name);
+        }
         let publish_signed =
             || publish_with(&repo, &path, "17", &["--json", "--github-actions-signing"]);
         let published = publish_signed();
@@ -695,27 +678,8 @@ suite = ["cli", "lib"]
         let members = workspace["packages"].as_array().unwrap();
         assert_eq!(
             report["data"]["tags"].as_array().unwrap().len(),
-            members.len() + adapters.len()
+            members.len()
         );
-        for (name, adapter) in &adapters {
-            let tag = format!("{name}-v0.1.0");
-            assert!(
-                report["data"]["tags"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(tag)),
-                "expected {tag} in {report}"
-            );
-            let manifest = format!("{tag}:{}/pyproject.toml", adapter.path.display());
-            assert!(
-                repo.git(&["show", &manifest])
-                    .contains("version = \"0.1.0\"")
-            );
-            assert_eq!(
-                repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
-                pull["merge_commit_sha"]
-            );
-        }
         for member in members {
             let name = member["name"].as_str().unwrap();
             assert_eq!(member["version"], "0.1.0", "{name}");
@@ -750,14 +714,8 @@ suite = ["cli", "lib"]
     }
 
     #[test]
-    fn hands_only_the_verified_cli_tag_to_the_binary_publisher() {
-        for (group, expected) in [
-            (
-                "[linked-groups]\nworkspace = ['cli', 'lib']",
-                "cli-tag=v0.1.0\n",
-            ),
-            ("", "cli-tag=\n"),
-        ] {
+    fn reports_only_components_in_the_verified_release() {
+        for group in ["[linked-groups]\nworkspace = ['cli', 'lib']", ""] {
             let repo = Repo::init(&["-b", "main"]);
             fs::write(repo.0.join("bumpthis.toml"), format!(
                 "{group}\n[components.cli]\npath = 'crates/cli'\ntag-template = 'v{{version}}'\n[components.lib]\ntag-template = 'validation-v{{version}}'\n"
@@ -783,39 +741,49 @@ suite = ["cli", "lib"]
             assert!(prepared.status.success(), "{prepared:?}");
             merge_prepared(&repo, MergeMethod::MergeCommit);
 
-            let select = |document: &[u8]| {
-                let input = repo.0.join("result.json");
-                fs::write(&input, document).unwrap();
-                Command::new("python3")
-                    .arg(concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../scripts/release-cli-tag.py"
-                    ))
-                    .stdin(fs::File::open(input).unwrap())
-                    .current_dir(&repo.0)
-                    .output()
-                    .unwrap()
-            };
-            let publish_and_select = || {
-                let out = publish_with(&repo, &path, "17", &["--json"]);
-                assert!(out.status.success(), "{out:?}");
-                let selection = select(&out.stdout);
-                assert!(selection.status.success(), "{selection:?}");
-                assert_eq!(String::from_utf8(selection.stdout).unwrap(), expected);
-                out.stdout
-            };
-            let report = publish_and_select();
-            let writes = fs::read(repo.0.join("writes")).unwrap();
-            publish_and_select();
-            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
-
+            let out = publish_with(&repo, &path, "17", &["--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let mut releases = vec![];
             if !group.is_empty() {
-                repo.git(&["tag", "-f", "-a", "v0.1.0", "-m", "moved tag", "HEAD"]);
-                let stale = select(&report);
-                assert!(!stale.status.success());
-                assert!(stale.stdout.is_empty());
+                releases.push(json!({"component":"cli","version":"0.1.0","tag":"v0.1.0"}));
             }
+            releases.push(json!({"component":"lib","version":"0.1.0","tag":"validation-v0.1.0"}));
+            assert_eq!(data["data"]["releases"], json!(releases));
         }
+    }
+
+    #[test]
+    fn local_action_binary_exports_the_verified_release_document() {
+        let (repo, path, _) = merged_group(MergeMethod::Squash);
+        let output = repo.0.join("outputs");
+        let run = Command::new("bash")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../integrations/github/action.sh"
+            ))
+            .current_dir(&repo.0)
+            .env("PATH", path)
+            .env("GITHUB_TOKEN", "fixture")
+            .env("GITHUB_PATH", repo.0.join("paths"))
+            .env("GITHUB_OUTPUT", &output)
+            .env_remove("BUMPTHIS_VERSION")
+            .env("BUMPTHIS_BINARY_PATH", env!("CARGO_BIN_EXE_bumpthis"))
+            .env(
+                "BUMPTHIS_COMMAND",
+                "release --write --pr 17 --target main --project org/repo --json",
+            )
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let record = fs::read_to_string(output).unwrap();
+        assert_eq!(record.lines().count(), 1);
+        assert_eq!(
+            record.strip_prefix("result=").unwrap().as_bytes(),
+            run.stdout
+        );
+        let document: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(document["data"]["releases"][0]["component"], "cli");
     }
 
     fn publish(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
@@ -1000,6 +968,50 @@ suite = ["cli", "lib"]
         assert!(repo.git(&["tag", "-l", "v0.1"]).is_empty());
     }
 
+    fn artifact_fixture(repo: &Repo, name: &str) -> Value {
+        let artifacts = repo.0.join("artifacts");
+        fs::create_dir_all(&artifacts).unwrap();
+        fs::write(artifacts.join(name), b"abc").unwrap();
+        let sbom = json!({
+            "spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","dataLicense":"CC0-1.0",
+            "name":"app","documentNamespace":"https://example.invalid/sbom/1",
+            "creationInfo":{"created":"2026-01-01T00:00:00Z","creators":["Tool: fixture"]},
+            "files":[{"SPDXID":"SPDXRef-file","fileName":name,"checksums":[{"algorithm":"SHA256","checksumValue":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}]
+        });
+        fs::write(
+            artifacts.join(format!("{name}.spdx.json")),
+            sbom.to_string(),
+        )
+        .unwrap();
+        executable(repo, "cosign", include_str!("fixtures/cosign.py"));
+        sbom
+    }
+
+    #[test]
+    fn retries_an_interrupted_github_draft_asset_upload() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::MergeCommit,
+            r#"verification = { artifacts = { cli = ["app.bin"] } }"#,
+        );
+        artifact_fixture(&repo, "app.bin");
+        fs::write(repo.0.join("interrupt-upload"), "app.bin").unwrap();
+
+        let draft = || {
+            let record = fs::read(repo.0.join("release-v0.1.0")).unwrap();
+            serde_json::from_slice::<Value>(&record).unwrap()["draft"].clone()
+        };
+        let stored = repo.0.join("assets-1");
+        assert!(!publish(&repo, &path).status.success());
+        assert_eq!(draft(), true);
+        assert!(fs::read(stored.join("app.bin")).unwrap().is_empty());
+
+        let retry = publish(&repo, &path);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(draft(), false);
+        assert_eq!(fs::read(stored.join("app.bin")).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(stored).unwrap().count(), 4);
+    }
+
     #[test]
     fn draft_waits_for_verified_artifacts_and_reuses_uploaded_evidence() {
         let (repo, path, pull) = merged_packages(
@@ -1008,17 +1020,8 @@ suite = ["cli", "lib"]
 notifications = { team = "slack" }"#,
         );
         notification_fixtures(&repo, &[("slack", 204)]);
+        let sbom = artifact_fixture(&repo, "app.bin");
         let artifacts = repo.0.join("artifacts");
-        fs::create_dir(&artifacts).unwrap();
-        fs::write(artifacts.join("app.bin"), b"abc").unwrap();
-        let sbom = json!({
-            "spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","dataLicense":"CC0-1.0",
-            "name":"app","documentNamespace":"https://example.invalid/sbom/1",
-            "creationInfo":{"created":"2026-01-01T00:00:00Z","creators":["Tool: fixture"]},
-            "files":[{"SPDXID":"SPDXRef-file","fileName":"app.bin","checksums":[{"algorithm":"SHA256","checksumValue":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}]
-        });
-        fs::write(artifacts.join("app.bin.spdx.json"), sbom.to_string()).unwrap();
-        executable(&repo, "cosign", include_str!("fixtures/cosign.py"));
         let record = repo.0.join("release-v0.1.0");
         let draft = || {
             serde_json::from_slice::<Value>(&fs::read(&record).unwrap()).unwrap()["draft"].clone()

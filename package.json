@@ -31,11 +31,9 @@
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",
     "typecheck": "tsc --noEmit",
-    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && pnpm cargo:fmt && pnpm cargo:clippy && pnpm cargo:test && pnpm check:json && pnpm check:image && pnpm check:gitlab && pnpm check:playground",
+    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && pnpm cargo:fmt && pnpm cargo:clippy && pnpm cargo:test && pnpm check:playground",
     "check:fix": "pnpm lint:fix && pnpm format:fix && pnpm cargo:fmt:fix",
-    "check:gitlab": "node --test scripts/gitlab-component.test.mjs",
-    "check:image": "python3 -B -m unittest discover -s scripts/tests",
-    "check:json": "node --test scripts/json-output.test.ts",
+    "check:gitlab": "cargo test -p bumpthis --test gitlab_component",
     "check:policy": "node scripts/check-policy-parity.ts",
     "cargo:fmt": "cargo fmt --all --check",
     "cargo:fmt:fix": "cargo fmt --all",
@@ -45,8 +43,8 @@
     "taze": "taze",
     "taze:w": "taze -w",
     "prepare": "husky",
-    "build:playground": "cargo build --locked --release --target wasm32-wasip1 -p bumpthis-playground && node scripts/build-playground.mjs",
-    "check:playground": "pnpm build:playground && node --test scripts/playground.test.mjs"
+    "build:playground": "cargo build --locked --release --target wasm32-wasip1 -p bumpthis-playground && node crates/playground/web/build-playground.mjs",
+    "check:playground": "pnpm build:playground && node --test crates/playground/web/playground.test.mjs"
   },
   "devDependencies": {
     "@bjorn3/browser_wasi_shim": "0.4.2",
@@ -54,14 +52,12 @@
     "@commitlint/config-conventional": "^21.3.0",
     "@commitlint/types": "^21.3.0",
     "@types/node": "^26.6.11",
-    "ajv": "^8.20.0",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.3",
     "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
     "taze": "^21.3.0",
-    "typescript": "^7.0.2",
-    "yaml": "2.9.1"
+    "typescript": "^7.0.2"
   },
   "engines": {
     "node": ">=24"

@@ -300,7 +300,11 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
     })
 }
 
-pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+pub fn run(
+    args: Args,
+    json: bool,
+    runner: Option<crate::ci_output::Provider>,
+) -> Result<(), Diagnostic> {
     if !args.write {
         return Err(Diagnostic::new(
             "release.opt_in",
@@ -326,10 +330,17 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
     let commit = release.repo.commit.as_str();
     if json {
-        crate::output::success(
+        let releases: Vec<_> = release.releases.iter().map(|p| serde_json::json!({
+            "component": p.name, "version": p.section.version.as_str(), "tag": p.tag.as_str()
+        })).collect();
+        let document = crate::output::success_document(
             "release",
-            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags,"notifications":notifications}),
+            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags,"releases":releases,"notifications":notifications}),
         );
+        if let Some(provider) = runner {
+            provider.release_result(&document)?;
+        }
+        println!("{document}");
     } else {
         println!("Released {} at {commit}.", tags.join(", "));
     }

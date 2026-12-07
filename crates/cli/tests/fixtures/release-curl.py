@@ -29,6 +29,11 @@ if "--output" in sys.argv:
         dest.parent.mkdir(exist_ok=True)
         if dest.exists():
             print("422", end="")
+        elif (root / "interrupt-upload").exists():
+            (root / "interrupt-upload").rename(root / "starter-name")
+            assert (root / "starter-name").read_text() == name
+            dest.touch()
+            print("502", end="")
         else:
             src = Path(sys.argv[sys.argv.index("--data-binary") + 1][1:])
             dest.write_bytes(src.read_bytes())
@@ -141,11 +146,21 @@ if path == "/git/refs" and method == "POST":
 if path.startswith("/releases?"):
     records = [json.loads(p.read_text()) for p in root.glob("release-*") if p.is_file()]
     respond(records if path.endswith("page=1") else [])
+starter = root / "starter-name"
+if path.startswith("/releases/assets/") and method == "DELETE":
+    asset_id = int(path.split("/")[-1])
+    asset = sorted((root / f"assets-{asset_id // 1000}").iterdir())[asset_id % 1000]
+    assert asset.name == starter.read_text() and asset.stat().st_size == 0
+    asset.unlink()
+    starter.unlink()
+    print("\n204", end="")
+    sys.exit(0)
 if path.startswith("/releases/") and "/assets?" in path:
     release_id = int(path.split("/")[2])
     directory = root / f"assets-{release_id}"
     assets = sorted(directory.iterdir()) if directory.exists() and path.endswith("page=1") else []
-    respond([{"id": release_id * 1000 + i, "name": item.name} for i, item in enumerate(assets)])
+    respond([{"id": release_id * 1000 + i, "name": item.name, "size": item.stat().st_size,
+              "state": "starter" if starter.exists() and starter.read_text() == item.name else "uploaded"} for i, item in enumerate(assets)])
 if path.startswith("/releases/") and path.split("/")[-1].isdigit():
     for record_path in root.glob("release-*"):
         record = json.loads(record_path.read_text())

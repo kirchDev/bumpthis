@@ -32,6 +32,12 @@ fn binds_the_preferred_token_to_one_https_api_origin() {
             Some("https://ghe.test:8443/custom/api/v3/"),
             Some("https://ghe.test:8443/custom/api/v3/repos/org/repo"),
         ),
+        (
+            "acme.ghe.com",
+            "acme.ghe.com",
+            Some("https://api.other.ghe.com"),
+            None,
+        ),
         ("ghe.test", "github.com", None, None),
         (
             "ghe.test",
@@ -455,4 +461,96 @@ fn validates_ref_names_and_normalizes_complete_object_ids() {
         ObjectId::new(&"F".repeat(64)).unwrap().as_str(),
         "f".repeat(64)
     );
+}
+
+#[test]
+fn preview_updates_its_bot_comment_and_rechecks_before_setting_status() {
+    let pr = json!({"number":43,"state":"open","title":"fix: search","changed_files":1,
+        "base":{"sha":"a".repeat(40),"ref":"dev"},"head":{"sha":"b".repeat(40)}});
+    let expected = serde_json::from_value(pr.clone()).unwrap();
+    let check = || Exchange("GET", "/pulls/43", None, 200, pr.clone());
+    let marker = "<!-- bumpthis:pr-preview -->\n";
+    let manual = json!({"id":4,"user":{"login":"someone","type":"User"},"body":marker});
+    let owned = json!({"id":7,"user":{"login":"github-actions[bot]","type":"Bot"},"body":marker});
+    let body = format!(
+        "{marker}Assuming one squash commit with the current PR title on base `aaaaaaaaaaaa`, using the PR’s changed paths.\n\nsummary"
+    );
+    for (existing, moved, comment_code, status_code, outcome) in [
+        (true, false, 200, 200, "delivered"),
+        (false, true, 200, 200, "stale"),
+        (
+            false,
+            false,
+            403,
+            200,
+            "missing write permission for comment",
+        ),
+        (
+            false,
+            false,
+            200,
+            403,
+            "missing write permission for title status",
+        ),
+        (
+            false,
+            false,
+            403,
+            403,
+            "missing write permission for comment, title status",
+        ),
+    ] {
+        let comments = if existing {
+            json!([manual, owned])
+        } else {
+            json!([manual])
+        };
+        let mut last = pr.clone();
+        if moved {
+            last["title"] = json!("edited");
+        }
+        let mut calls = vec![
+            check(),
+            Exchange(
+                "GET",
+                "/issues/43/comments?per_page=100&page=1",
+                None,
+                200,
+                comments,
+            ),
+            check(),
+            Exchange(
+                if existing { "PATCH" } else { "POST" },
+                if existing {
+                    "/issues/comments/7"
+                } else {
+                    "/issues/43/comments"
+                },
+                Some(json!({"body":body})),
+                comment_code,
+                json!({}),
+            ),
+            Exchange("GET", "/pulls/43", None, 200, last),
+        ];
+        if !moved {
+            calls.push(Exchange("POST","/statuses/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            Some(json!({"context":"bumpthis / PR title","state":"failure","description":"Invalid PR title"})),status_code,json!({})));
+        }
+        assert_eq!(
+            server(calls)
+                .publish_preview(&expected, "summary", "failure", "Invalid PR title")
+                .unwrap(),
+            outcome
+        );
+    }
+    for field in ["/base/ref", "/base/sha", "/head/sha", "/state", "/title"] {
+        let mut changed = pr.clone();
+        *changed.pointer_mut(field).unwrap() = json!("changed");
+        assert!(
+            server(vec![Exchange("GET", "/pulls/43", None, 200, changed)])
+                .current_preview(&expected)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

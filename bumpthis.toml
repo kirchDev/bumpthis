@@ -13,9 +13,6 @@ workspace = [
 path = "crates/cli"
 tag-template = "v{version}"
 
-[components.bumpthis-bitbucket]
-path = "bitbucket"
-
 # Named libraries use the default {component}-v{version} tag.
 [components.bumpthis-config]
 path = "crates/config"
@@ -35,6 +32,9 @@ path = "crates/mcp"
 [components.bumpthis-playground]
 path = "crates/playground"
 
-# Independent plugin releases bundle the CLI recorded at their release commit.
-[components.bumpthis-woodpecker]
-path = "woodpecker"
+[verification.artifacts]
+bumpthis = [
+  "bumpthis-x86_64-unknown-linux-musl.tar.gz",
+  "bumpthis-aarch64-unknown-linux-musl.tar.gz",
+  "SHA256SUMS"
+]

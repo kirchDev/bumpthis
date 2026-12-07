@@ -1,4 +1,4 @@
-# Source template. Use the rendered file from the Bitbucket pipe release.
+# Replace 1.2.3 with a published CLI image tag.
 clone:
   depth: full
 
@@ -7,7 +7,7 @@ pipelines:
     - step:
         name: Predict the next release
         script:
-          - pipe: docker://ghcr.io/kirchdev/bumpthis-bitbucket:@PIPE_VERSION@
+          - pipe: docker://ghcr.io/kirchdev/bumpthis:1.2.3
             variables:
               BUMPTHIS_COMMAND: 'next'
               # BUMPTHIS_VERSION: 'v1.2.3'

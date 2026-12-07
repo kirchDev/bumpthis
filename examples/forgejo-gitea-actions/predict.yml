@@ -11,7 +11,7 @@ jobs:
           persist-credentials: false
 
       - id: prediction
-        uses: https://github.com/kirchDev/bumpthis@b2daac9c1184123f40f78f88cbc40861fd6db244
+        uses: https://github.com/kirchDev/bumpthis@b2bd2c33dea34d9da5552ff34efb3dede3400c83
         with:
           version: v1.2.3 # Replace with an existing CLI release tag.
           # asset-base-url: https://forge.example/tools/bumpthis/releases/download

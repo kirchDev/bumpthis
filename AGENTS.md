@@ -14,8 +14,8 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 - **`crates/core` takes no I/O dependency** — no filesystem, process, network or clock, so the CLI, the MCP server and a WASM build share one result. Reading Git belongs in `crates/git`, reading files in `crates/config`.
 - **Write each member’s `version` and `license = "MIT"` as literals.** Give each path dependency between members a `version` so bumpthis can update its requirement.
 - **Add a new crate to `bumpthis.toml`** with a component rooted at its crate directory and membership in the `workspace` linked group. The highest member bump advances the whole group. The CLI uses `v{version}` and the other members use `{component}-v{version}`.
-- **Leave versions, Cargo.lock release edits and dated changelog sections to the managed release PR.** The local `.github/workflows/release.yml` builds a reviewed source pin with its committed lockfile. Maintainers dispatch `prepare` on `main`. A writer approves CI and CodeQL runs in the managed PR. After the verified Actions bot commit passes the required checks and merges, maintainers dispatch `publish` with that PR number. See CONTRIBUTING.md for approval and rehearsal.
-- **Pass the successful native `bumpthis release --json` result to `.github/workflows/publish-cli-binaries.yml`.** Its verified CLI tag gates binary and image publication.
+- **Leave versions, Cargo.lock release edits and dated changelog sections to the managed release PR.** On a push to `main`, the local Action uses a CLI built from the checkout to open or refresh the managed PR. Review the verified Actions bot commit and required checks before merging.
+- **Approve publication through the `release` environment.** The managed merge builds the archives and checksums. The CLI attaches them through its artifact policy and the successful release result supplies the CLI tag for the image. See CONTRIBUTING.md for setup, rehearsal and retries.
 - **The toolchain is pinned in `rust-toolchain.toml`**; raise it there, not in CI. Edition 2024.
 
 ## Meta layer
@@ -24,7 +24,7 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 - **oxc, not eslint/prettier** — `.oxlintrc.json`, `.oxfmtrc.json`. `README.md` and `AGENTS.md` stay out of `oxfmt`.
 - **TypeScript without a build step**: `scripts/check-policy-parity.ts` and the `*.config.ts` run on Node's type stripping; `tsconfig.json` sets `erasableSyntaxOnly` — no enums, no parameter properties.
 - **Conventional Commits**, enforced by commitlint on commit-msg; Husky runs `lint-staged` on pre-commit. Never `--no-verify` unless asked.
-- **Never paste a workflow body into `.github/workflows/`.** Keep bumpthis-specific release orchestration here. Call released shared helpers from `kirchDev/workflows` by commit SHA with the version as a trailing comment.
+- **Never paste a workflow body into `.github/workflows/`.** Self-release, including the binary and image workflows, is the exception to the shared-workflow rule. For CI, CodeQL and promotion, call released shared helpers from `kirchDev/workflows` by commit SHA with the version as a trailing comment.
 - **Dependabot security blocks never get `target-branch`** (reason in `.github/dependabot.yml`).
 
 ## Branching

@@ -63,7 +63,7 @@ impl Http for Curl {
                 "--config",
                 "-",
                 "--write-out",
-                "\n%{http_code}",
+                "\n%{http_code}:%header{x-ratelimit-remaining}",
                 "--url",
                 url,
             ])
@@ -82,10 +82,12 @@ impl Http for Curl {
             .iter()
             .rposition(|b| *b == b'\n')
             .ok_or(Error::Transport)?;
-        let status = std::str::from_utf8(&bytes[split + 1..])
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .ok_or(Error::Transport)?;
+        let trailer = std::str::from_utf8(&bytes[split + 1..]).map_err(|_| Error::Transport)?;
+        let (status, remaining) = trailer.split_once(':').unwrap_or((trailer, ""));
+        let status = status.parse().map_err(|_| Error::Transport)?;
+        if matches!(status, 401 | 403) && remaining.trim() == "0" {
+            return Err(Error::Invalid("Forge API rate limit exhausted"));
+        }
         bytes.truncate(split);
         Ok((status, bytes))
     }

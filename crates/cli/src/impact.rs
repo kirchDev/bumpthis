@@ -72,11 +72,11 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ComponentImpact {
-    name: String,
+pub(crate) struct ComponentImpact {
+    pub name: String,
     before_next_version: Option<String>,
-    after_next_version: Option<String>,
-    bump: String,
+    pub after_next_version: Option<String>,
+    pub bump: String,
 }
 
 struct Forecast {
@@ -94,7 +94,7 @@ struct ComponentProposal<'a> {
     change: Option<ProposedChange<'a>>,
 }
 
-fn preview(
+pub(crate) fn preview(
     args: &RepositoryArgs,
     message: &str,
     paths: Option<&[PathBuf]>,

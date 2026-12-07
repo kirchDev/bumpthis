@@ -2,6 +2,7 @@
 
 mod api_check;
 mod changelog;
+mod ci_output;
 mod components;
 mod doctor;
 mod explain;
@@ -11,6 +12,7 @@ mod lint;
 mod next;
 mod notes;
 mod output;
+mod pr_preview;
 mod prediction;
 mod release;
 mod release_pr;
@@ -39,6 +41,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Calculate or publish the current GitHub pull request preview.
+    PrPreview { mode: pr_preview::Mode },
+    /// Run a quoted command from a CI adapter.
+    #[command(hide = true)]
+    CiRun {
+        provider: ci_output::Provider,
+        command: String,
+    },
     /// Review pending releases and confirm the next release step interactively.
     Tui(tui::Args),
     /// Tag and publish the verified merge of a managed release pull request.
@@ -77,7 +87,10 @@ fn failure(command: &str, diagnostic: Diagnostic, json: bool) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let mut args: Vec<_> = std::env::args_os().collect();
+    run(std::env::args_os().collect(), None)
+}
+
+fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -> ExitCode {
     // clap's built-in help subcommand treats trailing flags as subcommand names.
     // Read the global output mode even if parsing exits early (help or errors).
     let json_flag = args
@@ -122,11 +135,24 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
+        Some(Command::PrPreview { mode }) => match pr_preview::run(mode, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => failure("pr-preview", err, cli.json),
+        },
+        Some(Command::CiRun { provider, command }) => {
+            if runner.is_some() {
+                return failure("ci-run", ci_output::invalid_command(), cli.json);
+            }
+            match ci_output::arguments(provider, &command) {
+                Ok(argv) => run(argv, Some(provider)),
+                Err(err) => failure("ci-run", err, cli.json),
+            }
+        }
         Some(Command::Tui(args)) => match tui::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("tui", error, cli.json),
         },
-        Some(Command::Release(args)) => match release::run(args, cli.json) {
+        Some(Command::Release(args)) => match release::run(args, cli.json, runner) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("release", error, cli.json),
         },
