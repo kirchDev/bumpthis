@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       cli-tag:
-        description: Verified CLI tag from the successful publish-cli-binaries workflow
+        description: Verified CLI release tag (v-prefixed) from publish-cli-binaries
         required: true
         type: string
 
@@ -14,48 +14,80 @@ permissions:
   contents: read
   packages: write
 
+env:
+  IMAGE: ghcr.io/kirchdev/bumpthis
+
 jobs:
   version:
     if: inputs.cli-tag != ''
     concurrency: bumpthis-image-${{ inputs.cli-tag }}
-    outputs:
-      stable: ${{ steps.publish.outputs.stable }}
     runs-on: ubuntu-latest
+    outputs:
+      stable: ${{ steps.version.outputs.stable }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Prepare registry tools
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y skopeo
+      - id: version
         env:
-          GH_TOKEN: ${{ github.token }}
+          CLI_TAG: ${{ inputs.cli-tag }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y skopeo
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx create --use --driver docker-container
-      - name: Verify the release binaries and publish the version index
-        id: publish
+          version=${CLI_TAG#v}
+          tag=${version//+/_}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "${version%%+*}" != *-* ]]; then echo "stable=true" >> "$GITHUB_OUTPUT"; fi
+          if skopeo inspect --raw "docker://$IMAGE:$tag" >/dev/null 2>error; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif ! grep -Eiq '(manifest unknown|name unknown)' error; then
+            cat error >&2; exit 1
+          fi
+      - name: Fetch and verify released binaries
+        shell: bash
+        if: steps.version.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           CLI_TAG: ${{ inputs.cli-tag }}
         run: |
-          python3 scripts/release_image.py publish "$CLI_TAG"
-          if [[ "${CLI_TAG%%+*}" != *-* ]]; then echo "stable=true" >> "$GITHUB_OUTPUT"; fi
+          mkdir assets
+          cd assets
+          gh release download "$CLI_TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -p 'bumpthis-*-unknown-linux-musl.tar.gz'
+          sha256sum -- bumpthis-{x86_64,aarch64}-unknown-linux-musl.tar.gz | while read -r hash file; do
+            grep -Fx "$hash  $file" SHA256SUMS
+          done
+          mv bumpthis-x86_64-unknown-linux-musl.tar.gz amd64.tar.gz
+          mv bumpthis-aarch64-unknown-linux-musl.tar.gz arm64.tar.gz
+          cp ../Dockerfile ../scripts/image-entrypoint.sh .
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: steps.version.outputs.exists != 'true'
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        if: steps.version.outputs.exists != 'true'
+        with:
+          context: assets
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ steps.version.outputs.tag }}
 
   latest:
     needs: version
     if: needs.version.outputs.stable == 'true'
-    runs-on: ubuntu-latest
     concurrency: bumpthis-image-latest
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
-          persist-credentials: false
-      - name: Advance latest to the newest published stable version
-        env:
-          GH_TOKEN: ${{ github.token }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y skopeo
+      - name: Promote the newest published stable image
+        shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y skopeo
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          python3 scripts/release_image.py latest
+          newest=$(skopeo list-tags "docker://$IMAGE" | jq -r '.Tags[]' |
+            grep -E '^[0-9]+\.[0-9]+\.[0-9]+(_[0-9A-Za-z.-]+)?$' | sort -V | tail -1)
+          skopeo copy --all --preserve-digests "docker://$IMAGE:$newest" "docker://$IMAGE:latest"
