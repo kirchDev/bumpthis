@@ -32,7 +32,8 @@ pub struct DraftRelease {
     prerelease: bool,
     tag_name: String,
     name: String,
-    body: String,
+    // Forges may return null for empty notes.
+    body: Option<String>,
     target_commitish: String,
     html_url: Option<String>,
     upload_url: Option<String>,
@@ -155,7 +156,7 @@ impl<'a> Drafts<'a> {
         };
         if release.tag_name != tag.as_str()
             || release.name != tag.as_str()
-            || release.body != body
+            || release.body.as_deref().unwrap_or_default() != body
             || release.prerelease != prerelease
             || release.draft
                 && (mode == PublicationMode::VerifyOnly

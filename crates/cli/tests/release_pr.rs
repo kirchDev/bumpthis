@@ -789,7 +789,11 @@ suite = ["cli", "lib"]
                     .unwrap();
             let notes = std::path::Path::new(member["manifest_path"].as_str().unwrap())
                 .with_file_name("CHANGELOG.md");
-            assert_eq!(record["body"], fs::read_to_string(notes).unwrap());
+            // The release title already names the version.
+            let notes = fs::read_to_string(notes).unwrap();
+            let (heading, entries) = notes.split_once('\n').unwrap();
+            assert!(heading.starts_with("# "), "{heading}");
+            assert_eq!(record["body"], entries.trim_start_matches('\n'));
         }
         let tags = repo.git(&["show-ref", "--tags"]);
         let writes = fs::read(repo.0.join("writes")).unwrap();
@@ -1528,12 +1532,7 @@ notifications = { team = "slack" }"#,
                 serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0-rc.1")).unwrap())
                     .unwrap();
             assert_eq!(record["prerelease"], true);
-            assert!(
-                record["body"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("# 0.1.0-rc.1 (03/02/2026)")
-            );
+            assert!(record["body"].as_str().unwrap().starts_with("## "));
             assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0-rc.1");
             assert_eq!(repo.git(&["rev-parse", "v0.1.0-rc.1^{}"]), prepared);
         }
@@ -1602,11 +1601,10 @@ notifications = { team = "slack" }"#,
             let (repo, path, pull) = merged_group(method);
             let result = publish(&repo, &path);
             assert!(result.status.success(), "{result:?}");
-            for (tag, component, entries) in [
-                ("v0.1.0", "cli", ""),
+            for (tag, entries) in [
+                ("v0.1.0", ""),
                 (
                     "lib-v0.1.0",
-                    "lib",
                     "\n> **Generated summary:** Filter the result list.\n\n## Features\n\n- introduce filters\n\n# Migration guide\n\nUpgrade the filters.\n",
                 ),
             ] {
@@ -1619,10 +1617,7 @@ notifications = { team = "slack" }"#,
                     &fs::read(repo.0.join(format!("release-{tag}"))).unwrap(),
                 )
                 .unwrap();
-                assert_eq!(
-                    record["body"],
-                    format!("# {component} 0.1.0 (2026-02-03)\n{entries}")
-                );
+                assert_eq!(record["body"], entries.trim_start_matches('\n'));
             }
         }
     }

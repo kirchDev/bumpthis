@@ -71,7 +71,7 @@ pub(super) fn reconcile(
     }
     let Some(drafts) = drafts else {
         let record = client
-            .reconcile_version(tag, &repo.commit, &section.markdown, prerelease, mode)
+            .reconcile_version(tag, &repo.commit, section.body(), prerelease, mode)
             .map_err(forge_error)?;
         if key.is_some() && mode == PublicationMode::PublishTagged {
             verify_tag(false)?;
@@ -79,7 +79,7 @@ pub(super) fn reconcile(
         return Ok(record);
     };
     let release = drafts
-        .stage(tag, &repo.commit, &section.markdown, prerelease, mode)
+        .stage(tag, &repo.commit, section.body(), prerelease, mode)
         .map_err(forge_error)?;
     let Some(names) = artifacts else {
         verify_tag(false)?;

@@ -59,6 +59,16 @@ struct Section {
     markdown: String,
 }
 
+impl Section {
+    /// Forge release notes without the changelog header. The release already
+    /// shows its version and date.
+    fn body(&self) -> &str {
+        self.markdown
+            .split_once('\n')
+            .map_or("", |(_, entries)| entries.trim_start_matches('\n'))
+    }
+}
+
 /// Parse the full header written by release-pr. Other Markdown headings can
 /// appear verbatim inside a component's release notes.
 fn section_header<'a>(
