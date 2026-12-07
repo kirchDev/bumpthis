@@ -10,7 +10,8 @@ install_release() {
   local semver="^v$number\\.$number\\.$number(-$pre(\\.$pre)*)?(\\+$build(\\.$build)*)?$"
   [[ $tag =~ $semver ]] || fail 'version must be an exact CLI release tag'
   local base=${BUMPTHIS_ASSET_BASE_URL:-https://github.com/kirchDev/bumpthis/releases/download}
-  [[ $base =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[^?#[:space:]]*)?$ ]] || fail 'invalid HTTPS asset-base-url'
+  local host='(\[[[:xdigit:].]*:[[:xdigit:].:]*\]|[a-zA-Z0-9.-]+)'
+  [[ $base =~ ^https://$host(:[0-9]+)?(/[^?#[:space:]]*)?$ ]] || fail 'invalid HTTPS asset-base-url'
   local system=${RUNNER_OS:-$(uname -s)} machine=${RUNNER_ARCH:-$(uname -m)} arch
   [[ ${system,,} == linux ]] || fail "unsupported runner $system/$machine"
   case ${machine,,} in

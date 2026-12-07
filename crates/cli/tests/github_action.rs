@@ -4,11 +4,38 @@ mod support;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 use support::Repo;
 
-#[test]
-fn action_installs_the_checked_archive_for_the_runner_and_passes_through_status() {
-    let repo = Repo::new();
-    repo.commit("fix: search");
-    let prediction = repo.run("next", &["--json"]);
+fn action(repo: &Repo, provider: &str, arch: &str, tag: &str, command: &str) -> Command {
+    let mut cmd = Command::new("bash");
+    for prefix in ["GITHUB", "FORGEJO", "GITEA"] {
+        cmd.env_remove(format!("{prefix}_OUTPUT"));
+    }
+    cmd.arg(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/action.sh"
+    ))
+    .current_dir(&repo.0)
+    .env("TEST_CLI", env!("CARGO_BIN_EXE_bumpthis"))
+    .env("RUNNER_OS", "Linux")
+    .env("RUNNER_TEMP", &repo.0)
+    .env("RUNNER_ARCH", arch)
+    .env("BUMPTHIS_COMMAND", command)
+    .env("BUMPTHIS_VERSION", tag)
+    .env_remove("BUMPTHIS_BINARY_PATH")
+    .env("BUMPTHIS_ASSET_BASE_URL", "https://[fd00::1]/assets/")
+    .env(format!("{provider}_OUTPUT"), repo.0.join("output"))
+    .env(format!("{provider}_PATH"), repo.0.join("paths"))
+    .env(
+        "PATH",
+        std::env::join_paths(
+            std::iter::once(repo.0.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap(),
+    );
+    cmd
+}
+
+fn release_assets(repo: &Repo) {
     let run = |program: &str, args: &[&str]| {
         let out = Command::new(program)
             .args(args)
@@ -28,41 +55,65 @@ fn action_installs_the_checked_archive_for_the_runner_and_passes_through_status(
         &curl,
         r#"#!/bin/sh
 while [ "$1" != -o ]; do shift; done
-case "$3" in https://mirror.example/assets/v1.2.3/*) cp "${3##*/}" "$2";; *) exit 11;; esac
+echo "$3" >> downloads
+case "$3" in 'https://[fd00::1]/assets/v1.2.3/'*) cp "${3##*/}" "$2";; *) exit 11;; esac
 "#,
     )
     .unwrap();
     fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
-    let invoke = |provider: &str, arch: &str, tag: &str, command: &str| {
-        let mut cmd = Command::new("bash");
-        for prefix in ["GITHUB", "FORGEJO", "GITEA"] {
-            cmd.env_remove(format!("{prefix}_OUTPUT"));
-        }
-        cmd.arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../scripts/action.sh"
-        ))
-        .current_dir(&repo.0)
-        .env("TEST_CLI", env!("CARGO_BIN_EXE_bumpthis"))
-        .env("RUNNER_OS", "Linux")
-        .env("RUNNER_TEMP", &repo.0)
-        .env("RUNNER_ARCH", arch)
-        .env("BUMPTHIS_COMMAND", command)
-        .env("BUMPTHIS_VERSION", tag)
-        .env_remove("BUMPTHIS_BINARY_PATH")
-        .env("BUMPTHIS_ASSET_BASE_URL", "https://mirror.example/assets/")
-        .env(format!("{provider}_OUTPUT"), repo.0.join("output"))
-        .env(format!("{provider}_PATH"), repo.0.join("paths"))
+    let mut sums = String::new();
+    for triple in ["x86_64", "aarch64"] {
+        let asset = format!("bumpthis-{triple}-unknown-linux-musl.tar.gz");
+        run("tar", &["czf", &asset, "bumpthis"]);
+        sums.push_str(&run("sha256sum", &[&asset]));
+    }
+    fs::write(repo.0.join("SHA256SUMS"), sums).unwrap();
+}
+
+#[test]
+fn rejects_an_invalid_mirror_before_downloading() {
+    let repo = Repo::new();
+    release_assets(&repo);
+    let out = action(&repo, "GITHUB", "X64", "v1.2.3", "--version")
         .env(
-            "PATH",
-            std::env::join_paths(
-                std::iter::once(repo.0.clone())
-                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-            )
-            .unwrap(),
+            "BUMPTHIS_ASSET_BASE_URL",
+            "https://user@mirror.example/assets",
         )
         .output()
-        .unwrap()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!repo.0.join("downloads").exists());
+}
+
+#[test]
+fn a_new_step_runs_the_installed_cli_from_the_recorded_path() {
+    let repo = Repo::new();
+    release_assets(&repo);
+    let installed = action(&repo, "GITHUB", "X64", "v1.2.3", "--version")
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    let path = fs::read_to_string(repo.0.join("paths")).unwrap();
+    let out = Command::new("bumpthis")
+        .arg("--version")
+        .env("PATH", path.trim_end())
+        .env("TEST_CLI", env!("CARGO_BIN_EXE_bumpthis"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, installed.stdout);
+}
+#[test]
+fn action_installs_the_checked_archive_for_the_runner_and_passes_through_status() {
+    let repo = Repo::new();
+    repo.commit("fix: search");
+    let prediction = repo.run("next", &["--json"]);
+    release_assets(&repo);
+    let checksum = fs::read_to_string(repo.0.join("SHA256SUMS")).unwrap();
+    let invoke = |provider, arch, tag, command| {
+        action(&repo, provider, arch, tag, command)
+            .output()
+            .unwrap()
     };
     for (provider, arch, triple) in [
         ("GITHUB", "X64", "x86_64"),
@@ -70,8 +121,7 @@ case "$3" in https://mirror.example/assets/v1.2.3/*) cp "${3##*/}" "$2";; *) exi
         ("FORGEJO", "amd64", "x86_64"),
     ] {
         let asset = format!("bumpthis-{triple}-unknown-linux-musl.tar.gz");
-        run("tar", &["czf", &asset, "bumpthis"]);
-        let checksum = run("sha256sum", &[&asset]);
+
         fs::write(repo.0.join("SHA256SUMS"), &checksum).unwrap();
         fs::write(repo.0.join("output"), "").unwrap();
         let out = invoke(provider, arch, "v1.2.3", "next");
@@ -168,8 +218,8 @@ printf '\n200:50'
         let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
             .args(["pr-preview", "calculate"])
             .current_dir(&repo.0)
-            .env("GITHUB_SERVER_URL", "https://github.com")
-            .env("GITHUB_API_URL", "https://api.github.com")
+            .env("GITHUB_SERVER_URL", "https://acme.ghe.com")
+            .env("GITHUB_API_URL", "https://api.acme.ghe.com")
             .env("GITHUB_REPOSITORY", "org/repo")
             .env("GITHUB_TOKEN", "test-token")
             .env("GITHUB_EVENT_PATH", "event")

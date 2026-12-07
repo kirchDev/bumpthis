@@ -32,6 +32,12 @@ fn binds_the_preferred_token_to_one_https_api_origin() {
             Some("https://ghe.test:8443/custom/api/v3/"),
             Some("https://ghe.test:8443/custom/api/v3/repos/org/repo"),
         ),
+        (
+            "acme.ghe.com",
+            "acme.ghe.com",
+            Some("https://api.other.ghe.com"),
+            None,
+        ),
         ("ghe.test", "github.com", None, None),
         (
             "ghe.test",
@@ -469,13 +475,28 @@ fn preview_updates_its_bot_comment_and_rechecks_before_setting_status() {
     let body = format!(
         "{marker}Assuming one squash commit with the current PR title on base `aaaaaaaaaaaa`, using the PR’s changed paths.\n\nsummary"
     );
-    for (existing, moved, denied, outcome) in [
-        (true, false, false, "delivered"),
-        (false, true, false, "stale"),
+    for (existing, moved, comment_code, status_code, outcome) in [
+        (true, false, 200, 200, "delivered"),
+        (false, true, 200, 200, "stale"),
         (
             false,
             false,
-            true,
+            403,
+            200,
+            "missing write permission for comment",
+        ),
+        (
+            false,
+            false,
+            200,
+            403,
+            "missing write permission for title status",
+        ),
+        (
+            false,
+            false,
+            403,
+            403,
             "missing write permission for comment, title status",
         ),
     ] {
@@ -488,7 +509,6 @@ fn preview_updates_its_bot_comment_and_rechecks_before_setting_status() {
         if moved {
             last["title"] = json!("edited");
         }
-        let status = if denied { 403 } else { 200 };
         let mut calls = vec![
             check(),
             Exchange(
@@ -507,14 +527,14 @@ fn preview_updates_its_bot_comment_and_rechecks_before_setting_status() {
                     "/issues/43/comments"
                 },
                 Some(json!({"body":body})),
-                status,
+                comment_code,
                 json!({}),
             ),
             Exchange("GET", "/pulls/43", None, 200, last),
         ];
         if !moved {
             calls.push(Exchange("POST","/statuses/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            Some(json!({"context":"bumpthis / PR title","state":"failure","description":"Invalid PR title"})),status,json!({})));
+            Some(json!({"context":"bumpthis / PR title","state":"failure","description":"Invalid PR title"})),status_code,json!({})));
         }
         assert_eq!(
             server(calls)
