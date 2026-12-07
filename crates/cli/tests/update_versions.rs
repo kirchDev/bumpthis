@@ -1775,6 +1775,32 @@ fn mobile_gradle_selects_only_the_project_scope() {
 }
 
 #[test]
+fn mobile_gradle_accepts_one_shared_project_version() {
+    let config = "version-files = [{path='build.gradle', updater='gradle'}]";
+    let shared = "allprojects {\n  publishing { publications {\n    version = '4.0'\n  } }\n  version = '1.0'\n}\n";
+    for root in ["", "version = '1.0'\n"] {
+        let source = format!("{root}{shared}");
+        let repo = repository(&[("bumpthis.toml", config), ("build.gradle", &source)]);
+        let result = repo.run("update-versions", &["build.gradle=1.1.0"]);
+        if root.is_empty() {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(repo.0.join("build.gradle")).unwrap(),
+                shared.replace("'1.0'", "'1.1.0'")
+            );
+        } else {
+            assert!(!result.status.success());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("Ambiguous"));
+            assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        }
+    }
+}
+
+#[test]
 fn mobile_podspec_skips_heredoc_description() {
     let config = "version-files = [{path='Kit.podspec', updater='podspec'}]";
     let description =

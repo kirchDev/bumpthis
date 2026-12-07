@@ -52,6 +52,7 @@ pub(super) fn script_source(source: &str, updater: Updater) -> String {
     let mut clean = bytes.to_vec();
     let hash_comments = matches!(updater, Updater::Podspec | Updater::Elixir | Updater::Bazel);
     let mut depth = 0usize;
+    let mut in_allprojects = false;
     let mut i = 0;
     while i < bytes.len() {
         let start = i;
@@ -77,14 +78,32 @@ pub(super) fn script_source(source: &str, updater: Updater) -> String {
                 Some(b'~')
             }
             b'{' if updater == Updater::Gradle => {
+                if depth == 0 {
+                    let header = clean[..i]
+                        .trim_ascii_end()
+                        .rsplit(|b| matches!(b, b'\n' | b';'))
+                        .next()
+                        .unwrap_or_default();
+                    in_allprojects = header.trim_ascii_start() == b"allprojects";
+                }
                 depth += 1;
                 i += 1;
-                Some(b' ')
+                // Give an inline allprojects assignment its own line in the masked source.
+                Some(if in_allprojects && depth == 1 {
+                    b'\n'
+                } else {
+                    b' '
+                })
             }
             b'}' if updater == Updater::Gradle => {
                 depth = depth.saturating_sub(1);
                 i += 1;
-                Some(b' ')
+                if depth == 0 && in_allprojects {
+                    in_allprojects = false;
+                    Some(b'\n')
+                } else {
+                    Some(b' ')
+                }
             }
             b'/' if !hash_comments && bytes[i..].starts_with(b"/*") => {
                 i = source[i + 2..]
@@ -105,7 +124,7 @@ pub(super) fn script_source(source: &str, updater: Updater) -> String {
                 None
             }
         };
-        if let Some(mask) = mask.or((depth > 0).then_some(b' ')) {
+        if let Some(mask) = mask.or((depth > usize::from(in_allprojects)).then_some(b' ')) {
             for b in &mut clean[start..i] {
                 if *b != b'\n' {
                     *b = mask;
