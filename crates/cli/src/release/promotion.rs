@@ -57,7 +57,7 @@ pub(crate) fn plan(
             )?;
         } else {
             client
-                .verify_candidate(&publication.tag, parent, &publication.section.markdown)
+                .verify_candidate(&publication.tag, parent, publication.section.body())
                 .map_err(forge_error)?;
         }
         let name = &publication.name;
