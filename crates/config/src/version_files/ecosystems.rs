@@ -32,6 +32,32 @@ fn unique(text: &str, pattern: &str) -> Result<Range<usize>> {
 
 pub(super) fn literal(file: &VersionFile, source: &str) -> Result<Range<usize>> {
     let pattern = match file.updater {
+        Updater::R => r"(?m)^Version:[ \t]*([0-9]+(?:[.-][0-9]+)+)[ \t]*\r?$".into(),
+        Updater::Ocaml if file.path.ends_with("dune-project") => {
+            r"(?m)^\(version[ \t]+(<version>)\)".into()
+        }
+        Updater::Ocaml => r#"(?m)^version:[ \t]*"(<version>)""#.into(),
+        Updater::Bazel => {
+            return scoped(
+                source,
+                r"(?ms)^module\s*\(([^)]*)\)",
+                r#"(?:^|,)\s*version\s*=\s*["'](<version>)["']"#,
+            );
+        }
+        Updater::Elixir
+            if source
+                .lines()
+                .any(|line| line.trim_start().starts_with("@version ")) =>
+        {
+            r#"(?m)^[ \t]*@version[ \t]+"(<version>)""#.into()
+        }
+        Updater::Elixir => {
+            return scoped(
+                source,
+                r"(?ms)^[ \t]*defp?\s+project(?:\(\))?\s*(?:do|,\s*do:)\s*\[([^\]]*)\]",
+                r#"(?:^|,)\s*version:\s*"(<version>)""#,
+            );
+        }
         Updater::Go => format!(
             r#"(?m)^[ \t]*(?:(?:const|var)[ \t]+)?{}(?:[ \t]+string)?[ \t]*=[ \t]*"(<version>)""#,
             key(file, Some("Version"))?
@@ -61,3 +87,55 @@ pub(super) fn literal(file: &VersionFile, source: &str) -> Result<Range<usize>> 
     };
     unique(source, &pattern)
 }
+
+fn scoped(source: &str, block: &str, pattern: &str) -> Result<Range<usize>> {
+    let block = unique(source, block)?;
+    let field = unique(&source[block.clone()], pattern)?;
+    Ok(block.start + field.start..block.start + field.end)
+}
+
+type Changes = Vec<(Range<usize>, String)>;
+
+pub(super) fn replacements(file: &VersionFile, source: &str, version: &str) -> Result<Changes> {
+    let pattern = match file.updater {
+        Updater::Expo | Updater::Sfdx => return mobile::changes(file, source, version),
+        Updater::Dart => {
+            let span = unique(
+                source,
+                r#"(?m)^version:[ \t]*["']?(<version>)["']?[ \t]*(?:#.*)?\r?$"#,
+            )?;
+            let old = &source[span.clone()];
+            let new = if let Some((base, build)) = old.split_once('+') {
+                if base == version {
+                    old.to_owned()
+                } else {
+                    let build = build
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|b| b.checked_add(1))
+                        .ok_or("Expected a numeric Dart build number.")?;
+                    format!("{version}+{build}")
+                }
+            } else {
+                version.to_owned()
+            };
+            return Ok(vec![(span, new)]);
+        }
+        Updater::KrmBlueprint => r#"\bcnrm/[^\s"']+/v(<version>)"#,
+        Updater::TerraformModule => {
+            r#"(?m)^[ \t]*module_name[ \t]*=[ \t]*"[^"\r\n]*/v(<version>)""#
+        }
+        _ => unreachable!(),
+    };
+    let regex = Regex::new(&pattern.replace("<version>", VERSION)).unwrap();
+    let changes: Changes = regex
+        .captures_iter(source)
+        .map(|c| (c.get(1).unwrap().range(), version.to_owned()))
+        .collect();
+    if changes.is_empty() {
+        return Err("Missing module version.".into());
+    }
+    Ok(changes)
+}
+
+mod mobile;

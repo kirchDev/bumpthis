@@ -3,11 +3,7 @@ use super::{Editor, StableVersion, invalid, semver};
 use crate::{Updater, VersionFile};
 use bumpthis_core::Diagnostic;
 use bumpthis_git::{RootFile, read_root_files};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-    path::Path,
-};
+use std::{collections::BTreeMap, ops::Range, path::Path};
 
 fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
     if marker.trim().is_empty() || marker.contains(['\r', '\n']) {
@@ -44,8 +40,12 @@ fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
 }
 
 impl VersionFile {
-    fn span(&self, source: &str) -> Result<Range<usize>, String> {
-        match self.updater {
+    fn replacements(
+        &self,
+        source: &str,
+        version: &StableVersion,
+    ) -> super::Result<Vec<(Range<usize>, String)>> {
+        let span = match self.updater {
             Updater::Json | Updater::Yaml | Updater::Toml | Updater::Xml => {
                 super::structured::span(
                     source,
@@ -53,8 +53,20 @@ impl VersionFile {
                     self.key.as_deref().ok_or("Missing selector key.")?,
                 )
             }
-            Updater::Go | Updater::Python | Updater::Ruby | Updater::GemfileLock => {
-                super::ecosystems::literal(self, source)
+            Updater::Go
+            | Updater::Python
+            | Updater::Ruby
+            | Updater::GemfileLock
+            | Updater::Elixir
+            | Updater::Ocaml
+            | Updater::R
+            | Updater::Bazel => super::ecosystems::literal(self, source),
+            Updater::TerraformModule
+            | Updater::KrmBlueprint
+            | Updater::Dart
+            | Updater::Expo
+            | Updater::Sfdx => {
+                return super::ecosystems::replacements(self, source, version.as_str());
             }
             Updater::Marker => {
                 version_span(source, self.key.as_deref().ok_or("Missing marker key.")?)
@@ -70,7 +82,8 @@ impl VersionFile {
                 let start = source.len() - source.trim_start().len();
                 Ok(start..start + value.len())
             }
-        }
+        }?;
+        Ok(vec![(span, version.to_string())])
     }
 }
 
@@ -134,14 +147,22 @@ pub fn plan_version_files(
             source: &source,
             replacements: vec![],
         };
-        let mut starts = BTreeSet::new();
+        let mut spans = Vec::new();
         for file in markers {
-            let span = file.span(&source).map_err(|why| invalid(path, why))?;
-            if !starts.insert(span.start) {
-                return Err(invalid(path, "Multiple selectors select the same version."));
-            }
-            if &source[span.clone()] != version.as_str() {
-                editor.replacements.push((span, version.to_string()));
+            for (span, value) in file
+                .replacements(&source, version)
+                .map_err(|why| invalid(path, why))?
+            {
+                if spans
+                    .iter()
+                    .any(|r: &Range<usize>| r.start < span.end && span.start < r.end)
+                {
+                    return Err(invalid(path, "Multiple selectors select the same version."));
+                }
+                spans.push(span.clone());
+                if source[span.clone()] != value {
+                    editor.replacements.push((span, value));
+                }
             }
         }
         if let Some(new) = editor.finish() {

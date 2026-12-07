@@ -709,3 +709,77 @@ fn ecosystem_source_files() {
         "PATH\n  specs:\n    sample (2.3.4)\n      other (1.0.0)\n",
     );
 }
+
+#[test]
+fn ecosystem_package_files() {
+    ecosystem_fixture(
+        "mix.exs",
+        "elixir",
+        None,
+        "def project do\n  [app: :a, version: \"1.0.0\"]\nend",
+        "def project do\n  [app: :a, version: \"2.3.4\"]\nend",
+    );
+    ecosystem_fixture(
+        "dune-project",
+        "ocaml",
+        None,
+        "(version 1.0.0)\n",
+        "(version 2.3.4)\n",
+    );
+    ecosystem_fixture(
+        "a.opam",
+        "ocaml",
+        None,
+        "version: \"1.0.0\"\n",
+        "version: \"2.3.4\"\n",
+    );
+    ecosystem_fixture(
+        "DESCRIPTION",
+        "r",
+        None,
+        "Package: demo\nVersion: 1.0.0.9000\n",
+        "Package: demo\nVersion: 2.3.4\n",
+    );
+    ecosystem_fixture(
+        "MODULE.bazel",
+        "bazel",
+        None,
+        "module(name='a', version='1.0.0')\nbazel_dep(version='1.0.0')",
+        "module(name='a', version='2.3.4')\nbazel_dep(version='1.0.0')",
+    );
+    ecosystem_fixture(
+        "versions.tf",
+        "terraform-module",
+        None,
+        "module_name = \"blueprints/a/v1.0.0\"\n",
+        "module_name = \"blueprints/a/v2.3.4\"\n",
+    );
+    ecosystem_fixture(
+        "blueprint.yaml",
+        "krm-blueprint",
+        None,
+        "annotation: cnrm/demo/v1.0.0\nimage: test:v1.0.0",
+        "annotation: cnrm/demo/v2.3.4\nimage: test:v1.0.0",
+    );
+    ecosystem_fixture(
+        "pubspec.yaml",
+        "dart",
+        None,
+        "version: '1.0.0+9' # build\n",
+        "version: '2.3.4+10' # build\n",
+    );
+    ecosystem_fixture(
+        "app.json",
+        "expo",
+        Some("~54.0.0"),
+        r#"{"expo":{"version":"1.0.0","android":{"versionCode":321},"ios":{"buildNumber":"1"}}}"#,
+        r#"{"expo":{"version":"2.3.4","android":{"versionCode":540020304},"ios":{"buildNumber":"2.3.4"}}}"#,
+    );
+    ecosystem_fixture(
+        "sfdx-project.json",
+        "sfdx",
+        None,
+        r#"{"packageDirectories":[{"default":false,"versionNumber":"1.0.0.5"},{"versionNumber":"1.0.0.NEXT","default":true}]}"#,
+        r#"{"packageDirectories":[{"default":false,"versionNumber":"1.0.0.5"},{"versionNumber":"2.3.4.NEXT","default":true}]}"#,
+    );
+}

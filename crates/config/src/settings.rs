@@ -33,6 +33,15 @@ pub enum Updater {
     Python,
     Ruby,
     GemfileLock,
+    Elixir,
+    Ocaml,
+    R,
+    Bazel,
+    TerraformModule,
+    KrmBlueprint,
+    Dart,
+    Expo,
+    Sfdx,
 }
 
 #[derive(Clone, Debug)]
