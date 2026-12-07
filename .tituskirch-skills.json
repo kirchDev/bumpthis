@@ -54,7 +54,7 @@
   "work": {
     "tracker": "github",
     "cap": 10,
-    "branch": "branch:feat/self-release",
+    "branch": "branch:dev",
     "labels": {
       "ready": "ai: ready",
       "working": "ai: working",
@@ -68,7 +68,7 @@
       "needsTriage": "needs triage"
     },
     "review": {
-      "maxRounds": 8
+      "maxRounds": 3
     },
     "priorityLabels": [
       "priority: urgent",
