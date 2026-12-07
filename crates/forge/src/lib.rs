@@ -78,7 +78,7 @@ mod repository;
 
 pub use bitbucket::{BitbucketCloud, BitbucketToken};
 pub use gitea::{Gitea, GiteaToken};
-pub use github::{CommitPull, GitHub};
+pub use github::{AppIdentity, CommitPull, GitHub};
 pub use gitlab::{GitLab, GitLabToken};
 pub use http::Token;
 pub use refs::{Branch, Tag};

@@ -26,25 +26,65 @@ jobs:
             jq -r '.[] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA and .base.ref == "main" and .head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == "bumpthis/release/main") | "pr=\(.number)"' >> "$GITHUB_OUTPUT"
         shell: bash
 
-  prepare:
+  # Compile without credentials. The jobs below hold the Release App key.
+  cli:
     needs: identify
-    if: needs.identify.outputs.pr == ''
-    concurrency: bumpthis-prepare-main
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: cargo build --locked --release --package bumpthis --bin bumpthis
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-cli
+          path: target/release/bumpthis
+          if-no-files-found: error
+          overwrite: true
+
+  # The Release App opens the PR, so its checks start without an approval.
+  prepare:
+    needs: [identify, cli]
+    if: needs.identify.outputs.pr == ''
+    concurrency: bumpthis-prepare-main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-cli
+          path: target/release
+      - run: chmod +x target/release/bumpthis
+      - name: Fetch the Release App key
+        id: key
+        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+        with:
+          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          cloud_region: eu
+          # Keep the key out of the environment of the following steps.
+          set_env: false
+          secrets: |
+            3a3459f0-c986-4ff3-a36b-b4550012d41e > RELEASE_APP_PEM
+      - name: Mint a Release App token for this repository
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23li3hNqtsZ8fDlwqH
+          private-key: ${{ steps.key.outputs.RELEASE_APP_PEM }}
+          permission-contents: write
+          permission-pull-requests: write
       - uses: ./
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
         with:
           binary-path: target/release/bumpthis
-          command: release-pr --github-actions-signing --project ${{ github.repository }} --target main --write
+          command: release-pr --github-app-signing 287319172+kirchdev-release --project ${{ github.repository }} --target main --write
 
   binaries:
     needs: identify
@@ -54,12 +94,11 @@ jobs:
     uses: ./.github/workflows/publish-cli-binaries.yml
 
   publish:
-    needs: [identify, binaries]
+    needs: [identify, cli, binaries]
     environment: release
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: read
+      contents: read
       id-token: write
     outputs:
       cli-tag: ${{ steps.cli.outputs.cli-tag }}
@@ -67,23 +106,45 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo build --locked --release --package bumpthis --bin bumpthis
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-cli
+          path: target/release
+      - run: chmod +x target/release/bumpthis
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli-release-inputs
           path: ${{ runner.temp }}/release-inputs
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Fetch the Release App key
+        id: key
+        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+        with:
+          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          cloud_region: eu
+          # Keep the key out of the environment of the following steps.
+          set_env: false
+          secrets: |
+            3a3459f0-c986-4ff3-a36b-b4550012d41e > RELEASE_APP_PEM
+      - name: Mint a Release App token for this repository
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23li3hNqtsZ8fDlwqH
+          private-key: ${{ steps.key.outputs.RELEASE_APP_PEM }}
+          permission-contents: write
+          permission-pull-requests: read
       - uses: ./
         id: publish
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           BUMPTHIS_ARTIFACT_DIR: ${{ runner.temp }}/release-inputs
           BUMPTHIS_BUILDER_ID: ${{ github.server_url }}/${{ github.workflow_ref }}
           BUMPTHIS_SIGSTORE_IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
           BUMPTHIS_SIGSTORE_ISSUER: https://token.actions.githubusercontent.com
         with:
           binary-path: target/release/bumpthis
-          command: release --github-actions-signing --project ${{ github.repository }} --target main --pr ${{ needs.identify.outputs.pr }} --write --json
+          command: release --github-app-signing 287319172+kirchdev-release --project ${{ github.repository }} --target main --pr ${{ needs.identify.outputs.pr }} --write --json
       - id: cli
         env:
           RESULT: ${{ steps.publish.outputs.result }}

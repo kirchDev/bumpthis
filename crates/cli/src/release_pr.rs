@@ -4,8 +4,9 @@ mod summaries;
 
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{
-    BitbucketCloud, BitbucketToken, Branch, Capability, Change, Error, GitHub, GitLab, GitLabToken,
-    Gitea, GiteaToken, ObjectId, PullRequest, ReleasePulls, ReleaseSnapshot, Repository, Token,
+    AppIdentity, BitbucketCloud, BitbucketToken, Branch, Capability, Change, Error, GitHub, GitLab,
+    GitLabToken, Gitea, GiteaToken, ObjectId, PullRequest, ReleasePulls, ReleaseSnapshot,
+    Repository, Token,
 };
 use std::{path::PathBuf, thread, time::Duration};
 
@@ -72,8 +73,11 @@ pub(crate) struct Connection {
     #[arg(long)]
     host: Option<String>,
     /// Require GitHub to sign the managed commit as the github.com Actions bot.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "github_app_signing")]
     github_actions_signing: bool,
+    /// Require GitHub to sign the managed commit as the bot of this GitHub App.
+    #[arg(long, value_name = "USER_ID+APP_SLUG")]
+    github_app_signing: Option<AppIdentity>,
     /// Complete HTTPS API base for a self-hosted instance.
     #[arg(long)]
     api_base: Option<String>,
@@ -100,16 +104,18 @@ impl Connection {
             None => Repository::from_git(&self.path, self.remote.as_deref())?,
         };
         let base = self.api_base.as_deref();
-        if self.github_actions_signing
-            && (!matches!(self.forge, Provider::Github) || host != "github.com")
-        {
-            return Err(Error::Invalid("GitHub Actions signing requires github.com"));
+        let signer = if self.github_actions_signing {
+            Some(AppIdentity::actions())
+        } else {
+            self.github_app_signing.clone()
+        };
+        if signer.is_some() && (!matches!(self.forge, Provider::Github) || host != "github.com") {
+            return Err(Error::Invalid("GitHub App signing requires github.com"));
         }
         Ok(match self.forge {
-            Provider::Github => Box::new(
-                GitHub::new(repo, base, Token::from_env(host)?)?
-                    .with_actions_signing(self.github_actions_signing),
-            ),
+            Provider::Github => {
+                Box::new(GitHub::new(repo, base, Token::from_env(host)?)?.with_app_signing(signer))
+            }
             Provider::Gitlab => Box::new(GitLab::new(repo, base, GitLabToken::from_env(host)?)?),
             Provider::Gitea => Box::new(Gitea::new(repo, base, GiteaToken::from_env(host)?)?),
             Provider::Bitbucket if base.is_none() && host == "bitbucket.org" => {

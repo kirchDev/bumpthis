@@ -15,7 +15,48 @@ mod tests;
 pub struct GitHub {
     api: Rest,
     repository: Repository,
-    actions_signing: bool,
+    signer: Option<AppIdentity>,
+}
+
+/// The bot account of a GitHub App, as GitHub writes it into commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppIdentity {
+    email: String,
+}
+
+impl AppIdentity {
+    /// The app behind the `GITHUB_TOKEN` of a workflow run.
+    pub fn actions() -> Self {
+        Self::new(41898282, "github-actions")
+    }
+
+    fn new(user_id: u64, slug: &str) -> Self {
+        Self {
+            email: format!("{user_id}+{slug}[bot]@users.noreply.github.com"),
+        }
+    }
+
+    pub(crate) fn email(&self) -> &str {
+        &self.email
+    }
+}
+
+impl std::str::FromStr for AppIdentity {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let expected = "expected the bot's user ID and the app slug, as in 41898282+github-actions";
+        let (id, slug) = text.split_once('+').ok_or(expected)?;
+        let digits = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+        let name = !slug.is_empty()
+            && slug
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !digits || !name {
+            return Err(expected);
+        }
+        Ok(Self::new(id.parse().map_err(|_| expected)?, slug))
+    }
 }
 
 impl GitHub {
@@ -55,12 +96,12 @@ impl GitHub {
                 "Bearer",
             ),
             repository,
-            actions_signing: false,
+            signer: None,
         })
     }
-    /// Require a verified github-actions[bot] commit for prepare and publication.
-    pub fn with_actions_signing(mut self, enabled: bool) -> Self {
-        self.actions_signing = enabled;
+    /// Require a commit GitHub signed for this app, for prepare and publication.
+    pub fn with_app_signing(mut self, signer: Option<AppIdentity>) -> Self {
+        self.signer = signer;
         self
     }
 }
@@ -376,11 +417,11 @@ impl crate::ReleasePulls for GitHub {
             None,
             "x-access-token".into(),
         )?;
-        if self.actions_signing {
+        if let Some(signer) = &self.signer {
             if self.repository.host != "github.com" {
-                return Err(Error::Invalid("GitHub Actions signing requires github.com"));
+                return Err(Error::Invalid("GitHub App signing requires github.com"));
             }
-            remote.actions_api = Some(&self.api);
+            remote.signing = Some((&self.api, signer));
         }
         Ok(remote)
     }
