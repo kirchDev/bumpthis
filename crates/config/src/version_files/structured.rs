@@ -47,7 +47,12 @@ pub(super) fn replace_string(
             format!("{version}{suffix}"),
         ));
     }
-    let quote = usize::from(raw.starts_with(['\'', '"']));
+    let quote = if format == Updater::Toml && (raw.starts_with("\"\"\"") || raw.starts_with("'''"))
+    {
+        3
+    } else {
+        usize::from(raw.starts_with(['\'', '"']))
+    };
     Ok((
         token.start + quote..token.start + raw.len() - quote,
         version.into(),
@@ -59,33 +64,56 @@ fn selected_string(
     updater: Updater,
     key: &str,
 ) -> Result<Option<(String, Range<usize>)>> {
-    let value: Value = match updater {
-        Updater::Json => serde_json::from_str(source).map_err(|e| e.to_string())?,
-        Updater::Yaml => {
-            let yaml: serde_yaml_ng::Value =
-                serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
-            serde_json::to_value(yaml).map_err(|e| e.to_string())?
+    let path = JsonPath::parse(key).map_err(|e| e.to_string())?;
+    if updater == Updater::Yaml {
+        use serde::Deserialize;
+        let stream: yaml_edit::YamlFile = source
+            .parse()
+            .map_err(|e: yaml_edit::YamlError| e.to_string())?;
+        let mut documents = stream.documents();
+        let mut found = None;
+        for input in serde_yaml_ng::Deserializer::from_str(source) {
+            let value = serde_yaml_ng::Value::deserialize(input).map_err(|e| e.to_string())?;
+            let document = documents.next();
+            if let Some(selected) = select(
+                &serde_json::to_value(value).map_err(|e| e.to_string())?,
+                &path,
+                |location| yaml_token(&document.ok_or(NO_LITERAL)?, location),
+            )? && found.replace(selected).is_some()
+            {
+                return Err(format!("{key}: selector matched multiple YAML documents."));
+            }
         }
+        return Ok(found);
+    }
+    let value = match updater {
+        Updater::Json => serde_json::from_str(source).map_err(|e| e.to_string())?,
         Updater::Toml => toml::from_str(source).map_err(|e| e.to_string())?,
         _ => return Err("Expected a structured updater.".into()),
     };
-    let path = JsonPath::parse(key).map_err(|e| e.to_string())?;
+    select(&value, &path, |location| {
+        if updater == Updater::Json {
+            json(source, location)
+        } else {
+            toml_span(source, location)
+        }
+    })
+}
+
+fn select(
+    value: &Value,
+    path: &JsonPath,
+    token: impl FnOnce(&NormalizedPath) -> Result<Range<usize>>,
+) -> Result<Option<(String, Range<usize>)>> {
     let Some(selected) = path
-        .query_located(&value)
+        .query_located(value)
         .at_most_one()
-        .map_err(|e| format!("{key}: {e}"))?
+        .map_err(|e| format!("{path}: {e}"))?
     else {
         return Ok(None);
     };
     let value = selected.node().as_str().ok_or(NO_LITERAL)?;
-    let location = selected.location();
-    let token = match updater {
-        Updater::Json => json(source, location)?,
-        Updater::Yaml => yaml(source, location)?,
-        Updater::Toml => toml_span(source, location)?,
-        _ => unreachable!(),
-    };
-    Ok(Some((value.to_owned(), token)))
+    Ok(Some((value.to_owned(), token(selected.location())?)))
 }
 
 pub(super) fn literal(source: &str, token: Range<usize>, old: &str) -> Result<Range<usize>> {
@@ -173,6 +201,10 @@ pub(super) fn yaml(source: &str, path: &NormalizedPath) -> Result<Range<usize>> 
     let document: yaml_edit::Document = source
         .parse()
         .map_err(|e: yaml_edit::YamlError| e.to_string())?;
+    yaml_token(&document, path)
+}
+
+fn yaml_token(document: &yaml_edit::Document, path: &NormalizedPath) -> Result<Range<usize>> {
     let mut node = document
         .as_mapping()
         .map(YamlNode::Mapping)
@@ -209,7 +241,7 @@ fn toml_span(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
 
 fn xml(source: &str, key: &str) -> Result<Option<Range<usize>>> {
     let tree = roxmltree::Document::parse(source).map_err(|e| e.to_string())?;
-    xml_literal(source, &tree, key, super::compat::version_literal)
+    xml_token(source, &tree, key, None)
 }
 
 pub(super) fn xml_literal(
@@ -217,6 +249,17 @@ pub(super) fn xml_literal(
     tree: &roxmltree::Document,
     key: &str,
     select: fn(&str) -> Result<&str>,
+) -> Result<Option<Range<usize>>> {
+    xml_token(source, tree, key, Some(select))
+}
+
+type SelectLiteral = fn(&str) -> Result<&str>;
+
+fn xml_token(
+    source: &str,
+    tree: &roxmltree::Document,
+    key: &str,
+    select: Option<SelectLiteral>,
 ) -> Result<Option<Range<usize>>> {
     let doc = xml_adapters::XmlDoc::from_roxmltree(tree);
     let namespace = |prefix: &str| {
@@ -284,6 +327,8 @@ pub(super) fn xml_literal(
             text.range()
         }
     };
-    let value = selected.string_value();
-    literal(source, token, select(&value)?).map(Some)
+    if let Some(select) = select {
+        return literal(source, token, select(&selected.string_value())?).map(Some);
+    }
+    Ok(Some(token))
 }

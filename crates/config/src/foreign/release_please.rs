@@ -140,10 +140,35 @@ fn unmapped(
         .collect()
 }
 
+fn normalize_jsonpath(key: &str) -> String {
+    let mut result = String::new();
+    let mut chars = key.chars().peekable();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        result.push(c);
+        if let Some(delimiter) = quote {
+            if c == '\\' {
+                result.extend(chars.next());
+            } else if c == delimiter {
+                quote = None;
+            }
+        } else if matches!(c, '\'' | '"') {
+            quote = Some(c);
+        } else if matches!(c, '=' | '!') && chars.next_if_eq(&'=').is_some() {
+            result.push('=');
+            chars.next_if_eq(&'=');
+        }
+    }
+    result
+}
+
 fn extra_files(
     value: &Value,
     base: &str,
     date_format: Option<&Value>,
+    project: &Project,
+    component: &str,
+    findings: &mut Vec<Unmapped>,
 ) -> Result<Vec<VersionFile>, Diagnostic> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -159,61 +184,94 @@ fn extra_files(
     let entries = value
         .as_array()
         .ok_or_else(|| invalid(RP_CONFIG, "extra-files: expected an array"))?;
-    entries
-        .iter()
-        .map(|value| {
-            let date_key = date_format.and_then(Value::as_str).map(str::to_owned);
-            let (path, updater, key, glob) = if let Some(path) = value.as_str() {
-                (path.to_owned(), Updater::ReleasePlease, date_key, false)
-            } else {
-                let entry: ExtraFile = serde_json::from_value(value.clone())
-                    .map_err(|e| invalid(RP_CONFIG, format!("extra-files: {e}")))?;
-                let (updater, key) = match entry.kind.as_str() {
-                    "json" | "yaml" | "toml" => {
-                        let updater = serde_json::from_value(Value::String(entry.kind))
-                            .map_err(|e| invalid(RP_CONFIG, e))?;
-                        (
-                            updater,
-                            Some(entry.jsonpath.ok_or_else(|| {
-                                invalid(RP_CONFIG, "extra-files: missing jsonpath")
-                            })?),
-                        )
-                    }
-                    "xml" => (
-                        Updater::Xml,
-                        Some(
-                            entry
-                                .xpath
-                                .ok_or_else(|| invalid(RP_CONFIG, "extra-files: missing xpath"))?,
-                        ),
-                    ),
-                    "generic" => (Updater::Generic, date_key),
-                    "pom" => (Updater::Xml, Some(presets::MAVEN.into())),
-                    kind => {
-                        return Err(invalid(
-                            RP_CONFIG,
-                            format!("extra-files: unsupported type '{kind}'"),
-                        ));
-                    }
-                };
-                (entry.path, updater, key, entry.glob)
-            };
-            let path = if let Some(rooted) = path.strip_prefix('/') {
-                rooted.to_owned()
-            } else if base == "." {
-                path
-            } else {
-                format!("{base}/{path}")
-            };
-            let path = if glob { format!(":(glob){path}") } else { path };
-            Ok(VersionFile {
+    let mut files = Vec::new();
+    for value in entries {
+        let mut skip = |path: &str, reason: String| {
+            findings.push(Unmapped::new(
+                RP_CONFIG,
                 path,
-                updater,
-                key,
-                component: None,
-            })
-        })
-        .collect()
+                value,
+                Some(component),
+                Effect::Presentation(format!("not migrated: {reason}")),
+            ));
+        };
+        let date_key = date_format.and_then(Value::as_str).map(str::to_owned);
+        let (path, updater, key, glob) = if let Some(path) = value.as_str() {
+            (path.to_owned(), Updater::ReleasePlease, date_key, false)
+        } else {
+            let entry: ExtraFile = serde_json::from_value(value.clone())
+                .map_err(|e| invalid(RP_CONFIG, format!("extra-files: {e}")))?;
+            let (updater, key) = match entry.kind.as_str() {
+                "json" | "yaml" | "toml" => {
+                    let updater = serde_json::from_value(Value::String(entry.kind))
+                        .map_err(|e| invalid(RP_CONFIG, e))?;
+                    let key = normalize_jsonpath(
+                        &entry
+                            .jsonpath
+                            .ok_or_else(|| invalid(RP_CONFIG, "extra-files: missing jsonpath"))?,
+                    );
+                    if let Err(e) = serde_json_path::JsonPath::parse(&key) {
+                        skip(&entry.path, format!("unsupported JSONPath {key}: {e}"));
+                        continue;
+                    }
+                    (updater, Some(key))
+                }
+                "xml" => {
+                    let key = entry
+                        .xpath
+                        .ok_or_else(|| invalid(RP_CONFIG, "extra-files: missing xpath"))?;
+                    if let Err(e) = xpath_eval::parse(&key) {
+                        skip(&entry.path, format!("unsupported XPath {key}: {e}"));
+                        continue;
+                    }
+                    (Updater::Xml, Some(key))
+                }
+                "generic" => (Updater::Generic, date_key),
+                "pom" => (Updater::Xml, Some(presets::MAVEN.into())),
+                kind => {
+                    return Err(invalid(
+                        RP_CONFIG,
+                        format!("extra-files: unsupported type '{kind}'"),
+                    ));
+                }
+            };
+            (entry.path, updater, key, entry.glob)
+        };
+        let path = if let Some(rooted) = path.strip_prefix('/') {
+            rooted.to_owned()
+        } else if base == "." {
+            path
+        } else {
+            format!("{base}/{path}")
+        };
+        let paths = if glob && path.contains('{') {
+            let pattern = globset::GlobBuilder::new(&path)
+                .literal_separator(true)
+                .build()
+                .map_err(|e| invalid(RP_CONFIG, e))?
+                .compile_matcher();
+            let paths: Vec<_> = project
+                .all_paths()?
+                .into_iter()
+                .filter(|p| pattern.is_match(p))
+                .collect();
+            if paths.is_empty() {
+                skip(&path, "brace glob matched no files".into());
+            }
+            paths
+        } else if glob {
+            vec![format!(":(glob){path}")]
+        } else {
+            vec![path]
+        };
+        files.extend(paths.into_iter().map(|path| VersionFile {
+            path,
+            updater,
+            key: key.clone(),
+            component: None,
+        }));
+    }
+    Ok(files)
 }
 
 pub(super) fn import(
@@ -268,11 +326,8 @@ pub(super) fn import(
     for (path, overrides) in packages {
         let mut effective = defaults.clone();
         effective.extend(overrides.clone());
-        let extras = effective
-            .get("extra-files")
-            .map(|entries| extra_files(entries, &path, effective.get("date-format")))
-            .transpose()?
-            .unwrap_or_default();
+        let entries = effective.get("extra-files").cloned();
+        let date = effective.get("date-format").cloned();
         let package: Package = serde_json::from_value(Value::Object(effective))
             .map_err(|e| invalid(source, format!("packages.{path}: {e}")))?;
         let project = Project::new(root, revision, &path)?;
@@ -288,6 +343,20 @@ pub(super) fn import(
                 .unwrap_or(&path)
                 .to_owned()
         });
+        let extras = entries
+            .as_ref()
+            .map(|entries| {
+                extra_files(
+                    entries,
+                    &path,
+                    date.as_ref(),
+                    &project,
+                    &name,
+                    &mut findings,
+                )
+            })
+            .transpose()?
+            .unwrap_or_default();
         for mut file in extras {
             file.component = Some(name.clone());
             settings.version_files.push(file);

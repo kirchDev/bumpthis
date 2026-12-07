@@ -224,3 +224,43 @@ fn krm_import_selects_only_blueprint_attribution() {
     );
     assert_eq!(paths(&config), ["blueprint.yaml"]);
 }
+
+#[test]
+fn inherited_files_belong_to_the_component_that_selected_them() {
+    let repo = Repository::new();
+    fs::write(repo.0.join("release-me.yaml"), "files: [{path: web/VERSION, updater: plain}]\ncomponents:\n  api: {path: api}\n  web: {path: web, files: []}").unwrap();
+    let config = load_preview(&repo.0).unwrap().config;
+    assert_eq!(paths(&config), ["web/VERSION"]);
+    assert_eq!(config.version_files[0].component.as_deref(), Some("api"));
+}
+
+#[test]
+fn strict_jsonpath_operators_are_translated_and_unsupported_filters_reported() {
+    let key = r#"$.packages[?(@.name === "x!==y" && @.type !== "old")].version"#;
+    let config = import(
+        json!({"extra-files":[
+            {"path":"data.json","type":"json","jsonpath":key},
+            {"path":"bad.json","type":"json","jsonpath":"$.a[?(@.v.match(/foo/))]"}
+        ]}),
+        &[],
+    );
+    assert_eq!(paths(&config), ["data.json"]);
+    assert_eq!(
+        config.version_files[0].key.as_deref(),
+        Some(r#"$.packages[?(@.name == "x!==y" && @.type != "old")].version"#)
+    );
+    let notice = config.import_notice(None).unwrap().unwrap();
+    assert!(
+        notice.contains("bad.json") && notice.contains("not migrated"),
+        "{notice}"
+    );
+}
+
+#[test]
+fn extra_file_braces_select_existing_alternatives() {
+    let config = import(
+        json!({"extra-files":[{"path":"{meta,extra}.json","glob":true,"type":"json","jsonpath":"$.version"}]}),
+        &[("meta.json", "{}"), ("other.json", "{}")],
+    );
+    assert_eq!(paths(&config), ["meta.json"]);
+}

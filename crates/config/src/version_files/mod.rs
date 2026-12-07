@@ -181,6 +181,24 @@ impl<'s> Document<'s> {
         }
     }
 
+    fn version_field(&self) -> (&'static str, bool) {
+        match self {
+            Document::Npm(p) => ("version", p.version.is_some()),
+            Document::Cargo(t) => (
+                "package.version",
+                t.get("package")
+                    .and_then(|p| p.get_ref().get("version"))
+                    .is_some(),
+            ),
+            Document::Python(t) => (
+                "project.version",
+                t.get("project")
+                    .and_then(|p| p.get_ref().get("version"))
+                    .is_some(),
+            ),
+        }
+    }
+
     fn name(&self) -> Result<Option<String>> {
         let (t, section) = match self {
             Self::Npm(p) => return Ok(p.name.clone()),

@@ -1094,7 +1094,7 @@ fn configured_plain_version_file_preserves_whitespace() {
             "bumpthis.toml",
             "[[version-files]]\npath='VERSION'\nupdater='plain'",
         ),
-        ("VERSION", "1.0.0\r\n"),
+        ("VERSION", "v1.0.0\r\n"),
     ]);
     let result = repo.run("update-versions", &["VERSION=2.3.4"]);
     assert!(
@@ -1128,7 +1128,7 @@ fn configured_structured_files_change_only_the_selected_value() {
         let config = format!("[[version-files]]\npath='input'\nupdater='{updater}'\nkey=\"{key}\"");
         let repo = repository(&[
             ("bumpthis.toml", &config),
-            ("input", &source.replace("TARGET", "1.0.0")),
+            ("input", &source.replace("TARGET", "1.0.0.7")),
         ]);
         let result = repo.run("update-versions", &["input=2.3.4"]);
         assert!(
@@ -1139,6 +1139,31 @@ fn configured_structured_files_change_only_the_selected_value() {
         assert_eq!(
             fs::read_to_string(repo.0.join("input")).unwrap(),
             source.replace("TARGET", "2.3.4")
+        );
+    }
+}
+
+#[test]
+fn yaml_stream_requires_one_match_across_all_documents() {
+    for (first, success) in [("kind: Service", true), ("version: old", false)] {
+        let source = format!("{first}\n---\nkind: Deployment\nversion: '0.1' # keep\n");
+        let repo = repository(&[
+            (
+                "bumpthis.toml",
+                "version-files=[{path='data.yaml',updater='yaml',key='$.version'}]",
+            ),
+            ("data.yaml", &source),
+        ]);
+        let out = repo.run("update-versions", &["data.yaml=2.3.4"]);
+        assert_eq!(out.status.success(), success, "{out:?}");
+        let expected = if success {
+            source.replace("'0.1'", "'2.3.4'")
+        } else {
+            source
+        };
+        assert_eq!(
+            fs::read_to_string(repo.0.join("data.yaml")).unwrap(),
+            expected
         );
     }
 }

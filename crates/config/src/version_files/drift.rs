@@ -224,24 +224,6 @@ impl Difference {
     }
 }
 
-fn native_field(doc: &Document) -> (&'static str, bool) {
-    match doc {
-        Document::Npm(p) => ("version", p.version.is_some()),
-        Document::Cargo(t) => (
-            "package.version",
-            t.get("package")
-                .and_then(|p| p.get_ref().get("version"))
-                .is_some(),
-        ),
-        Document::Python(t) => (
-            "project.version",
-            t.get("project")
-                .and_then(|p| p.get_ref().get("version"))
-                .is_some(),
-        ),
-    }
-}
-
 fn native_difference(
     root: &Path,
     head: &str,
@@ -254,11 +236,11 @@ fn native_difference(
     let name = path.rsplit('/').next().unwrap();
     let parse = |text| Document::parse(name, text).map_err(|why| invalid(path, why));
     let doc = parse(source)?;
-    let (field, present) = native_field(&doc);
+    let (field, present) = doc.version_field();
     if !present {
         if let Some(file) = released {
             let previous = parse(file_text(path, file)?)?;
-            if native_field(&previous).1
+            if previous.version_field().1
                 && previous.name().map_err(|why| invalid(path, why))?.is_some()
             {
                 return Ok(Some((

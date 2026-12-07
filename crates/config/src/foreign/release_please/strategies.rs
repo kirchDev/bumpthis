@@ -61,6 +61,10 @@ impl<'a> Project<'a> {
             .ok_or_else(|| invalid(&path, "Expected a Helm chart name."))
     }
 
+    pub(super) fn all_paths(&self) -> Result<Vec<String>, Diagnostic> {
+        bumpthis_git::workspace_paths(self.root, self.revision, &[])
+    }
+
     fn paths(&self, pattern: &str, literal: bool) -> Result<Vec<String>, Diagnostic> {
         let spec = if literal {
             format!(":(top,literal){}{pattern}", self.prefix)

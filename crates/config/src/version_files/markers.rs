@@ -74,13 +74,19 @@ impl VersionFile {
             _ => {}
         }
         let span = match self.updater {
-            Updater::Json | Updater::Yaml | Updater::Toml | Updater::Xml => {
-                super::structured::span(
+            Updater::Json | Updater::Yaml | Updater::Toml => {
+                return Ok(vec![super::structured::replace_string(
                     source,
                     self.updater,
                     self.key.as_deref().ok_or("Missing selector key.")?,
-                )
+                    version,
+                )?]);
             }
+            Updater::Xml => super::structured::span(
+                source,
+                self.updater,
+                self.key.as_deref().ok_or("Missing selector key.")?,
+            ),
             Updater::Go
             | Updater::Python
             | Updater::Ruby
@@ -136,9 +142,6 @@ impl VersionFile {
                     return Err("The plain updater takes no key.".into());
                 }
                 let value = source.trim();
-                if !semver(value) {
-                    return Err("Expected exactly one version in the file.".into());
-                }
                 let start = source.len() - source.trim_start().len();
                 Ok(start..start + value.len())
             }

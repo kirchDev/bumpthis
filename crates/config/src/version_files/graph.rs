@@ -109,10 +109,9 @@ fn discover_package_manifests(
     let mut manifests = Vec::new();
     for (path, file) in files {
         let filename = path.rsplit('/').next().unwrap();
-        let package = Document::parse(filename, file_text(&path, &file)?)
-            .and_then(|doc| doc.name())
+        let doc = Document::parse(filename, file_text(&path, &file)?)
             .map_err(|why| invalid(&path, why))?;
-        if package.is_some() {
+        if doc.version_field().1 && doc.name().map_err(|why| invalid(&path, why))?.is_some() {
             manifests.push(path);
         }
     }

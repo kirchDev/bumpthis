@@ -124,6 +124,18 @@ mod lifecycle {
         prepare_version_file_release(&repo, "");
     }
 
+    #[test]
+    fn release_pr_skips_a_versionless_tooling_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        let tools = r#"{"name":"tools","private":true}"#;
+        fs::write(repo.0.join("package.json"), tools).unwrap();
+        prepare_version_file_release(&repo, "");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:package.json"]),
+            tools
+        );
+    }
+
     fn prepare_version_file_release(repo: &Repo, extra: &str) {
         fs::write(
             repo.0.join("bumpthis.toml"),
