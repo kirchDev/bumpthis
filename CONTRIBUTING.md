@@ -28,7 +28,7 @@ Agent guidance lives in [`AGENTS.md`](AGENTS.md). Claude Code (v2.1.277+) loads 
 
 ## Releases
 
-Each crate has its own version. A release contains the crates that changed and the crates that depend on them, so the CLI also releases when a crate it uses changes. Merge the promotion PR from `dev` into `main` with a merge commit to preserve its Conventional Commits. The CLI tag is `v<version>` and the other crates use `<component>-v<version>`. Add each new member to the components in `bumpthis.toml`.
+The crates share one version line. A release contains the crates that changed and the crates that depend on them, all at the next shared version. The others keep their version. The CLI also releases when a crate it uses changes. Merge the promotion PR from `dev` into `main` with a merge commit to preserve its Conventional Commits. The CLI tag is `v<version>` and the other crates use `<component>-v<version>`. Add each new member to the components and the version family in `bumpthis.toml`.
 
 ### Rehearse locally
 

@@ -408,7 +408,7 @@ components:
 }
 
 #[test]
-fn release_me_locked_releases_the_whole_group_and_linked_requires_a_decision() {
+fn release_me_locked_releases_the_whole_group_and_linked_only_changed_members() {
     let repo = Repo::new();
     let config = repo.0.join("release-me.yaml");
     let source = "versioning: locked\ncomponents:\n  web: {path: web}\n  api: {path: api}\n";
@@ -445,11 +445,18 @@ fn release_me_locked_releases_the_whole_group_and_linked_requires_a_decision() {
         "{peer:?}"
     );
     fs::write(&config, source.replace("locked", "linked")).unwrap();
-    let linked = repo.run("components", &[]);
-    assert!(!linked.status.success(), "{linked:?}");
-    assert!(String::from_utf8_lossy(&linked.stderr).contains(
-        "release-me.yaml: versioning: release-me linked mode releases only changed members"
-    ));
+    repo.git(&["tag", "web/v1.4.0", "web/v1.0.0"]);
+    for native in [false, true] {
+        if native {
+            let init = repo.run("init", &[]);
+            assert!(init.status.success(), "{init:?}");
+        }
+        for (name, expected) in [("api", "1.5.0 (minor)"), ("web", "No release pending.")] {
+            let next = repo.run("next", &["--component", name]);
+            assert!(next.status.success(), "{next:?}");
+            assert_eq!(String::from_utf8_lossy(&next.stdout).trim_end(), expected);
+        }
+    }
 }
 
 #[test]

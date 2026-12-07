@@ -83,6 +83,8 @@ pub struct Config {
     pub include_dev_dependencies: bool,
     /// Components that advance together, keyed by group name.
     pub linked_groups: BTreeMap<String, Vec<String>>,
+    /// Components that take the next version of one shared line when they release.
+    pub version_families: BTreeMap<String, Vec<String>>,
     /// Internal component names required by each dependent.
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
@@ -123,6 +125,7 @@ impl Default for Config {
             bump_dependents: false,
             include_dev_dependencies: false,
             linked_groups: BTreeMap::new(),
+            version_families: BTreeMap::new(),
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
             version_scheme: VersionScheme::default(),
@@ -220,6 +223,8 @@ pub(crate) struct Settings {
     changelog_aggregation: Option<ChangelogAggregation>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     linked_groups: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    version_families: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "is_default")]
     include_empty_commits: bool,
     #[serde(skip_serializing_if = "is_default")]
@@ -331,6 +336,7 @@ impl Settings {
                 .then(|| config.prerelease_labels.clone()),
             include_empty_commits: config.include_empty_commits,
             linked_groups: config.linked_groups.clone(),
+            version_families: config.version_families.clone(),
             version_files: config.version_files.clone(),
             changelog: config.changelog.clone(),
             version_scheme: config.version_scheme,
@@ -443,6 +449,7 @@ impl Settings {
             changelog_files: self.changelog_files,
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,
+            version_families: self.version_families,
             version_scheme: self.version_scheme,
             version_drift_exclude: self.version_drift_exclude,
             version_markers: self.version_markers,
@@ -659,18 +666,26 @@ impl Config {
 
     fn validate_linked_groups(&self) -> Result<(), Diagnostic> {
         let mut assigned = BTreeSet::new();
-        for (group, members) in &self.linked_groups {
+        let groups = self.linked_groups.iter().map(|g| ("linked-groups", g));
+        let families = self
+            .version_families
+            .iter()
+            .map(|g| ("version-families", g));
+        for (key, (group, members)) in groups.chain(families) {
             let invalid = |why: String| {
                 Diagnostic::new(
                     "config.invalid_linked_group",
-                    format!("linked-groups.{group}: {why}"),
-                    "Give each group a name and list distinct configured components using the same version scheme. Each component may belong to one group.",
+                    format!("{key}.{group}: {why}"),
+                    "Give each group a name and list distinct configured components using the same version scheme. Each component may belong to one linked group or version family.",
                 )
             };
             if group.trim().is_empty() || members.is_empty() {
                 return Err(invalid(
                     "expected a group name and at least one member".into(),
                 ));
+            }
+            if key == "version-families" && self.linked_groups.contains_key(group) {
+                return Err(invalid("the name is already used in linked-groups".into()));
             }
             for name in members {
                 let component = self

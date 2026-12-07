@@ -247,3 +247,187 @@ fn diagnoses_invalid_group_declarations() {
         assert_eq!(doc["error"]["code"], "config.invalid_linked_group");
     }
 }
+
+fn family() -> Repo {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[version-families]\nsuite=['a','b','c']\n[components.a]\n[components.b]\n[components.c]\n",
+    )
+    .unwrap();
+    for name in ["a", "b", "c"] {
+        fs::create_dir(repo.0.join(name)).unwrap();
+        fs::write(
+            repo.0.join(name).join("package.json"),
+            json!({"name":name,"version":"0.8.0"}).to_string(),
+        )
+        .unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for name in ["a", "b", "c"] {
+        repo.git(&["tag", &format!("{name}-v0.8.0")]);
+    }
+    repo
+}
+
+fn change(repo: &Repo, name: &str, message: &str) {
+    fs::write(repo.0.join(name).join("file"), message).unwrap();
+    repo.git(&["add", "."]);
+    repo.commit(message);
+}
+
+fn next_versions(repo: &Repo) -> Vec<Value> {
+    data(repo, "components", &[])["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["nextVersion"].clone())
+        .collect()
+}
+
+#[test]
+fn family_members_release_at_the_next_shared_version_only_when_changed() {
+    let repo = family();
+    for (step, (changed, next)) in [
+        (&["a"][..], "0.8.1"),
+        (&["c"], "0.8.2"),
+        (&["a"], "0.8.3"),
+        (&["b", "c"], "0.8.4"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for name in changed {
+            change(&repo, name, &format!("fix: step {step} in {name}"));
+        }
+        let expected: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .map(|name| changed.contains(name).then_some(next))
+            .map(|version| json!(version))
+            .collect();
+        assert_eq!(next_versions(&repo), expected, "step {step}");
+        let plan = &data(&repo, "components", &[])["releasePlan"];
+        assert_eq!(plan[0]["nextVersion"], next);
+        assert_eq!(plan[0]["members"].as_array().unwrap().len(), changed.len());
+        for name in changed {
+            repo.git(&["tag", &format!("{name}-v{next}")]);
+        }
+    }
+    assert_eq!(data(&repo, "components", &[])["releasePlan"], json!([]));
+}
+
+#[test]
+fn family_shares_the_highest_bump_with_changed_members_and_dependents() {
+    let repo = family();
+    change(&repo, "a", "fix: repair a");
+    change(&repo, "b", "feat: extend b");
+    assert_eq!(
+        next_versions(&repo),
+        [json!("0.9.0"), json!("0.9.0"), json!(null)]
+    );
+    assert_eq!(
+        data(&repo, "explain", &["--component", "a"])["decidingMember"],
+        "b"
+    );
+
+    let config = fs::read_to_string(repo.0.join("bumpthis.toml")).unwrap();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        format!("bump-dependents = true\n{config}"),
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("c/package.json"),
+        json!({"name":"c","version":"0.8.0","dependencies":{"b":"0.8.0"}}).to_string(),
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: depend on b");
+    assert_eq!(next_versions(&repo), vec![json!("0.9.0"); 3]);
+}
+
+#[test]
+fn family_rejects_a_forced_version_below_its_highest_release() {
+    let repo = family();
+    repo.git(&["tag", "b-v0.9.0"]);
+    change(&repo, "a", "fix: repair a\n\nRelease-As: 0.8.5");
+    let out = repo.run("next", &["--component", "a"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("must be higher than 0.9.0"),
+        "{out:?}"
+    );
+    repo.git(&[
+        "commit",
+        "-q",
+        "--amend",
+        "-m",
+        "fix: repair a\n\nRelease-As: 2.0.0",
+    ]);
+    assert_eq!(
+        next_versions(&repo),
+        [json!("2.0.0"), json!(null), json!(null)]
+    );
+}
+
+#[test]
+fn family_shares_the_candidate_counter() {
+    let repo = family();
+    change(&repo, "a", "fix: repair a");
+    repo.git(&["tag", "a-v0.8.1-rc.1"]);
+    change(&repo, "b", "fix: repair b");
+    for name in ["a", "b"] {
+        assert_eq!(
+            data(&repo, "next", &["--component", name, "--prerelease", "rc"])["nextVersion"],
+            "0.8.1-rc.2"
+        );
+    }
+}
+
+#[test]
+fn family_impact_moves_pending_members_and_leaves_idle_ones_alone() {
+    use std::{io::Write, process::Stdio};
+    let repo = family();
+    repo.git(&["tag", "c-v0.8.4"]);
+    change(&repo, "a", "fix: repair a");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        .current_dir(&repo.0)
+        .args(["impact", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"message":"feat: extend b","paths":["b/file"]}"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["data"]["components"],
+        json!([
+            {"name":"a","beforeNextVersion":"0.8.5","afterNextVersion":"0.9.0","bump":"none"},
+            {"name":"b","beforeNextVersion":null,"afterNextVersion":"0.9.0","bump":"minor"}
+        ])
+    );
+}
+
+#[test]
+fn family_members_cannot_also_belong_to_a_linked_group() {
+    let repo = family();
+    let config = fs::read_to_string(repo.0.join("bumpthis.toml")).unwrap();
+    for group in ["other=['a']", "suite=['a']"] {
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("[linked-groups]\n{group}\n{config}"),
+        )
+        .unwrap();
+        let out = repo.run("components", &[]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("version-families.suite"));
+    }
+}
