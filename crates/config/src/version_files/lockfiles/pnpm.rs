@@ -4,8 +4,8 @@ use super::{
 };
 use crate::version_files::Result;
 use serde::Deserialize;
-use serde_yaml_ng::Value;
 use std::collections::BTreeMap;
+use yaml_serde::Value;
 
 #[derive(Deserialize)]
 struct Header {
@@ -58,7 +58,7 @@ fn replace(edit: &mut Editor, token: &str, old: &str, new: &str) -> Result<()> {
         return Err(format!("Expected {old}, found {token}."));
     }
     if new != old {
-        // serde_yaml_ng borrows the scalar contents, excluding any quotes.
+        // yaml_serde borrows the scalar contents, excluding any quotes.
         let start = token.as_ptr() as usize - edit.source.as_ptr() as usize;
         edit.replacements
             .push((start..start + token.len(), new.to_owned()));
@@ -75,14 +75,14 @@ pub(super) fn update(
         source,
         replacements: vec![],
     };
-    *format = serde_yaml_ng::from_str::<Header>(edit.source)
+    *format = yaml_serde::from_str::<Header>(edit.source)
         .map_err(|e| e.to_string())?
         .version;
     if format != "9.0" {
         return Err("Expected pnpm lockfile v9.".into());
     }
-    let lock: Lock = serde_yaml_ng::from_str(edit.source).map_err(|e| e.to_string())?;
-    let mut expected: Value = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+    let lock: Lock = yaml_serde::from_str(edit.source).map_err(|e| e.to_string())?;
+    let mut expected: Value = yaml_serde::from_str(source).map_err(|e| e.to_string())?;
     for project in projects {
         let path = if project.directory.is_empty() {
             "."
@@ -174,7 +174,7 @@ pub(super) fn update(
     }
     let result = edit.finish();
     if let Some(text) = &result {
-        let actual: Value = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
+        let actual: Value = yaml_serde::from_str(text).map_err(|e| e.to_string())?;
         if actual != expected {
             return Err("Editing a shared YAML scalar would change other lockfile data.".into());
         }

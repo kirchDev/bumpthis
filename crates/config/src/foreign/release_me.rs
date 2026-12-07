@@ -67,7 +67,7 @@ pub(super) fn import(
     revision: Option<&str>,
 ) -> Result<Config, Diagnostic> {
     let mut source: Map<String, Value> =
-        serde_yaml_ng::from_str(text).map_err(|e| invalid(SOURCE, e))?;
+        yaml_serde::from_str(text).map_err(|e| invalid(SOURCE, e))?;
     let locked = source
         .get("versioning")
         .is_some_and(|mode| mode == "locked");

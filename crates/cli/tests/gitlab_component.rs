@@ -82,7 +82,7 @@ fn export_copies_the_pinned_commit_into_a_fresh_catalog_project() {
 }
 
 fn yaml(source: &str) -> Value {
-    serde_yaml_ng::from_str(source).unwrap()
+    yaml_serde::from_str(source).unwrap()
 }
 
 fn script(job: &Value) -> String {

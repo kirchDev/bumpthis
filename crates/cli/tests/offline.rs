@@ -123,23 +123,12 @@ fn run_offline(directory: &Path, args: &[&str]) -> Output {
 #[test]
 fn read_only_commands_work_in_a_local_checkout_without_credentials() {
     let repo = Repository::new();
-    let help = run_offline(&repo.0, &["--help"]);
-    let help = String::from_utf8(help.stdout).unwrap();
     for (args, expected) in [
         (&["next"][..], Some("1.2.4 (patch)")),
         (&["explain"], None),
         (&["changelog"], None),
         (&["lint", "fix: handle an empty page"], None),
     ] {
-        // #9–#11 register these commands independently. Exercise each one as
-        // soon as it ships. Already-landed commands are always required.
-        if args[0] != "next"
-            && !help
-                .lines()
-                .any(|line| line.split_whitespace().next() == Some(args[0]))
-        {
-            continue;
-        }
         let output = run_offline(&repo.0, args);
         if let Some(expected) = expected {
             assert_eq!(

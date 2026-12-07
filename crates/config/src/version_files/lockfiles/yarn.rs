@@ -123,7 +123,7 @@ fn berry(edit: &mut Editor, projects: &[Project]) -> Result<()> {
     {
         return Err("Cannot edit shared Yarn YAML scalars.".into());
     }
-    let lock: Lock = serde_yaml_ng::from_str(edit.source).map_err(|e| e.to_string())?;
+    let lock: Lock = yaml_serde::from_str(edit.source).map_err(|e| e.to_string())?;
     let mut descriptors = BTreeMap::new();
     for p in projects {
         let dir = if p.directory.is_empty() {

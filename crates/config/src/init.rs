@@ -49,7 +49,7 @@ impl InitPlan {
                 toml::to_string_pretty(&settings).map_err(|e| write_error(&destination, e))?
             }
             "bumpthis.yaml" => {
-                serde_yaml_ng::to_string(&settings).map_err(|e| write_error(&destination, e))?
+                yaml_serde::to_string(&settings).map_err(|e| write_error(&destination, e))?
             }
             "bumpthis.json" => {
                 serde_json::to_string_pretty(&settings).map_err(|e| write_error(&destination, e))?

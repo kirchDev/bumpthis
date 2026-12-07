@@ -182,7 +182,7 @@ fn script_version(updater: Updater, source: &str) -> Result<Range<usize>> {
 
 /// KRM attribution is a single annotation on the resource's metadata.
 pub(super) fn blueprint_span(source: &str) -> Result<Range<usize>> {
-    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+    let yaml: yaml_serde::Value = yaml_serde::from_str(source).map_err(|e| e.to_string())?;
     let doc = serde_json::to_value(yaml).map_err(|e| e.to_string())?;
     let path = serde_json_path::JsonPath::parse(
         "$.metadata.annotations['cnrm.cloud.google.com/blueprint']",

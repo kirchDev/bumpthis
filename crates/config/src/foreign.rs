@@ -168,7 +168,7 @@ pub(crate) fn parse(
     }
     let doc: Value = match name.as_str() {
         ".releaserc" | ".releaserc.yaml" | ".releaserc.yml" => {
-            serde_yaml_ng::from_str(text).map_err(|e| invalid(name, e))?
+            yaml_serde::from_str(text).map_err(|e| invalid(name, e))?
         }
         _ => serde_json::from_str(text).map_err(|e| invalid(name, e))?,
     };
