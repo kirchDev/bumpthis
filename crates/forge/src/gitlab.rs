@@ -463,14 +463,23 @@ impl crate::ReleasePulls for GitLab {
         &self,
         tag: &Tag,
         target: &ObjectId,
-        body: &str,
+        text: crate::ReleaseText<'_>,
         prerelease: bool,
         mode: crate::PublicationMode,
     ) -> Result<crate::ConfirmedRelease, Error> {
-        crate::publication::publish(self, tag, target, body, prerelease, mode)
+        crate::publication::publish(self, tag, target, text, prerelease, mode)
     }
-    fn verify_candidate(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
-        crate::publication::verify_candidate(self, tag, target, body)
+    fn compare_url(&self, from: &Tag, to: &Tag) -> Option<String> {
+        let path = crate::publication::compare_path(from, to);
+        Some(format!("https://{}/-/{path}", self.repository))
+    }
+    fn verify_candidate(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        text: crate::ReleaseText<'_>,
+    ) -> Result<(), Error> {
+        crate::publication::verify_candidate(self, tag, target, text)
     }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
         let project = self.project()?;
@@ -514,7 +523,7 @@ impl crate::publication::Publisher for GitLab {
         &self,
         tag: &Tag,
         target: &ObjectId,
-        body: &str,
+        text: crate::ReleaseText<'_>,
         _prerelease: bool,
     ) -> Result<(), Error> {
         // Omitting ref requires the previously verified tag to exist.
@@ -522,7 +531,7 @@ impl crate::publication::Publisher for GitLab {
             "POST",
             "/releases",
             Some(&json!({
-                "tag_name": tag.as_str(), "name": tag.as_str(), "description": body
+                "tag_name": tag.as_str(), "name": text.title, "description": text.body
             })),
         )?;
         record.commit.check_target(tag, target)

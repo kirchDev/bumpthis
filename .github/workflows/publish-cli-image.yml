@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       cli-tag:
-        description: Verified CLI release tag (v-prefixed) from publish-cli-binaries
+        description: Verified CLI release tag, such as bumpthis-v1.2.3
         required: true
         type: string
 
@@ -38,7 +38,7 @@ jobs:
         env:
           CLI_TAG: ${{ inputs.cli-tag }}
         run: |
-          version=${CLI_TAG#v}
+          version=${CLI_TAG#bumpthis-v}
           tag=${version//+/_}
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [[ "${version%%+*}" != *-* ]]; then echo "stable=true" >> "$GITHUB_OUTPUT"; fi

@@ -10,7 +10,8 @@ use crate::{
 use bumpthis_config::{Config, version_files};
 use bumpthis_core::{Diagnostic, ReleaseVersion, UtcDate};
 use bumpthis_forge::{
-    Branch, Capability, IntegratedRelease, ObjectId, PublicationMode, ReleasePulls, Tag,
+    Branch, Capability, IntegratedRelease, ObjectId, PublicationMode, ReleasePulls, ReleaseText,
+    Tag,
 };
 use bumpthis_git::{RootFile, TagFormat, manifest_sources, read_root_files};
 use std::{collections::BTreeMap, path::Path};
@@ -57,6 +58,16 @@ struct Section {
     date: String,
     version: ReleaseVersion,
     markdown: String,
+}
+
+impl Section {
+    /// Forge release notes without the changelog header. The release already
+    /// shows its version and date.
+    fn body(&self) -> &str {
+        self.markdown
+            .split_once('\n')
+            .map_or("", |(_, entries)| entries.trim_start_matches('\n'))
+    }
 }
 
 /// Parse the full header written by release-pr. Other Markdown headings can
@@ -164,13 +175,31 @@ fn sections(
     Ok(sections)
 }
 
+fn major(version: &bumpthis_git::StableVersion) -> &str {
+    let (major, _) = version.as_str().split_once('.').expect("stable version");
+    major
+}
+
 #[derive(Eq, PartialEq)]
 struct Publication {
     draft: bool,
     major_tag: Option<Tag>,
     name: String,
     tag: Tag,
+    title: String,
+    body: String,
+    latest: Option<bool>,
     section: Section,
+}
+
+impl Publication {
+    fn text(&self) -> ReleaseText<'_> {
+        ReleaseText {
+            title: &self.title,
+            body: &self.body,
+            latest: self.latest,
+        }
+    }
 }
 
 struct Publications {
@@ -180,7 +209,10 @@ struct Publications {
     packages: Vec<registry::Package>,
 }
 
-fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic> {
+fn publications(
+    client: &dyn ReleasePulls,
+    snapshot: &IntegratedRelease,
+) -> Result<Publications, Diagnostic> {
     let root = snapshot.path();
     // Discovery and tag formats come from the release PR's original base.
     let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
@@ -219,15 +251,16 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
         let component = config.components.get(&name);
         let template = component.map_or(&config.tag_template, |c| &c.tag_template);
         let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
+        let stable = bumpthis_git::StableVersion::parse(section.version.as_str());
+        let newer = match &stable {
+            Some(version) => bumpthis_git::newer_releases(root, &format, version)?,
+            None => Vec::new(),
+        };
         let major_tag = if component.map_or(config.major_tag, |c| c.major_tag)
-            && let Some(stable) = bumpthis_git::StableVersion::parse(section.version.as_str())
-            && !bumpthis_git::has_newer_major_release(root, &format, &stable)?
+            && let Some(stable) = &stable
+            && !newer.iter().any(|other| major(other) == major(stable))
         {
-            let (major, _) = section
-                .version
-                .as_str()
-                .split_once('.')
-                .expect("validated release version");
+            let major = major(stable);
             let alias = format.tag(major);
             for (other, settings) in &config.components {
                 if other == &name {
@@ -254,6 +287,35 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
             Some(tag) => tag,
             None => format.tag(section.version.as_str()),
         };
+        let tag = Tag::new(&tag).map_err(forge_error)?;
+        let title = match component {
+            None => tag.as_str().to_owned(),
+            Some(_) if config.components.len() == 1 => format!("v{}", section.version.as_str()),
+            Some(_) => format!("{name} v{}", section.version.as_str()),
+        };
+        let mut body = section.body().to_owned();
+        let line = section.version.candidate_base().or_else(|| stable.clone());
+        if let Some(version) = &line
+            && let Some(previous) = bumpthis_git::previous_release_tag(
+                root,
+                snapshot.parent.as_str(),
+                &format,
+                version,
+            )?
+            && let Some(url) = client.compare_url(&Tag::new(&previous).map_err(forge_error)?, &tag)
+        {
+            if !body.is_empty() {
+                body.push('\n');
+            }
+            body.push_str(&format!(
+                "**Full changes:** [{previous}...{}]({url})\n",
+                tag.as_str()
+            ));
+        }
+        let latest = config
+            .latest_release
+            .as_ref()
+            .map(|main| *main == name && stable.is_some() && newer.is_empty());
         let manifests =
             version_files::release_manifests(root, snapshot.commit.as_str(), &config, &name)?;
         if let Some(&registry) = config.publish.get(&name) {
@@ -281,7 +343,10 @@ fn publications(snapshot: &IntegratedRelease) -> Result<Publications, Diagnostic
             draft: component.map_or(config.draft, |c| c.draft),
             major_tag,
             name,
-            tag: Tag::new(&tag).map_err(forge_error)?,
+            tag,
+            title,
+            body,
+            latest,
             section,
         });
     }
@@ -383,7 +448,7 @@ impl VerifiedRelease {
             releases,
             packages,
             notifications,
-        } = publications(&repo)?;
+        } = publications(client, &repo)?;
         promotion::verify(client, base, &repo, promote, &releases[0].section.date)?;
         Ok(Self {
             repo,

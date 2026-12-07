@@ -7,7 +7,7 @@ install_release() {
   local directory=$1 tag=$BUMPTHIS_VERSION
   local number='(0|[1-9][0-9]*)' build='[0-9A-Za-z-]+'
   local pre="($number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
-  local semver="^v$number\\.$number\\.$number(-$pre(\\.$pre)*)?(\\+$build(\\.$build)*)?$"
+  local semver="^(bumpthis-)?v$number\\.$number\\.$number(-$pre(\\.$pre)*)?(\\+$build(\\.$build)*)?$"
   [[ $tag =~ $semver ]] || fail 'version must be an exact CLI release tag'
   local base=${BUMPTHIS_ASSET_BASE_URL:-https://github.com/kirchDev/bumpthis/releases/download}
   local host='(\[[[:xdigit:].]*:[[:xdigit:].:]*\]|[a-zA-Z0-9.-]+)'

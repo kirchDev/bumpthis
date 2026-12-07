@@ -70,7 +70,7 @@ mod push;
 pub use managed::{GitRemote, Instructions, IntegratedRelease, ReleaseSnapshot};
 mod publication;
 pub use publication::{
-    ConfirmedRelease, MANAGED_MARKER, MergedPull, PublicationMode, is_managed_body,
+    ConfirmedRelease, MANAGED_MARKER, MergedPull, PublicationMode, ReleaseText, is_managed_body,
 };
 mod refs;
 mod repo_api;
@@ -259,6 +259,10 @@ pub trait ReleasePulls: Forge {
     fn merged_pull(&self, _number: u64, _base: &Branch) -> Result<MergedPull, Error> {
         Err(Error::Unsupported(Capability::ReleaseCreate))
     }
+    /// The page that lists the changes between two release tags.
+    fn compare_url(&self, _from: &Tag, _to: &Tag) -> Option<String> {
+        None
+    }
     /// Publish at the verified commit, retaining successfully created tags on failure.
     fn publish_release(&self, tag: &Tag, target: &ObjectId, body: &str) -> Result<(), Error> {
         self.publish_version(tag, target, body, false)
@@ -270,21 +274,31 @@ pub trait ReleasePulls: Forge {
         body: &str,
         prerelease: bool,
     ) -> Result<(), Error> {
-        self.reconcile_version(tag, target, body, prerelease, PublicationMode::Publish)
+        let text = ReleaseText {
+            title: tag.as_str(),
+            body,
+            latest: None,
+        };
+        self.reconcile_version(tag, target, text, prerelease, PublicationMode::Publish)
             .map(|_| ())
     }
     fn reconcile_version(
         &self,
         _tag: &Tag,
         _target: &ObjectId,
-        _body: &str,
+        _text: ReleaseText<'_>,
         _prerelease: bool,
         _mode: PublicationMode,
     ) -> Result<ConfirmedRelease, Error> {
         Err(Error::Unsupported(Capability::ReleaseCreate))
     }
     /// Confirm publication without creating a missing tag or release.
-    fn verify_candidate(&self, _tag: &Tag, _target: &ObjectId, _body: &str) -> Result<(), Error> {
+    fn verify_candidate(
+        &self,
+        _tag: &Tag,
+        _target: &ObjectId,
+        _text: ReleaseText<'_>,
+    ) -> Result<(), Error> {
         Err(Error::Unsupported(Capability::ReleaseCreate))
     }
     fn git_remote(&self) -> Result<GitRemote<'_>, Error>;

@@ -40,7 +40,7 @@ pub(crate) fn plan(
     let mut versions = BTreeMap::new();
     let mut notes = BTreeMap::<&str, Vec<String>>::new();
     let mut pull_notes = Vec::new();
-    let candidate = publications(&repo)?;
+    let candidate = publications(client, &repo)?;
     for publication in candidate.releases {
         if candidate.verification.sign_tags
             || candidate
@@ -57,7 +57,7 @@ pub(crate) fn plan(
             )?;
         } else {
             client
-                .verify_candidate(&publication.tag, parent, &publication.section.markdown)
+                .verify_candidate(&publication.tag, parent, publication.text())
                 .map_err(forge_error)?;
         }
         let name = &publication.name;
