@@ -1,5 +1,15 @@
 use crate::{Branch, Capability, Error, Forge, ObjectId, PullRequest, Release, Tag};
 
+/// First line of every managed PR body. It identifies the PR, the text below it
+/// is regenerated.
+pub fn managed_marker(base: &Branch) -> String {
+    format!("Managed by bumpthis for {}.", base.as_str())
+}
+
+pub fn is_managed_body(body: &str, base: &Branch) -> bool {
+    body.lines().next() == Some(managed_marker(base).as_str())
+}
+
 pub struct MergedPull {
     pub head: ObjectId,
     pub integrated: ObjectId,
@@ -18,7 +28,7 @@ impl MergedPull {
             || pr.base != base.as_str()
             || pr.head != format!("bumpthis/release/{}", base.as_str())
             || pr.title != format!("chore: release {}", base.as_str())
-            || pr.body != format!("Managed by bumpthis for {}.", base.as_str())
+            || !is_managed_body(&pr.body, base)
         {
             return Err(Error::Invalid(
                 "Expected the merged managed release pull request for this target branch",

@@ -10,6 +10,16 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 payload=$(cat)
+# The JSON string of the last submitted body.
+store_body() {
+  printf '%s' "$payload" | python3 -c '
+import json, sys
+prefix = "data-binary = "
+for line in sys.stdin:
+    if line.startswith(prefix):
+        print(json.dumps(json.loads(json.loads(line[len(prefix):]))["body"]), end="")
+' > "$root/pull-body"
+}
 pull() {
   sha=$(git -C "$root" rev-parse refs/heads/bumpthis/release/main)
   if [ -f "$root/lag-from" ] && [ "$sha" != "$(cat "$root/lag-from")" ]; then
@@ -24,7 +34,9 @@ pull() {
     title='Hand-edited release'
     rm "$root/edited-title"
   fi
-  printf '{"number":17,"title":"%s","body":"Managed by bumpthis for main.","state":"%s","head":{"ref":"bumpthis/release/main","sha":"%s","repo":{"full_name":"org/repo"}},"base":{"ref":"main"}}' "$title" "$1" "$sha"
+  body='"Managed by bumpthis for main."'
+  if [ -f "$root/pull-body" ]; then body=$(cat "$root/pull-body"); fi
+  printf '{"number":17,"title":"%s","body":%s,"state":"%s","head":{"ref":"bumpthis/release/main","sha":"%s","repo":{"full_name":"org/repo"}},"base":{"ref":"main"}}' "$title" "$body" "$1" "$sha"
 }
 case "$method $url" in
   'POST https://api.github.com/graphql') printf '{"data":{"viewer":{"login":"release-bot"}}}' ;;
@@ -45,8 +57,8 @@ case "$method $url" in
       printf '{}\n503'
       exit 0
     fi
-    echo create >> "$root/creates"; pull open ;;
-  'PATCH '*'/pulls/17') case "$payload" in *closed*) touch "$root/closed"; pull closed ;; *) exit 1 ;; esac ;;
+    echo create >> "$root/creates"; store_body; pull open ;;
+  'PATCH '*'/pulls/17') case "$payload" in *closed*) touch "$root/closed"; pull closed ;; *) store_body; pull open ;; esac ;;
   *) exit 1 ;;
 esac
 printf '\n200'

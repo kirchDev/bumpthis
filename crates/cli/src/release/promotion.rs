@@ -2,7 +2,7 @@
 use super::{invalid, publications};
 use crate::release_pr::{
     forge_error,
-    plan::{destinations, release_edits},
+    plan::{destinations, pull_section, release_edits},
 };
 use bumpthis_core::{Diagnostic, UtcDate};
 use bumpthis_forge::{Branch, IntegratedRelease, ObjectId, ReleasePulls};
@@ -12,6 +12,7 @@ pub(crate) struct Promotion {
     pub signoff: Option<String>,
     pub candidate: ObjectId,
     pub edits: BTreeMap<String, String>,
+    pub pull_notes: Vec<String>,
 }
 
 pub(crate) fn plan(
@@ -38,6 +39,7 @@ pub(crate) fn plan(
     let paths = destinations(&config)?;
     let mut versions = BTreeMap::new();
     let mut notes = BTreeMap::<&str, Vec<String>>::new();
+    let mut pull_notes = Vec::new();
     let candidate = publications(&repo)?;
     for publication in candidate.releases {
         if candidate.verification.sign_tags
@@ -78,10 +80,9 @@ pub(crate) fn plan(
             .ok_or_else(|| invalid("Candidate component is missing at the promotion revision."))?;
         let date =
             bumpthis_config::changelog::format_date(date, config.changelog_date_format(name))?;
-        notes
-            .entry(path)
-            .or_default()
-            .push(format!("# {prefix}{stable} ({date})\n{entries}"));
+        let section = format!("# {prefix}{stable} ({date})\n{entries}");
+        pull_notes.push(pull_section(&config, name, &section));
+        notes.entry(path).or_default().push(section);
         versions.insert(publication.name, stable.into());
     }
     let edits = release_edits(
@@ -96,6 +97,7 @@ pub(crate) fn plan(
         signoff: config.signoff,
         candidate: repo.commit,
         edits,
+        pull_notes,
     })
 }
 
