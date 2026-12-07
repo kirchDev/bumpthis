@@ -1,5 +1,5 @@
 //! Edit literal fields without reserializing build scripts or project files.
-use super::Editor;
+use crate::Updater;
 use std::ops::Range;
 
 type Result<T> = std::result::Result<T, String>;
@@ -35,6 +35,14 @@ fn uncomment(source: &str, ruby: bool) -> String {
                         i += 1;
                     }
                 }
+                // A multiline string may contain lines resembling assignments.
+                if bytes[start..i].contains(&b'\n') {
+                    for byte in &mut clean[start..i] {
+                        if *byte != b'\n' {
+                            *byte = b'~';
+                        }
+                    }
+                }
                 continue;
             }
             b'/' if !ruby && bytes[i..].starts_with(b"/*") => {
@@ -60,18 +68,35 @@ fn uncomment(source: &str, ruby: bool) -> String {
     String::from_utf8(clean).expect("only complete comments were replaced with ASCII")
 }
 
-fn script_fields(updater: &str, source: &str) -> Result<Fields> {
-    let clean = if updater == "gradle-properties" {
+fn script_fields(updater: Updater, source: &str) -> Result<Fields> {
+    let clean = if updater == Updater::GradleProperties {
         source.to_owned()
     } else {
-        uncomment(source, updater == "podspec")
+        uncomment(source, updater == Updater::Podspec)
     };
+    let pod_version;
     let (version_key, build_key) = match updater {
-        "gradle" | "gradle-properties" => ("version", None),
-        "android" => ("versionName", Some("versionCode")),
-        "xcode" => ("MARKETING_VERSION", Some("CURRENT_PROJECT_VERSION")),
-        "podspec" => (".version", None),
-        _ => return Err(format!("Unknown mobile updater '{updater}'.")),
+        Updater::Gradle | Updater::GradleProperties => ("version", None),
+        Updater::Android => ("versionName", Some("versionCode")),
+        Updater::Xcode => ("MARKETING_VERSION", Some("CURRENT_PROJECT_VERSION")),
+        Updater::Podspec => {
+            let receiver = clean
+                .lines()
+                .find_map(|line| {
+                    let binding = line
+                        .trim()
+                        .strip_prefix("Pod::Spec.new")?
+                        .trim_start()
+                        .strip_prefix("do")?
+                        .trim_start()
+                        .strip_prefix('|')?;
+                    binding.split_once('|').map(|(name, _)| name.trim())
+                })
+                .ok_or("Expected a Pod::Spec.new block with a spec variable.")?;
+            pod_version = format!("{receiver}.version");
+            (pod_version.as_str(), None)
+        }
+        _ => return Err(format!("Unknown mobile updater '{updater:?}'.")),
     };
     let mut fields = Fields::default();
     for line in clean.lines() {
@@ -80,7 +105,7 @@ fn script_fields(updater: &str, source: &str) -> Result<Fields> {
             .find(|c: char| c == '=' || c.is_whitespace())
             .unwrap_or(line.len());
         let key = &line[..end];
-        let target = if key == version_key || (updater == "podspec" && key.ends_with(".version")) {
+        let target = if key == version_key {
             &mut fields.versions
         } else if Some(key) == build_key {
             &mut fields.builds
@@ -90,16 +115,21 @@ fn script_fields(updater: &str, source: &str) -> Result<Fields> {
         let rest = line[end..].trim_start();
         let rest = match rest.strip_prefix('=') {
             Some(value) => value.trim(),
-            None if matches!(updater, "android" | "gradle") => rest,
+            None if matches!(updater, Updater::Android | Updater::Gradle) => rest,
             None => return Err(format!("Expected '=' after {key}.")),
         };
-        let value = rest.strip_suffix(';').unwrap_or(rest).trim_end();
+        let value = if updater == Updater::GradleProperties {
+            rest
+        } else {
+            rest.strip_suffix(';').unwrap_or(rest).trim_end()
+        };
         let inner = match value.as_bytes().first() {
-            Some(quote @ (b'"' | b'\'')) if updater != "gradle-properties" => value[1..]
+            Some(quote @ (b'"' | b'\'')) if updater != Updater::GradleProperties => value[1..]
                 .strip_suffix(*quote as char)
                 .ok_or_else(|| format!("Expected quoted {key} literal."))?,
-            _ if updater == "podspec"
-                || (matches!(updater, "gradle" | "android") && key == version_key) =>
+            _ if updater == Updater::Podspec
+                || (matches!(updater, Updater::Gradle | Updater::Android)
+                    && key == version_key) =>
             {
                 return Err(format!("Expected quoted {key} literal."));
             }
@@ -115,11 +145,11 @@ fn script_fields(updater: &str, source: &str) -> Result<Fields> {
         target.push(span(&clean, inner));
     }
     if fields.versions.is_empty() || (build_key.is_some() && fields.builds.is_empty()) {
-        return Err(format!("Missing required {updater} version field."));
+        return Err(format!("Missing required {updater:?} version field."));
     }
     // Xcode repeats the same settings for each build configuration.
-    if updater != "xcode" && (fields.versions.len() > 1 || fields.builds.len() > 1) {
-        return Err(format!("Ambiguous {updater} version field."));
+    if updater != Updater::Xcode && (fields.versions.len() > 1 || fields.builds.len() > 1) {
+        return Err(format!("Ambiguous {updater:?} version field."));
     }
     Ok(fields)
 }
@@ -133,36 +163,22 @@ fn plist_fields(source: &str) -> Result<Fields> {
         },
     )
     .map_err(|e| e.to_string())?;
-    let root = doc.root_element();
-    let dict = root
-        .first_element_child()
-        .filter(|n| root.has_tag_name("plist") && n.has_tag_name("dict"))
-        .ok_or("Expected a plist dictionary.")?;
-    let mut fields = Fields::default();
-    let mut elements = dict.children().filter(|n| n.is_element());
-    while let Some(key) = elements.next() {
-        let value = elements.next().ok_or("Missing plist dictionary value.")?;
-        if !key.has_tag_name("key") {
-            return Err("Expected a plist dictionary key.".into());
-        }
-        let target = match key.text() {
-            Some("CFBundleShortVersionString") => &mut fields.versions,
-            Some("CFBundleVersion") => &mut fields.builds,
-            _ => continue,
-        };
-        let node = value
-            .first_child()
-            .filter(|n| value.has_tag_name("string") && n.is_text() && n.next_sibling().is_none())
-            .ok_or("Expected a literal plist version string.")?;
-        let range = node.range();
-        if !target.is_empty() || Some(&source[range.clone()]) != node.text() {
-            return Err("Expected a unique literal plist version string.".into());
-        }
-        target.push(range);
+    let field = |key| {
+        super::structured::xml_literal(
+            source,
+            &doc,
+            &format!("/plist/dict/key[.='{key}']/following-sibling::*[1][self::string]"),
+            |s| Ok(s.trim()),
+        )?.ok_or_else(|| format!("Missing plist key {key}."))
+    };
+    let version = field("CFBundleShortVersionString")?;
+    if !source[version.clone()].starts_with(|c: char| c.is_ascii_digit()) {
+        return Err("Expected a literal CFBundleShortVersionString.".into());
     }
-    if fields.versions.is_empty() || fields.builds.is_empty() {
-        return Err("Expected CFBundleShortVersionString and CFBundleVersion.".into());
-    }
+    let fields = Fields {
+        versions: vec![version],
+        builds: vec![field("CFBundleVersion")?],
+    };
     Ok(fields)
 }
 
@@ -196,90 +212,52 @@ fn next_build(mode: &str, version: &str, previous: u64) -> Result<u64> {
     }
 }
 
-pub(super) fn update(
-    updater: &str,
+pub(super) fn replacements(
+    updater: Updater,
     source: &str,
     version: &str,
     mode: Option<&str>,
-) -> Result<String> {
-    let fields = if updater == "plist" {
+) -> Result<Vec<(Range<usize>, String)>> {
+    let fields = if updater == Updater::Plist {
         plist_fields(source)?
     } else {
         script_fields(updater, source)?
     };
     if mode.is_some() && fields.builds.is_empty() {
-        return Err(format!("{updater} has no build number strategy."));
+        return Err(format!("{updater:?} has no build number strategy."));
     }
-    let mut edit = Editor {
-        source,
-        replacements: vec![],
-    };
-    for range in fields.versions {
-        if &source[range.clone()] != version {
-            edit.replacements.push((range, version.into()));
+    let mode = mode.unwrap_or("increment");
+    if !matches!(mode, "increment" | "semver") {
+        return Err(format!("Unknown build number strategy '{mode}'."));
+    }
+    let changed = fields
+        .versions
+        .iter()
+        .any(|r| &source[r.clone()] != version);
+    let mut edits: Vec<_> = fields
+        .versions
+        .into_iter()
+        .map(|r| (r, version.to_owned()))
+        .collect();
+    let previous = fields.builds.iter().try_fold(0, |max, r| {
+        source[r.clone()]
+            .parse::<u64>()
+            .map(|n| n.max(max))
+            .map_err(|_| "Expected an unsigned integer build number.")
+    })?;
+    if !fields.builds.is_empty() && changed {
+        let build = next_build(mode, version, previous)?;
+        if updater == Updater::Android && build > 2_100_000_000 {
+            return Err("Android versionCode exceeds 2100000000.".into());
         }
-    }
-    if !fields.builds.is_empty() {
-        let previous = fields
-            .builds
-            .iter()
-            .map(|r| {
-                source[r.clone()]
-                    .parse::<u64>()
-                    .map_err(|_| "Expected an unsigned integer build number.")
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let previous = *previous.iter().max().unwrap();
-        if !edit.replacements.is_empty() {
-            let build = next_build(mode.unwrap_or("increment"), version, previous)?;
-            if updater == "android" && build > 2_100_000_000 {
-                return Err("Android versionCode exceeds 2100000000.".into());
-            }
-            for range in fields.builds {
-                edit.replacements.push((range, build.to_string()));
-            }
-        }
-    }
-    Ok(edit.finish().unwrap_or_else(|| source.into()))
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    macro_rules! fixture {
-        ($updater:literal, $name:literal) => {{
-            let before = include_str!(concat!("../../tests/fixtures/mobile/before/", $name));
-            let after = include_str!(concat!("../../tests/fixtures/mobile/after/", $name));
-            assert_eq!(update($updater, before, "1.5.0", None).unwrap(), after);
-        }};
-    }
-
-    #[test]
-    fn mobile_dsl_literals() {
-        fixture!("android", "build.gradle");
-        fixture!("android", "build.gradle.kts");
-        for (old, new) in [
-            ("version '1.4.0'", "version '1.5.0'"),
-            ("version = \"1.4.0\"", "version = \"1.5.0\""),
-        ] {
-            assert_eq!(update("gradle", old, "1.5.0", None).unwrap(), new);
-        }
-    }
-
-    #[test]
-    fn mobile_apple_files() {
-        fixture!("xcode", "project.pbxproj");
-        fixture!("plist", "Info.plist");
-        fixture!("podspec", "Example.podspec");
-    }
-
-    #[test]
-    fn mobile_gradle_properties() {
-        let before = include_str!("../../tests/fixtures/mobile/before/gradle.properties");
-        let after = include_str!("../../tests/fixtures/mobile/after/gradle.properties");
-        assert_eq!(
-            update("gradle-properties", before, "1.5.0", None).unwrap(),
-            after
+        edits.extend(fields.builds.into_iter().map(|r| (r, build.to_string())));
+    } else {
+        edits.extend(
+            fields
+                .builds
+                .into_iter()
+                .map(|r| (r.clone(), source[r].into())),
         );
     }
+    Ok(edits)
 }

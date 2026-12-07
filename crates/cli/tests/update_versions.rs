@@ -1164,3 +1164,100 @@ fn more_lockfiles_composer_refreshes_the_root_manifest_hash() {
             .contains("136efe28bc026f0c97e4b13946fb77ac")
     );
 }
+
+#[test]
+fn mobile_version_file_fixtures() {
+    macro_rules! fixture {
+        ($updater:literal, $name:literal) => {{
+            let before = include_str!(concat!("fixtures/mobile/before/", $name));
+            let after = include_str!(concat!("fixtures/mobile/after/", $name));
+            let config = format!(
+                "[[version-files]]\npath='{}'\nupdater='{}'",
+                $name, $updater
+            );
+            let repo = repository(&[("bumpthis.toml", &config), ($name, before)]);
+            let result = repo.run("update-versions", &[concat!($name, "=1.5.0")]);
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(fs::read(repo.0.join($name)).unwrap(), after.as_bytes());
+        }};
+    }
+    fixture!("gradle-properties", "gradle.properties");
+    fixture!("android", "build.gradle");
+    fixture!("android", "build.gradle.kts");
+    fixture!("xcode", "project.pbxproj");
+    fixture!("plist", "Info.plist");
+    fixture!("podspec", "Example.podspec");
+}
+
+#[test]
+fn mobile_build_numbers_advance_from_each_committed_file() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "version-files = [{path='app.gradle', updater='android'}, {path='sdk.gradle', updater='android', key='semver'}]",
+        ),
+        ("app.gradle", "versionName '2.0.0'\nversionCode 51"),
+        ("sdk.gradle", "versionName '1.4.0'\nversionCode 27"),
+    ]);
+    repo.git(&["switch", "-c", "maintenance"]);
+    let result = repo.run("update-versions", &["app.gradle=1.4.1", "sdk.gradle=1.5.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["show", ":app.gradle"]),
+        "versionName '1.4.1'\nversionCode 52"
+    );
+    assert_eq!(
+        repo.git(&["show", ":sdk.gradle"]),
+        "versionName '1.5.0'\nversionCode 1005000"
+    );
+    repo.commit("chore: record release");
+    for (version, why) in [
+        ("1.4.1", "must exceed"),
+        ("1.1000.0", "minor must be in 0..=999"),
+    ] {
+        let result = repo.run(
+            "update-versions",
+            &["app.gradle=1.4.2", &format!("sdk.gradle={version}")],
+        );
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(why));
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn mobile_gradle_project_versions_support_groovy_and_kotlin() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "version-files = [{path='build.gradle', updater='gradle'}, {path='build.gradle.kts', updater='gradle'}]",
+        ),
+        ("build.gradle", "version '1.0.0' // project version\r\n"),
+        ("build.gradle.kts", "version = \"1.0.0\""),
+    ]);
+    let result = repo.run(
+        "update-versions",
+        &["build.gradle=1.1.0", "build.gradle.kts=1.1.0"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read(repo.0.join("build.gradle")).unwrap(),
+        b"version '1.1.0' // project version\r\n"
+    );
+    assert_eq!(
+        repo.git(&["show", ":build.gradle.kts"]),
+        "version = \"1.1.0\""
+    );
+}

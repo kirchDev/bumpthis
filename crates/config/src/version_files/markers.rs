@@ -94,6 +94,19 @@ impl VersionFile {
             Updater::Marker if self.key.is_none() => {
                 return super::compat::release_me(source, version);
             }
+            Updater::Gradle
+            | Updater::GradleProperties
+            | Updater::Android
+            | Updater::Xcode
+            | Updater::Plist
+            | Updater::Podspec => {
+                return super::mobile::replacements(
+                    self.updater,
+                    source,
+                    version,
+                    self.key.as_deref(),
+                );
+            }
             Updater::Marker => {
                 version_span(source, self.key.as_deref().ok_or("Missing marker key.")?)
             }

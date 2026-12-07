@@ -54,6 +54,12 @@ pub enum Updater {
     Dart,
     Expo,
     Sfdx,
+    Gradle,
+    GradleProperties,
+    Android,
+    Xcode,
+    Plist,
+    Podspec,
 }
 
 #[derive(Clone, Debug)]

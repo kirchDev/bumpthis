@@ -127,7 +127,16 @@ fn toml_span(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
 
 fn xml(source: &str, key: &str) -> Result<Option<Range<usize>>> {
     let tree = roxmltree::Document::parse(source).map_err(|e| e.to_string())?;
-    let doc = xml_adapters::XmlDoc::from_roxmltree(&tree);
+    xml_literal(source, &tree, key, super::compat::version_literal)
+}
+
+pub(super) fn xml_literal(
+    source: &str,
+    tree: &roxmltree::Document,
+    key: &str,
+    select: fn(&str) -> Result<&str>,
+) -> Result<Option<Range<usize>>> {
+    let doc = xml_adapters::XmlDoc::from_roxmltree(tree);
     let namespace = |prefix: &str| {
         tree.root_element()
             .lookup_namespace_uri(Some(prefix))
@@ -194,6 +203,5 @@ fn xml(source: &str, key: &str) -> Result<Option<Range<usize>>> {
         }
     };
     let value = selected.string_value();
-    let old = super::compat::version_literal(&value)?;
-    literal(source, token, old).map(Some)
+    literal(source, token, select(&value)?).map(Some)
 }
