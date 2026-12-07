@@ -13,4 +13,4 @@ steps:
     settings:
       command: next --json
       # Optional check that the image contains this CLI release.
-      # version: v1.2.3
+      # version: bumpthis-v1.2.3
