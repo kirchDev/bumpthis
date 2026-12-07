@@ -620,8 +620,8 @@ suite = ["cli", "lib"]
         let prepare = || release_with(&repo, &path, &["--github-actions-signing"]);
         for (fault, error) in [
             ("tree", "tree differs"),
-            ("unsigned", "verified Actions bot signature"),
-            ("author", "verified Actions bot signature"),
+            ("unsigned", "verified signature for the selected app"),
+            ("author", "verified signature for the selected app"),
             ("object", "payload differs"),
             ("message", "commit differs"),
         ] {
@@ -649,6 +649,20 @@ suite = ["cli", "lib"]
             repo.git(&["rev-parse", "bumpthis/release/main^"]),
             repo.git(&["rev-parse", "main"])
         );
+        // A head signed for another app is not adopted.
+        let app = ["--github-app-signing", "7+release-helper"];
+        let other = release_with(&repo, &path, &app);
+        assert!(!other.status.success());
+        assert!(String::from_utf8_lossy(&other.stderr).contains("managed release branch"));
+        assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), current);
+        for invalid in ["release-helper", "x+release-helper", "7+", "7+helper[bot]"] {
+            let out = release_with(&repo, &path, &["--github-app-signing", invalid]);
+            assert!(!out.status.success(), "{invalid}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("USER_ID+APP_SLUG"),
+                "{out:?}"
+            );
+        }
         // Revoke the mock verification after preparation. Both refresh and
         // publication must authenticate the historical head again.
         let record = repo.0.join(format!("signature-{current}"));
@@ -702,7 +716,10 @@ suite = ["cli", "lib"]
 
         let path = mock_forge(&repo);
         executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
-        let prepare = || release_with(&repo, &path, &["--github-actions-signing"]);
+        // The release workflow signs with the organisation's release app.
+        let app = "287319172+kirchdev-release";
+        fs::write(repo.0.join("signing-app"), app).unwrap();
+        let prepare = || release_with(&repo, &path, &["--github-app-signing", app]);
         let prepared = prepare();
         assert!(prepared.status.success(), "{prepared:?}");
         let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
@@ -717,7 +734,7 @@ suite = ["cli", "lib"]
             artifact_fixture(&repo, name);
         }
         let publish_signed =
-            || publish_with(&repo, &path, "17", &["--json", "--github-actions-signing"]);
+            || publish_with(&repo, &path, "17", &["--json", "--github-app-signing", app]);
         let published = publish_signed();
         assert!(published.status.success(), "{published:?}");
         let report: Value = serde_json::from_slice(&published.stdout).unwrap();
