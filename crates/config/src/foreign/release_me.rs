@@ -102,11 +102,12 @@ pub(super) fn import(
             source.remove("labels");
         }
     }
-    let mut version_files = source
+    let defaults = source
         .get("files")
         .map(files)
         .transpose()?
         .unwrap_or_default();
+    let mut version_files = Vec::new();
     let mut native = translate(&source, None, false, &mut findings);
     native.insert("comment-mention".into(), mention);
     native.insert("prerelease-labels".into(), serde_json::json!(labels));
@@ -119,11 +120,13 @@ pub(super) fn import(
         for (name, value) in object(SOURCE, "components", value)? {
             let path = format!("components.{name}");
             let entry = object(SOURCE, &path, value)?;
-            if let Some(value) = entry.get("files") {
-                for mut file in files(value)? {
-                    file.component = Some(name.clone());
-                    version_files.push(file);
-                }
+            let selected = match entry.get("files") {
+                Some(value) => files(value)?,
+                None => defaults.clone(),
+            };
+            for mut file in selected {
+                file.component = Some(name.clone());
+                version_files.push(file);
             }
             let mut component = translate(
                 entry,
@@ -234,7 +237,11 @@ pub(super) fn import(
             });
         }
     }
-    config.version_files = version_files;
+    config.version_files = if config.components.is_empty() {
+        defaults
+    } else {
+        version_files
+    };
     config.unmapped = findings;
     Ok(config)
 }

@@ -1,3 +1,6 @@
+#[path = "loading/import_strategies.rs"]
+mod import_strategies;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -898,7 +901,7 @@ fn ecosystem_presets_discover_and_import() {
 #[test]
 fn ecosystem_release_me_files_preserve_keys_and_paths() {
     let repo = Repository::new();
-    fs::write(repo.0.join("release-me.yaml"),"files:\n  - {path: chart/Chart.yaml, updater: helm}\ncomponents:\n  cli:\n    path: cmd\n    files:\n      - {path: cmd/version.go, updater: go, key: BuildVersion}\n").unwrap();
+    fs::write(repo.0.join("release-me.yaml"),"files:\n  - {path: chart/Chart.yaml, updater: helm}\ncomponents:\n  chart:\n    path: chart\n  cli:\n    path: cmd\n    files:\n      - {path: cmd/version.go, updater: go, key: BuildVersion}\n").unwrap();
     let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
     assert!(
         config

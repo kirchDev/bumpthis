@@ -2,12 +2,14 @@ use std::{collections::BTreeMap, path::Path};
 
 use super::{Effect, MANIFEST, RP_CONFIG, Unmapped, invalid};
 use crate::version_files::presets;
+mod strategies;
 use crate::{
     Config, Files, Settings, Updater, VersionFile, file_text, settings::ComponentSettings,
 };
 use bumpthis_core::{Diagnostic, Location};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use strategies::Project;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -102,7 +104,9 @@ fn unmapped(
                 {
                     return None;
                 }
-                "version-file" if value.is_string() && matches!(kind, Some("ruby" | "go")) => {
+                "version-file"
+                    if value.is_string() && matches!(kind, Some("ruby" | "go" | "bazel")) =>
+                {
                     return None;
                 }
                 "release-type"
@@ -274,28 +278,29 @@ pub(super) fn import(
             .unwrap_or_default();
         let package: Package = serde_json::from_value(Value::Object(effective))
             .map_err(|e| invalid(source, format!("packages.{path}: {e}")))?;
-        let name = package
-            .component
-            .or(package.package_name)
-            .unwrap_or_else(|| {
-                Path::new(&path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&path)
-                    .to_owned()
-            });
+        let project = Project::new(root, revision, &path)?;
+        let kind = package.release_type.as_deref().unwrap_or("");
+        let mut name = package.component.or(package.package_name);
+        if name.is_none() && kind == "helm" {
+            name = Some(project.chart_name()?);
+        }
+        let name = name.unwrap_or_else(|| {
+            Path::new(&path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&path)
+                .to_owned()
+        });
         for mut file in extras {
             file.component = Some(name.clone());
             settings.version_files.push(file);
         }
         if let Some(kind) = package.release_type.as_deref() {
-            settings.version_files.extend(strategy_files(
-                root,
-                revision,
-                &path,
+            settings.version_files.extend(project.strategy_files(
                 kind,
                 &name,
                 package.version_file.as_deref(),
+                &mut findings,
             )?);
         }
         findings.extend(unmapped(
@@ -306,7 +311,11 @@ pub(super) fn import(
         let mut template = String::new();
         if package.include_component_in_tag.unwrap_or(name != ".") {
             template.push_str("{component}");
-            template.push_str(package.tag_separator.as_deref().unwrap_or("-"));
+            template.push_str(if kind == "ruby" {
+                "/"
+            } else {
+                package.tag_separator.as_deref().unwrap_or("-")
+            });
         }
         if package.include_v_in_tag.unwrap_or(true) {
             template.push('v');
@@ -315,7 +324,7 @@ pub(super) fn import(
         let component = ComponentSettings {
             draft: package.draft,
             major_tag: None,
-            initial_version: None,
+            initial_version: (kind == "helm").then(|| "1.0.0".into()),
             release_as: package.release_as.filter(|s| !s.is_empty()),
             changelog: changelog(&overrides, Some((&path, &name)), &mut findings)?,
             version_scheme: None,
@@ -340,65 +349,4 @@ pub(super) fn import(
         .map_err(|e| e.at(Location::File(source.into())))?;
     config.unmapped = findings;
     Ok(config)
-}
-
-fn strategy_files(
-    root: &Path,
-    revision: Option<&str>,
-    directory: &str,
-    kind: &str,
-    name: &str,
-    version_file: Option<&str>,
-) -> Result<Vec<crate::VersionFile>, Diagnostic> {
-    use crate::Updater::*;
-    let mut files = Vec::new();
-    let prefix = if directory == "." {
-        String::new()
-    } else {
-        format!("{directory}/")
-    };
-    let literal_prefix = regex::escape(&prefix);
-    for &(pattern, updater, default_key) in presets::patterns(kind) {
-        let custom = matches!(updater, Go | Ruby)
-            .then_some(version_file)
-            .flatten();
-        let spec = match custom {
-            Some(path) => format!(":(top,literal){prefix}{path}"),
-            None => format!(":(top,glob){literal_prefix}{pattern}"),
-        };
-        let paths = bumpthis_git::workspace_paths(root, revision, &[spec])?;
-        for path in paths {
-            let mut key = default_key.map(str::to_owned);
-            match updater {
-                GemfileLock => key = Some(name.to_owned()),
-                Expo => {
-                    let package = format!("{prefix}package.json");
-                    let packages =
-                        crate::manifest_files(root, revision, &[package.clone()].into())?;
-                    if let Some(file) = packages.get(&package) {
-                        let doc: Value = serde_json::from_str(file_text(&package, file)?)
-                            .map_err(|e| invalid(&package, e))?;
-                        key = doc
-                            .pointer("/dependencies/expo")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                    }
-                }
-                Python | KrmBlueprint => {
-                    let sources = crate::manifest_files(root, revision, &[path.clone()].into())?;
-                    let Some(source) = sources.get(&path) else {
-                        continue;
-                    };
-                    let text = file_text(&path, source)?;
-                    let candidate = presets::file(path.clone(), updater, None);
-                    if !candidate.has_literal(text) {
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-            files.push(presets::file(path, updater, key.as_deref()));
-        }
-    }
-    Ok(files)
 }
