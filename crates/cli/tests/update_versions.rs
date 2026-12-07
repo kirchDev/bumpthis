@@ -116,6 +116,59 @@ fn assert_image_refused(updater: &str, source: &str, version: &str, reason: &str
 }
 
 #[test]
+fn yaml_updaters_refuse_anchored_aliased_and_merged_targets() {
+    for (updater, key, source) in [
+        (
+            "helm-app-version",
+            "",
+            "appVersion: &ver '1.2'\nversion: *ver\n",
+        ),
+        (
+            "yaml",
+            "key='$.version'",
+            "base: &ver 1.0.0\nversion: *ver\n",
+        ),
+        (
+            "kustomize",
+            "key='team/api'",
+            "images:\n- &base {name: worker, newTag: 1.0.0, digest: pinned}\n- {<<: *base, name: team/api, newTag: 1.0.0}\n",
+        ),
+        (
+            "dart",
+            "",
+            "base: &base {name: app}\n<<: *base\nversion: 1.2.3+4\n",
+        ),
+    ] {
+        let config = format!("[[version-files]]\npath='deploy.yaml'\nupdater='{updater}'\n{key}");
+        let repo = repository(&[("bumpthis.toml", &config), ("deploy.yaml", source)]);
+        let result = repo.run("update-versions", &["deploy.yaml=2.0.0"]);
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && message.contains("shared YAML"),
+            "{updater}: {message}"
+        );
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
+fn kustomize_updates_an_image_with_an_empty_digest() {
+    let source = "images: [{name: team/api, newTag: '1.0.0', digest: \"\"}]\n";
+    let config = "[[version-files]]\npath='deploy.yaml'\nupdater='kustomize'\nkey='team/api'";
+    let repo = repository(&[("bumpthis.toml", config), ("deploy.yaml", source)]);
+    let result = repo.run("update-versions", &["deploy.yaml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("deploy.yaml")).unwrap(),
+        "images: [{name: team/api, newTag: '2.0.0', digest: \"\"}]\n"
+    );
+}
+
+#[test]
 fn deploy_rejects_shared_image_tag_anchors() {
     assert_image_refused(
         "kustomize",

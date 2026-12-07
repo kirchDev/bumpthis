@@ -16,11 +16,6 @@ fn valid_tag(tag: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-fn image_document(source: &str) -> Result<Value> {
-    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
-    serde_json::to_value(yaml).map_err(|e| e.to_string())
-}
-
 pub(super) fn image_span(
     source: &str,
     updater: Updater,
@@ -33,7 +28,8 @@ pub(super) fn image_span(
     if !valid_tag(version) {
         return Err(format!("'{version}' is not a valid image tag."));
     }
-    let mut document = image_document(source)?;
+    let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(source).map_err(|e| e.to_string())?;
+    let document = serde_json::to_value(yaml).map_err(|e| e.to_string())?;
     let selector = match updater {
         Updater::Kustomize => format!("$.images[?@.name == {}].newTag", Value::from(image)),
         Updater::DockerCompose => "$.services.*.image".into(),
@@ -64,7 +60,7 @@ pub(super) fn image_span(
             if document
                 .pointer(entry)
                 .and_then(|v| v.get("digest"))
-                .is_some()
+                .is_some_and(|digest| digest.as_str() != Some(""))
             {
                 return Err(format!("Image '{image}' is pinned by digest."));
             }
@@ -76,25 +72,11 @@ pub(super) fn image_span(
         let token = structured::yaml(source, selected.location())?;
         let literal = structured::literal(source, token, value)?;
         let range = literal.end - tag.len()..literal.end;
-        let new_value = format!("{}{version}", &value[..value.len() - tag.len()]);
-        if found.replace((range, pointer, new_value)).is_some() {
+        if found.replace(range).is_some() {
             return Err(format!("Multiple tag targets for image '{image}'."));
         }
     }
-    let (range, pointer, new_value) =
-        found.ok_or_else(|| format!("Missing tag for image '{image}'."))?;
-    // Aliases can give one source span several effective values in the document.
-    if source.contains('*') {
-        let mut edited = source.to_owned();
-        edited.replace_range(range.clone(), version);
-        *document.pointer_mut(&pointer).unwrap() = Value::String(new_value);
-        if image_document(&edited)? != document {
-            return Err(format!(
-                "Cannot update image '{image}' through a shared YAML anchor."
-            ));
-        }
-    }
-    Ok(range)
+    found.ok_or_else(|| format!("Missing tag for image '{image}'."))
 }
 
 pub(super) fn preset(

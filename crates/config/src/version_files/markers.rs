@@ -405,10 +405,28 @@ pub(super) fn configured_replacements<'b>(
         {
             date = Some(bumpthis_git::commit_date(root, head)?);
         }
-        for (span, value) in file
+        let edits = file
             .replacements(source, version, date.as_deref(), tagged_build)
-            .map_err(|why| invalid(path, why))?
-        {
+            .map_err(|why| invalid(path, why))?;
+        let yaml = match file.updater {
+            Updater::Yaml
+            | Updater::Kustomize
+            | Updater::DockerCompose
+            | Updater::HelmAppVersion
+            | Updater::Citation
+            | Updater::KrmBlueprint
+            | Updater::Dart => true,
+            Updater::Openapi => !path.ends_with(".json"),
+            Updater::Marker | Updater::Generic | Updater::ReleasePlease | Updater::Plain => {
+                path.ends_with(".yaml") || path.ends_with(".yml") || path.ends_with(".cff")
+            }
+            _ => false,
+        };
+        if yaml {
+            super::structured::validate_yaml_edits(source, &edits)
+                .map_err(|why| invalid(path, why))?;
+        }
+        for (span, value) in edits {
             if spans
                 .iter()
                 .any(|r: &Range<usize>| r.start < span.end && span.start < r.end)

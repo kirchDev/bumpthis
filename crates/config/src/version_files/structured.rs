@@ -6,7 +6,7 @@ use serde_json_path::{JsonPath, NormalizedPath, PathElement};
 use std::ops::Range;
 use toml::de::{DeTable, DeValue};
 use xpath_eval::{Document, EvaluationContext, Node, NodeKind};
-use yaml_edit::YamlNode;
+use yaml_edit::{AsYaml, SyntaxKind, YamlNode};
 
 const NO_LITERAL: &str = "Expected a single literal version string at the selected path.";
 
@@ -128,6 +128,47 @@ fn json(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
     Ok(token.start..token.end)
 }
 
+const SHARED_YAML: &str = "Cannot edit a shared YAML value through an anchor, alias or merge key.";
+
+/// Check the original syntax because deserializing YAML resolves aliases.
+pub(super) fn validate_yaml_edits(source: &str, edits: &[(Range<usize>, String)]) -> Result<()> {
+    if edits.is_empty() || !(source.contains(['&', '*']) || source.contains("<<")) {
+        return Ok(());
+    }
+    let file: yaml_edit::YamlFile = source
+        .parse()
+        .map_err(|e: yaml_edit::YamlError| e.to_string())?;
+    for document in file.documents() {
+        let root = document.as_node().unwrap();
+        for (span, _) in edits {
+            let range = yaml_edit::advanced::TextRange::new(
+                (span.start as u32).into(),
+                (span.end as u32).into(),
+            );
+            if !root.text_range().contains_range(range) {
+                continue;
+            }
+            for node in root.covering_element(range).ancestors() {
+                if node.kind() == SyntaxKind::ALIAS
+                    || node
+                        .children_with_tokens()
+                        .any(|t| t.kind() == SyntaxKind::ANCHOR)
+                {
+                    return Err(SHARED_YAML.into());
+                }
+                if let Some(YamlNode::Mapping(mapping)) = YamlNode::from_syntax(node)
+                    && mapping
+                        .keys()
+                        .any(|key| key.as_scalar().is_some_and(|s| s.value() == "<<"))
+                {
+                    return Err(SHARED_YAML.into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn yaml(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
     let document: yaml_edit::Document = source
         .parse()
@@ -144,6 +185,9 @@ pub(super) fn yaml(source: &str, path: &NormalizedPath) -> Result<Range<usize>> 
             PathElement::Index(i) => node.as_sequence().and_then(|a| a.get(*i)),
         }
         .ok_or(NO_LITERAL)?;
+        if node.as_alias().is_some() {
+            return Err(SHARED_YAML.into());
+        }
     }
     let token = node.as_scalar().ok_or(NO_LITERAL)?.byte_range();
     Ok(token.start as usize..token.end as usize)
