@@ -1,0 +1,40 @@
+[linked-groups]
+workspace = [
+  "bumpthis",
+  "bumpthis-config",
+  "bumpthis-core",
+  "bumpthis-forge",
+  "bumpthis-git",
+  "bumpthis-mcp",
+  "bumpthis-playground"
+]
+
+[components.bumpthis]
+path = "crates/cli"
+tag-template = "v{version}"
+
+# Named libraries use the default {component}-v{version} tag.
+[components.bumpthis-config]
+path = "crates/config"
+
+[components.bumpthis-core]
+path = "crates/core"
+
+[components.bumpthis-forge]
+path = "crates/forge"
+
+[components.bumpthis-git]
+path = "crates/git"
+
+[components.bumpthis-mcp]
+path = "crates/mcp"
+
+[components.bumpthis-playground]
+path = "crates/playground"
+
+[verification.artifacts]
+bumpthis = [
+  "bumpthis-x86_64-unknown-linux-musl.tar.gz",
+  "bumpthis-aarch64-unknown-linux-musl.tar.gz",
+  "SHA256SUMS"
+]

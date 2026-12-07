@@ -41,7 +41,7 @@
       "convention": "plain"
     },
     "labels": {
-      "exclude": ["stack:*", "autorelease:*", "dependencies"]
+      "exclude": ["autorelease:*", "dependencies"]
     },
     "github": {
       "template": null
@@ -55,7 +55,6 @@
     "tracker": "github",
     "cap": 10,
     "branch": "branch:dev",
-    "parallel": false,
     "labels": {
       "ready": "ai: ready",
       "working": "ai: working",

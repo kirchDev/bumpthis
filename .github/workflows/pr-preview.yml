@@ -1,0 +1,63 @@
+name: Pull request preview
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: bumpthis-pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  calculate:
+    # Configured after a CLI release containing the pr-preview command is available.
+    if: vars.BUMPTHIS_CLI_VERSION != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      report: ${{ steps.calculate.outputs.report }}
+    steps:
+      - name: Read history at the PR base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the pinned CLI
+        uses: kirchDev/bumpthis@b2bd2c33dea34d9da5552ff34efb3dede3400c83
+        with:
+          version: ${{ vars.BUMPTHIS_CLI_VERSION }}
+          command: --version
+
+      - id: calculate
+        working-directory: base
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bumpthis pr-preview calculate
+
+  publish:
+    needs: calculate
+    if: needs.calculate.outputs.report != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Install the pinned CLI
+        uses: kirchDev/bumpthis@b2bd2c33dea34d9da5552ff34efb3dede3400c83
+        with:
+          version: ${{ vars.BUMPTHIS_CLI_VERSION }}
+          command: --version
+
+      - name: Deliver the current preview
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PREVIEW_REPORT: ${{ needs.calculate.outputs.report }}
+        run: bumpthis pr-preview publish

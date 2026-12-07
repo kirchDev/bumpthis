@@ -1,0 +1,250 @@
+#![cfg(target_os = "linux")]
+mod support;
+
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use support::Repo;
+
+fn action(repo: &Repo, provider: &str, arch: &str, tag: &str, command: &str) -> Command {
+    let mut cmd = Command::new("bash");
+    for prefix in ["GITHUB", "FORGEJO", "GITEA"] {
+        cmd.env_remove(format!("{prefix}_OUTPUT"));
+    }
+    cmd.arg(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../integrations/github/action.sh"
+    ))
+    .current_dir(&repo.0)
+    .env("TEST_CLI", env!("CARGO_BIN_EXE_bumpthis"))
+    .env("RUNNER_OS", "Linux")
+    .env("RUNNER_TEMP", &repo.0)
+    .env("RUNNER_ARCH", arch)
+    .env("BUMPTHIS_COMMAND", command)
+    .env("BUMPTHIS_VERSION", tag)
+    .env_remove("BUMPTHIS_BINARY_PATH")
+    .env("BUMPTHIS_ASSET_BASE_URL", "https://[fd00::1]/assets/")
+    .env(format!("{provider}_OUTPUT"), repo.0.join("output"))
+    .env(format!("{provider}_PATH"), repo.0.join("paths"))
+    .env(
+        "PATH",
+        std::env::join_paths(
+            std::iter::once(repo.0.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap(),
+    );
+    cmd
+}
+
+fn release_assets(repo: &Repo) {
+    let run = |program: &str, args: &[&str]| {
+        let out = Command::new(program)
+            .args(args)
+            .current_dir(&repo.0)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    fs::write(
+        repo.0.join("bumpthis"),
+        "#!/bin/sh\nexec \"$TEST_CLI\" \"$@\"\n",
+    )
+    .unwrap();
+    let curl = repo.0.join("curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+echo "$3" >> downloads
+case "$3" in 'https://[fd00::1]/assets/v1.2.3/'*) cp "${3##*/}" "$2";; *) exit 11;; esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut sums = String::new();
+    for triple in ["x86_64", "aarch64"] {
+        let asset = format!("bumpthis-{triple}-unknown-linux-musl.tar.gz");
+        run("tar", &["czf", &asset, "bumpthis"]);
+        sums.push_str(&run("sha256sum", &[&asset]));
+    }
+    fs::write(repo.0.join("SHA256SUMS"), sums).unwrap();
+}
+
+#[test]
+fn rejects_an_invalid_mirror_before_downloading() {
+    let repo = Repo::new();
+    release_assets(&repo);
+    let out = action(&repo, "GITHUB", "X64", "v1.2.3", "--version")
+        .env(
+            "BUMPTHIS_ASSET_BASE_URL",
+            "https://user@mirror.example/assets",
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!repo.0.join("downloads").exists());
+}
+
+#[test]
+fn a_new_step_runs_the_installed_cli_from_the_recorded_path() {
+    let repo = Repo::new();
+    release_assets(&repo);
+    let installed = action(&repo, "GITHUB", "X64", "v1.2.3", "--version")
+        .output()
+        .unwrap();
+    assert!(installed.status.success(), "{installed:?}");
+    let path = fs::read_to_string(repo.0.join("paths")).unwrap();
+    let out = Command::new("bumpthis")
+        .arg("--version")
+        .env("PATH", path.trim_end())
+        .env("TEST_CLI", env!("CARGO_BIN_EXE_bumpthis"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, installed.stdout);
+}
+#[test]
+fn action_installs_the_checked_archive_for_the_runner_and_passes_through_status() {
+    let repo = Repo::new();
+    repo.commit("fix: search");
+    let prediction = repo.run("next", &["--json"]);
+    release_assets(&repo);
+    let checksum = fs::read_to_string(repo.0.join("SHA256SUMS")).unwrap();
+    let invoke = |provider, arch, tag, command| {
+        action(&repo, provider, arch, tag, command)
+            .output()
+            .unwrap()
+    };
+    for (provider, arch, triple) in [
+        ("GITHUB", "X64", "x86_64"),
+        ("GITEA", "arm64", "aarch64"),
+        ("FORGEJO", "amd64", "x86_64"),
+    ] {
+        let asset = format!("bumpthis-{triple}-unknown-linux-musl.tar.gz");
+
+        fs::write(repo.0.join("SHA256SUMS"), &checksum).unwrap();
+        fs::write(repo.0.join("output"), "").unwrap();
+        let out = invoke(provider, arch, "v1.2.3", "next");
+        assert_eq!(out.stdout, prediction.stdout);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("output")).unwrap(),
+            "pending=true\nnext-version=0.1.0\nbump=patch\n"
+        );
+        assert_eq!(
+            invoke(provider, arch, "v1.2.3", "lint 'bad title'")
+                .status
+                .code(),
+            Some(1)
+        );
+        for sums in [
+            String::new(),
+            checksum.repeat(2),
+            format!("{}  {asset}\n", "0".repeat(64)),
+        ] {
+            fs::write(repo.0.join("SHA256SUMS"), sums).unwrap();
+            assert!(
+                !invoke(provider, arch, "v1.2.3", "--version")
+                    .status
+                    .success()
+            );
+        }
+    }
+    for (arch, tag) in [
+        ("X86", "v1.2.3"),
+        ("X64", "latest"),
+        ("X64", "v1.2.3-rc..1"),
+    ] {
+        assert!(!invoke("GITHUB", arch, tag, "--version").status.success());
+    }
+}
+
+#[test]
+fn preview_calculates_against_the_pr_base_with_paginated_renames() {
+    use serde_json::{Value, json};
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.api]\n[components.ui]\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "api-v1.2.0"]);
+    repo.git(&["tag", "ui-v2.0.0"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "--detach", "-q", &base]);
+    let curl = repo.0.join("curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/sh
+set -eu
+cat > /dev/null
+for url; do :; done
+case "$url" in
+  */pulls/43) cat pull ;;
+  */files\?per_page=100\&page=1) cat first ;;
+  */files\?per_page=100\&page=2) cat second ;;
+  *) exit 1 ;;
+esac
+printf '\n200:50'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        repo.0.join("first"),
+        json!(vec![json!({"filename":"docs/file"}); 100]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("second"),
+        r#"[{"filename":"ui/new","previous_filename":"api/old"}]"#,
+    )
+    .unwrap();
+    for (count, title, state, detail) in [
+        (101, "fix: move endpoint", "success", "1.2.1"),
+        (102, "fix: move endpoint", "success", "incomplete"),
+        (102, "bad title", "failure", "Conventional Commit"),
+    ] {
+        let pull = json!({"number":43,"state":"open","title":title,"base":{"sha":base,"ref":"dev"},"head":{"sha":"b".repeat(40)},"changed_files":count});
+        fs::write(repo.0.join("pull"), pull.to_string()).unwrap();
+        fs::write(
+            repo.0.join("event"),
+            json!({"pull_request":pull}).to_string(),
+        )
+        .unwrap();
+        fs::write(repo.0.join("output"), "").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .args(["pr-preview", "calculate"])
+            .current_dir(&repo.0)
+            .env("GITHUB_SERVER_URL", "https://acme.ghe.com")
+            .env("GITHUB_API_URL", "https://api.acme.ghe.com")
+            .env("GITHUB_REPOSITORY", "org/repo")
+            .env("GITHUB_TOKEN", "test-token")
+            .env("GITHUB_EVENT_PATH", "event")
+            .env("GITHUB_STEP_SUMMARY", "summary")
+            .env("GITHUB_OUTPUT", "output")
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(repo.0.clone())
+                        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+                )
+                .unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let output = fs::read_to_string(repo.0.join("output")).unwrap();
+        let report: Value = serde_json::from_str(output.strip_prefix("report=").unwrap()).unwrap();
+        assert_eq!(report["state"], state, "{report}");
+        assert!(
+            report["summary"].as_str().unwrap().contains(detail),
+            "{report}"
+        );
+        if count == 101 {
+            assert!(report["summary"].as_str().unwrap().contains("2.0.1"));
+        }
+    }
+}

@@ -1,0 +1,29 @@
+spec:
+  inputs:
+    version:
+      description: Exact bumpthis OCI version tag, without a leading v (use _ for SemVer build metadata).
+      regex: '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(_[0-9A-Za-z.-]+)?$'
+    image:
+      description: Repository containing the bumpthis image, without a tag.
+      default: ghcr.io/kirchdev/bumpthis
+    command:
+      description: Start with the CLI subcommand, followed by any flags or arguments.
+      default: next
+---
+bumpthis:
+  image:
+    name: '$[[ inputs.image ]]:$[[ inputs.version ]]'
+    entrypoint: ['']
+  variables:
+    GIT_DEPTH: '0'
+    GIT_FETCH_EXTRA_FLAGS: '--prune --tags'
+    BUMPTHIS_COMMAND:
+      value: '$[[ inputs.command ]]'
+      expand: false
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - rm -f -- .bumpthis-gitlab.env
+    - bumpthis ci-run gitlab -- "$BUMPTHIS_COMMAND"
+  artifacts:
+    reports:
+      dotenv: .bumpthis-gitlab.env

@@ -1,0 +1,100 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  identify:
+    if: github.repository == 'kirchDev/bumpthis'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.merge.outputs.pr }}
+    steps:
+      - name: Find the managed PR merged at this commit
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            jq -r '.[] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA and .base.ref == "main" and .head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == "bumpthis/release/main") | "pr=\(.number)"' >> "$GITHUB_OUTPUT"
+        shell: bash
+
+  prepare:
+    needs: identify
+    if: needs.identify.outputs.pr == ''
+    concurrency: bumpthis-prepare-main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release --package bumpthis --bin bumpthis
+      - uses: ./
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          binary-path: target/release/bumpthis
+          command: release-pr --github-actions-signing --project ${{ github.repository }} --target main --write
+
+  binaries:
+    needs: identify
+    if: needs.identify.outputs.pr != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/publish-cli-binaries.yml
+
+  publish:
+    needs: [identify, binaries]
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+      id-token: write
+    outputs:
+      cli-tag: ${{ steps.cli.outputs.cli-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --release --package bumpthis --bin bumpthis
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli-release-inputs
+          path: ${{ runner.temp }}/release-inputs
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: ./
+        id: publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUMPTHIS_ARTIFACT_DIR: ${{ runner.temp }}/release-inputs
+          BUMPTHIS_BUILDER_ID: ${{ github.server_url }}/${{ github.workflow_ref }}
+          BUMPTHIS_SIGSTORE_IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+          BUMPTHIS_SIGSTORE_ISSUER: https://token.actions.githubusercontent.com
+        with:
+          binary-path: target/release/bumpthis
+          command: release --github-actions-signing --project ${{ github.repository }} --target main --pr ${{ needs.identify.outputs.pr }} --write --json
+      - id: cli
+        env:
+          RESULT: ${{ steps.publish.outputs.result }}
+        run: jq -r '.data.releases[] | select(.component == "bumpthis") | "cli-tag=\(.tag)"' <<< "$RESULT" >> "$GITHUB_OUTPUT"
+
+  image:
+    needs: publish
+    if: needs.publish.outputs.cli-tag != ''
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-cli-image.yml
+    with:
+      cli-tag: ${{ needs.publish.outputs.cli-tag }}

@@ -1,34 +1,28 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
-  "name": "scaffold",
-  "version": "0.6.0",
+  "name": "bumpthis",
+  "version": "0.0.0",
   "private": true,
-  "description": "Language-agnostic baseline template for new kirchDev repositories.",
+  "description": "Meta layer (lint, format, hooks, policy check and the gate) for the bumpthis Rust workspace.",
   "keywords": [
-    "commitlint",
+    "bumpthis",
+    "changelog",
+    "cli",
     "conventional-commits",
-    "dependabot",
-    "github-template",
-    "husky",
-    "kirchdev",
-    "nodejs",
-    "oxfmt",
-    "oxlint",
-    "pnpm",
-    "release-please",
-    "scaffold",
-    "template",
-    "typescript"
+    "mcp",
+    "release",
+    "rust",
+    "semver"
   ],
-  "homepage": "https://github.com/TitusKirch/scaffold#readme",
+  "homepage": "https://github.com/kirchDev/bumpthis#readme",
   "bugs": {
-    "url": "https://github.com/TitusKirch/scaffold/issues"
+    "url": "https://github.com/kirchDev/bumpthis/issues"
   },
   "license": "MIT",
   "author": "Titus Kirch <titus.kirch@kirch.dev>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/TitusKirch/scaffold.git"
+    "url": "git+https://github.com/kirchDev/bumpthis.git"
   },
   "type": "module",
   "scripts": {
@@ -37,28 +31,36 @@
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",
     "typecheck": "tsc --noEmit",
-    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy",
-    "check:fix": "pnpm lint:fix && pnpm format:fix",
+    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && pnpm cargo:fmt && pnpm cargo:clippy && pnpm cargo:test && pnpm check:playground",
+    "check:fix": "pnpm lint:fix && pnpm format:fix && pnpm cargo:fmt:fix",
+    "check:gitlab": "cargo test -p bumpthis --test gitlab_component",
     "check:policy": "node scripts/check-policy-parity.ts",
+    "cargo:fmt": "cargo fmt --all --check",
+    "cargo:fmt:fix": "cargo fmt --all",
+    "cargo:clippy": "cargo clippy --all-targets -- -D warnings",
+    "cargo:test": "cargo test",
     "skills:update": "pnpm dlx skills@latest update -p -y",
     "taze": "taze",
     "taze:w": "taze -w",
-    "prepare": "husky"
+    "prepare": "husky",
+    "build:playground": "cargo build --locked --release --target wasm32-wasip1 -p bumpthis-playground && node crates/playground/web/build-playground.mjs",
+    "check:playground": "pnpm build:playground && node --test crates/playground/web/playground.test.mjs"
   },
   "devDependencies": {
-    "@commitlint/cli": "^21.2.4",
-    "@commitlint/config-conventional": "^21.2.4",
-    "@commitlint/types": "^21.2.3",
-    "@types/node": "^26.6.6",
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@commitlint/types": "^21.3.0",
+    "@types/node": "^26.6.11",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.1",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
+    "lint-staged": "^17.6.3",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
     "taze": "^21.3.0",
     "typescript": "^7.0.2"
   },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.22.0"
+  "packageManager": "pnpm@12.26.0"
 }

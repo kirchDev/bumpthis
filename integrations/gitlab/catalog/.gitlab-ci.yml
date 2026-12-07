@@ -1,0 +1,11 @@
+# The Catalog project runner supplies glab on PATH for the release keyword.
+publish-component:
+  stage: deploy
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/'
+  script:
+    - cat SOURCE_COMMIT
+  release:
+    tag_name: $CI_COMMIT_TAG
+    name: 'bumpthis component $CI_COMMIT_TAG'
+    description: 'Reviewed bumpthis source commit for this component is recorded in [SOURCE_COMMIT]($CI_PROJECT_URL/-/blob/$CI_COMMIT_TAG/SOURCE_COMMIT).'

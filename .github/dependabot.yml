@@ -1,5 +1,5 @@
-# Dependabot opens its PRs against the `dev` integration branch, not the default
-# branch. A main-only repo drops both `target-branch` lines — see AGENTS.md.
+# Version updates open their PRs against the `dev` integration branch, not the
+# default branch.
 version: 2
 updates:
   - package-ecosystem: 'npm'
@@ -20,6 +20,26 @@ updates:
       - 'stack: javascript'
     groups:
       npm-minor-patch:
+        patterns:
+          - '*'
+        update-types:
+          - 'minor'
+          - 'patch'
+
+  - package-ecosystem: 'cargo'
+    commit-message:
+      prefix: 'fix(deps)'
+    directory: '/'
+    target-branch: 'dev'
+    schedule:
+      interval: 'weekly'
+    cooldown:
+      default-days: 3
+    labels:
+      - 'dependencies'
+      - 'stack: rust'
+    groups:
+      cargo-minor-patch:
         patterns:
           - '*'
         update-types:
@@ -71,6 +91,17 @@ updates:
     labels:
       - 'dependencies'
       - 'stack: javascript'
+
+  - package-ecosystem: 'cargo'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: 'fix(deps)'
+    labels:
+      - 'dependencies'
+      - 'stack: rust'
 
   - package-ecosystem: 'github-actions'
     directory: '/'

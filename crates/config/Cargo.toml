@@ -1,0 +1,32 @@
+[package]
+name = "bumpthis-config"
+version = "0.0.0"
+description = "Loads the bumpthis configuration."
+license = "MIT"
+edition.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+globset = "0.4"
+bumpthis-core = { path = "../core", version = "0.0.0" }
+bumpthis-git = { path = "../git", version = "0.0.0" }
+md-5 = "0.11"
+sha2 = "0.11"
+jiff = { version = "1.1", default-features = false, features = ["alloc"] }
+jsonc-parser = "0.34"
+regex = "1"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+serde_json_path = "0.7"
+serde_path_to_error = "0.1"
+yaml_serde = "0.10"
+toml = "1"
+xml-adapters = { version = "0.2", default-features = false, features = [
+  "xpath"
+] }
+xpath-eval = "0.4"
+yaml-edit = "0.3.6"

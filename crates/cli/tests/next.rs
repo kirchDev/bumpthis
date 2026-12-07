@@ -1,0 +1,460 @@
+mod support;
+
+use std::fs;
+use support::Repo;
+
+#[test]
+fn predicts_the_version_from_commits_after_the_release_tag() {
+    for (tag, message, expected) in [
+        ("v1.3.2", "feat: add search", "1.4.0 (minor)"),
+        ("v2.9.9+build", "fix: correct search", "2.9.10 (patch)"),
+        (
+            "v99999999999999999999.0.0",
+            "feat!: replace API",
+            "100000000000000000000.0.0 (major)",
+        ),
+        ("v0.4.1", "feat!: replace API", "0.5.0 (minor)"),
+        ("v1.0.0", "chore: tidy", "No release pending."),
+    ] {
+        let repo = Repo::new();
+        repo.commit("feat!: previously released");
+        repo.git(&["tag", tag]);
+        repo.commit(message);
+        let out = repo.run("next", &[]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), expected);
+        assert!(out.stderr.is_empty());
+    }
+}
+
+#[test]
+fn path_reads_the_working_config_and_announces_local_overrides() {
+    for (message, expected) in [
+        ("docs: guide", "3.2.1 (patch)"),
+        ("chore: tidy", "No release pending."),
+    ] {
+        let caller = Repo::new();
+        let target = Repo::new();
+        let nested = target.0.join("nested");
+        fs::create_dir(&nested).unwrap();
+        target.commit(message);
+        fs::write(
+            target.0.join("bumpthis.toml"),
+            "initial-version = '3.2.1'\n[type-bumps]\ndocs = 'patch'",
+        )
+        .unwrap();
+        let out = caller.run("next", &["--path", nested.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), expected);
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("working copy")
+        );
+    }
+}
+
+#[test]
+fn selects_a_component_and_uses_its_tag_and_history() {
+    for (other_component, args, expected) in [
+        ("", vec![], "1.2.4 (patch)"),
+        (
+            "[components.web]",
+            vec!["--component", "api"],
+            "1.2.4 (patch)",
+        ),
+        (
+            "[components.web]",
+            vec!["--component", "web"],
+            "3.0.0 (major)",
+        ),
+    ] {
+        let repo = Repo::new();
+        fs::write(repo.0.join("bumpthis.toml"), format!("[components.api]\npath='packages/api'\ntag-template='api/{{version}}'\n{other_component}")).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        for tag in ["api/1.2.3", "web-v2.0.0", "v9.0.0"] {
+            repo.git(&["tag", tag]);
+        }
+        for (dir, message) in [
+            ("web", "feat!: replace site"),
+            ("packages/api", "fix: handle timeout"),
+        ] {
+            fs::create_dir_all(repo.0.join(dir)).unwrap();
+            fs::write(repo.0.join(dir).join("file"), "change").unwrap();
+            repo.git(&["add", "."]);
+            repo.commit(message);
+        }
+        let out = repo.run("next", &args);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim_end(), expected);
+    }
+}
+
+#[test]
+fn invalid_component_selection_points_to_components() {
+    for (config, args) in [
+        ("[components.api]\n[components.web]", vec![]),
+        ("[components.api]", vec!["--component", "missing"]),
+        ("", vec!["--component", "missing"]),
+    ] {
+        let repo = Repo::new();
+        fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+        let out = repo.run("next", &args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("bumpthis components")
+        );
+    }
+}
+
+#[test]
+fn empty_and_fully_reverted_histories_have_no_pending_release() {
+    for with_revert in [false, true] {
+        let repo = Repo::new();
+        if with_revert {
+            fs::write(repo.0.join("file"), "feature").unwrap();
+            repo.git(&["add", "."]);
+            repo.commit("feat: introduce feature");
+            repo.git(&["revert", "--no-edit", "HEAD"]);
+        }
+        let out = repo.run("next", &[]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(out.stdout, b"No release pending.\n");
+    }
+}
+
+#[test]
+fn execution_failures_preserve_the_diagnostic_and_exit_two() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("bumpthis.toml"), "unknown = true").unwrap();
+    for (args, code) in [
+        (vec![], "config.invalid_document"),
+        (vec!["--path", "missing"], "git.cannot_run"),
+    ] {
+        let out = repo.run("next", &args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8(out.stderr).unwrap().contains(code));
+        let mut args = args;
+        args.push("--json");
+        let out = repo.run("next", &args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stderr.is_empty());
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["ok"], false);
+        assert_eq!(doc["command"], "next");
+        assert_eq!(doc["error"]["code"], code);
+    }
+}
+
+#[test]
+fn json_predictions_preserve_the_current_version_even_without_a_release() {
+    for (message, pending, next, bump) in [
+        ("fix: correct search", true, Some("1.2.4"), "patch"),
+        ("chore: tidy", false, None, "none"),
+    ] {
+        let repo = Repo::new();
+        repo.commit("feat: already released");
+        repo.git(&["tag", "v1.2.3"]);
+        repo.commit(message);
+        let output = repo.run("next", &["--json"]);
+        assert!(output.status.success(), "{output:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["schemaVersion"], 1);
+        assert_eq!(doc["command"], "next");
+        assert_eq!(doc["ok"], true);
+        let data = &doc["data"];
+        assert_eq!(data["currentVersion"], "1.2.3");
+        assert_eq!(data["pending"], pending);
+        assert_eq!(data.get("nextVersion"), Some(&serde_json::json!(next)));
+        assert_eq!(data["bump"], bump);
+    }
+}
+
+#[test]
+fn calendar_releases_count_only_matching_reachable_stable_tags() {
+    for (date, expected) in [("2026-03-01", "2026.3.11"), ("2026-04-01", "2026.4.0")] {
+        let repo = Repo::new();
+        repo.commit("chore: base");
+        for tag in [
+            "v2026.3.2",
+            "v2026.3.10",
+            "v2026.3.90-rc.1",
+            "api-v2026.3.77",
+        ] {
+            repo.git(&["tag", tag]);
+        }
+        let branch = repo.git(&["branch", "--show-current"]);
+        repo.git(&["switch", "-qc", "side"]);
+        repo.commit("fix: on side branch");
+        repo.git(&["tag", "v2026.3.99"]);
+        repo.git(&["switch", "-q", &branch]);
+        fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'calver'").unwrap();
+        repo.commit("fix: ready to ship");
+        let out = repo.run("next", &["--date", date]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            format!("{expected} (patch)")
+        );
+    }
+}
+
+#[test]
+fn nightly_series_use_the_component_base_utc_day_and_reachable_tags() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("bumpthis.toml"), "[components.api]\nversion-scheme='calver'\ntag-template='r/{version}/api'\n[components.web]").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in [
+        "r/2024.2.0-nightly.20240229.9/api",
+        "r/2024.2.0-nightly.20240228.70/api",
+        "r/2024.2.1-nightly.20240229.80/api",
+        "r/2024.2.0-nightly.20240229.010/api",
+        "r/2024.2.0-nightly.20240229.91+bad+metadata/api",
+        "web-v2024.2.0-nightly.20240229.90",
+    ] {
+        repo.git(&["tag", "-am", "release", tag]);
+    }
+    for dir in ["api", "web"] {
+        fs::create_dir(repo.0.join(dir)).unwrap();
+        fs::write(repo.0.join(dir).join("file"), "change").unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.git_with_env(
+        &["commit", "-qm", "fix: publish"],
+        &[
+            ("GIT_AUTHOR_DATE", "2024-01-08T12:00:00Z"),
+            ("GIT_COMMITTER_DATE", "2024-03-01T01:30:00+02:00"),
+        ],
+    );
+    for (name, args, expected) in [
+        ("api", vec![], "2024.2.0-nightly.20240229.10"),
+        (
+            "api",
+            vec!["--date", "2024-03-01"],
+            "2024.3.0-nightly.20240301.1",
+        ),
+        ("web", vec![], "0.1.0-nightly.20240229.1"),
+    ] {
+        let mut flags = vec!["--prerelease", "nightly", "--component", name, "--json"];
+        flags.extend(args);
+        let out = repo.run("next", &flags);
+        assert!(out.status.success(), "{out:?}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["data"]["nextVersion"], expected);
+        repo.git(&[
+            "tag",
+            &if name == "api" {
+                format!("r/{expected}/api")
+            } else {
+                format!("web-v{expected}")
+            },
+        ]);
+        assert_eq!(repo.run("next", &flags).stdout, out.stdout);
+    }
+}
+
+#[test]
+fn snapshot_uses_the_full_target_id_for_each_supported_git_object_format() {
+    for object_format in ["sha1", "sha256"] {
+        let repo = Repo::init(&["--object-format", object_format]);
+        repo.commit("feat: first release");
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let out = repo.run("explain", &["--prerelease", "snapshot", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            json["data"]["nextVersion"],
+            format!("0.1.0-snapshot.g{head}")
+        );
+    }
+}
+
+#[test]
+fn candidate_series_advance_independently_and_reuse_the_tag_at_head() {
+    let repo = Repo::new();
+    repo.commit("feat: introduce search");
+    for (channel, expected) in [("rc", "0.1.0-rc.1"), ("beta", "0.1.0-beta.1")] {
+        for command in ["next", "explain"] {
+            let out = repo.run(command, &["--prerelease", channel, "--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(json["data"]["nextVersion"], expected);
+        }
+        repo.git(&["tag", &format!("v{expected}")]);
+    }
+    repo.git(&["tag", "v0.1.0-beta.45"]);
+    repo.git(&["tag", "v0.2.0-rc.99"]);
+    repo.git(&["tag", "other-v0.1.0-rc.7"]);
+    repo.git(&["tag", "v0.1.0-rc.010"]);
+    for (change, expected) in [(None, "0.1.0-rc.1"), (Some("fix: search"), "0.1.0-rc.2")] {
+        if let Some(change) = change {
+            repo.commit(change);
+        }
+        let out = repo.run("next", &["--prerelease", "rc", "--json"]);
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["data"]["nextVersion"], expected);
+        let stable = repo.run("next", &["--json"]);
+        let json: serde_json::Value = serde_json::from_slice(&stable.stdout).unwrap();
+        assert_eq!(json["data"]["nextVersion"], "0.1.0");
+    }
+}
+
+#[test]
+fn candidate_explains_why_a_component_counter_was_chosen() {
+    let repo = Repo::new();
+    for dir in ["lib", "app"] {
+        fs::create_dir(repo.0.join(dir)).unwrap();
+    }
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "bump-dependents=true\n[components.lib]\n[components.app]",
+    )
+    .unwrap();
+    fs::write(repo.0.join("lib/file"), "first").unwrap();
+    for (name, manifest) in [
+        ("lib", r#"{"name":"library"}"#),
+        (
+            "app",
+            r#"{"name":"app","dependencies":{"library":"*"},"version":"0.0.0"}"#,
+        ),
+    ] {
+        fs::write(repo.0.join(name).join("package.json"), manifest).unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("feat: new lib");
+    for (path, tag, expected, reason) in [
+        ("", None, "0.1.0-rc.1", "first"),
+        ("app/file", Some("lib-v0.1.0-rc.1"), "0.1.0-rc.1", "reuse"),
+        ("lib/file", None, "0.1.0-rc.2", "advance"),
+    ] {
+        if let Some(tag) = tag {
+            repo.git(&["tag", tag]);
+        }
+        if !path.is_empty() {
+            fs::write(repo.0.join(path), "modified").unwrap();
+            repo.git(&["add", path]);
+            repo.commit("fix: update component");
+        }
+        if path.is_empty() {
+            repo.git(&["tag", "app-v0.1.0-rc.1"]);
+        } else if path == "app/file" {
+            repo.git(&["tag", "app-v0.1.0-rc.2"]);
+        } else {
+            let app = repo.run(
+                "next",
+                &["--component", "app", "--prerelease", "rc", "--json"],
+            );
+            let json: serde_json::Value = serde_json::from_slice(&app.stdout).unwrap();
+            assert_eq!(json["data"]["nextVersion"], "0.1.0-rc.3");
+        }
+        let out = repo.run(
+            "explain",
+            &["--component", "lib", "--prerelease", "rc", "--json"],
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["data"]["nextVersion"], expected);
+        assert!(
+            json["data"]["candidateReason"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .contains(reason),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn newest_unreverted_prerelease_channel_wins_offline() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.commit("fix: first change");
+    repo.commit("chore: prepare beta\n\nBumpthis-Prerelease: beta");
+    repo.git(&["tag", "v1.0.1-beta.1"]);
+    repo.commit("fix: second change");
+    repo.commit("chore: prepare rc\n\nBumpthis-Prerelease: rc");
+    let out = repo.run("next", &[]);
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1.0.1-rc.1"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn writes_runner_outputs_from_the_prediction() {
+    for (provider, variable) in [
+        ("github", "GITHUB_OUTPUT"),
+        ("forgejo", "FORGEJO_OUTPUT"),
+        ("gitea", "GITEA_OUTPUT"),
+        ("bitbucket", "BITBUCKET_PIPELINES_VARIABLES_PATH"),
+        ("gitlab", ""),
+    ] {
+        let repo = Repo::new();
+        repo.commit("docs: guide");
+        repo.git(&["tag", "v2.1.0"]);
+        let file = repo.0.join(".bumpthis-gitlab.env");
+        for (msg, pending, version, bump) in [
+            ("docs: guide", false, "", "none"),
+            ("fix: typo", true, "2.1.1", "patch"),
+        ] {
+            repo.commit(msg);
+            fs::write(&file, "existing=keep\n").unwrap();
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_bumpthis"));
+            command
+                .current_dir(&repo.0)
+                .args(["next", "--ci-output", provider, "--json"]);
+            if !variable.is_empty() {
+                command.env(variable, &file);
+            }
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let record = if matches!(provider, "gitlab" | "bitbucket") {
+                format!(
+                    "BUMPTHIS_PENDING={pending}\nBUMPTHIS_NEXT_VERSION={version}\nBUMPTHIS_BUMP={bump}\n"
+                )
+            } else {
+                format!("pending={pending}\nnext-version={version}\nbump={bump}\n")
+            };
+            let prefix = if provider == "gitlab" {
+                ""
+            } else {
+                "existing=keep\n"
+            };
+            assert_eq!(
+                fs::read_to_string(&file).unwrap(),
+                format!("{prefix}{record}")
+            );
+        }
+    }
+}
+
+#[test]
+fn ci_runner_preserves_quoted_arguments_and_command_status() {
+    let repo = Repo::new();
+    for (command, status) in [
+        ("lint 'feat: search for files'", 0),
+        ("lint 'bad title'", 1),
+        (" ", 2),
+        ("next --component missing", 2),
+    ] {
+        assert_eq!(
+            repo.run("ci-run", &["gitlab", "--", command]).status.code(),
+            Some(status)
+        );
+        assert!(!repo.0.join(".bumpthis-gitlab.env").exists());
+    }
+    let out = repo.run("ci-run", &["gitlab", "--", "--json next"]);
+    assert!(out.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["command"],
+        "next"
+    );
+    assert!(repo.0.join(".bumpthis-gitlab.env").exists());
+}

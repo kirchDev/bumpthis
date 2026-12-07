@@ -1,0 +1,15 @@
+# Replace 1.2.3 with a published CLI image tag.
+name: bumpthis
+image: ghcr.io/kirchdev/bumpthis:1.2.3
+description: Predict the next release from Conventional Commits in your checkout.
+category: Deployment
+repository: https://github.com/kirchDev/bumpthis
+maintainer:
+  name: kirchDev
+vendor:
+  name: kirchDev
+variables:
+  - name: BUMPTHIS_COMMAND
+    default: next
+  - name: BUMPTHIS_VERSION
+    default: ''

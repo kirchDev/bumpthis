@@ -1,0 +1,22 @@
+# Replace the example project path and both example versions with released values.
+include:
+  - component: $CI_SERVER_FQDN/components/bumpthis/bumpthis@1.0.0
+    inputs:
+      version: '1.2.3'
+      command: next
+      # image: registry.example.com/mirrors/bumpthis
+
+stages: [test, report]
+
+show-prediction:
+  stage: report
+  needs:
+    - job: bumpthis
+      artifacts: true
+  script:
+    - |
+      if [ "$BUMPTHIS_PENDING" = true ]; then
+        printf 'Next version: %s (%s)\n' "$BUMPTHIS_NEXT_VERSION" "$BUMPTHIS_BUMP"
+      else
+        echo 'No release pending.'
+      fi

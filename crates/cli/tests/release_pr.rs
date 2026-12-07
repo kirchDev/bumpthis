@@ -1,0 +1,1815 @@
+#[cfg(unix)]
+#[path = "support/forge.rs"]
+mod forge;
+mod support;
+
+use std::process::Command;
+use support::Repo;
+
+#[test]
+fn release_pr_requires_opt_in_and_a_token_before_contacting_the_forge() {
+    let repo = Repo::new();
+    repo.commit("feat: first release");
+    for (flags, code) in [
+        (vec![], "release.opt_in"),
+        (vec!["--write"], "release.forge"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args([
+                "release-pr",
+                "--json",
+                "--target",
+                "main",
+                "--project",
+                "org/repo",
+            ])
+            .args(flags)
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let json = String::from_utf8(out.stdout).unwrap();
+        assert!(json.contains(code), "{json}");
+    }
+}
+
+#[test]
+fn release_requires_explicit_opt_in_and_token() {
+    let repo = Repo::new();
+    for (flags, code) in [
+        (vec![], "release.opt_in"),
+        (vec!["--write"], "release.forge"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args([
+                "release",
+                "--json",
+                "--target",
+                "main",
+                "--project",
+                "org/repo",
+                "--pr",
+                "17",
+            ])
+            .args(flags)
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_TOKEN")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["error"]["code"],
+            code
+        );
+    }
+}
+
+#[cfg(unix)]
+mod lifecycle {
+    use super::*;
+    use std::fs;
+
+    use super::forge::{executable, mock_forge};
+
+    fn release(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
+        release_with(repo, path, &[])
+    }
+
+    #[test]
+    fn version_file_drift_warns_and_opens_the_release_pr() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.5"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: initialize");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("fix: repair widget");
+        let out = release(&repo, &mock_forge(&repo));
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("doctor.version_file_drift"));
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:package.json"])
+                .contains("1.0.1")
+        );
+    }
+
+    #[test]
+    fn release_pr_updates_configured_version_file_alongside_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0","buildVersion":"1.0.0"}"#,
+        )
+        .unwrap();
+        prepare_version_file_release(
+            &repo,
+            ", {path='package.json', updater='json', key='$.buildVersion'}",
+        );
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:package.json"]),
+            r#"{"name":"widget","version":"1.0.1","buildVersion":"1.0.1"}"#
+        );
+    }
+
+    #[test]
+    fn release_pr_updates_configured_version_file_without_package_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        prepare_version_file_release(&repo, "");
+    }
+
+    #[test]
+    fn release_pr_skips_a_versionless_tooling_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        let tools = r#"{"name":"tools","private":true}"#;
+        fs::write(repo.0.join("package.json"), tools).unwrap();
+        prepare_version_file_release(&repo, "");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:package.json"]),
+            tools
+        );
+    }
+
+    fn prepare_version_file_release(repo: &Repo, extra: &str) {
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("version-files = [{{path='VERSION', updater='plain'}}{extra}]"),
+        )
+        .unwrap();
+        fs::write(repo.0.join("VERSION"), "0.9.9\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: initialize");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("fix: repair widget");
+        let out = release(repo, &mock_forge(repo));
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:VERSION"]),
+            "1.0.1"
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+                .contains("1.0.1")
+        );
+    }
+
+    fn release_with(repo: &Repo, path: &std::ffi::OsStr, extra: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args([
+                "release-pr",
+                "--project",
+                "org/repo",
+                "--target",
+                "main",
+                "--write",
+                "--date",
+                "2026-02-03",
+            ])
+            .args(extra)
+            .env("PATH", path)
+            .env("GITHUB_TOKEN", "fixture")
+            .output()
+            .unwrap()
+    }
+
+    use serde_json::{Value, json};
+
+    #[test]
+    fn comment_commands_reconcile_the_managed_commit_and_survive_merge() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"fixture","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "signoff = 'Release Bot <bot@example.org>'\n",
+        )
+        .unwrap();
+        repo.git(&["add", "package.json", "bumpthis.toml"]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        assert!(release(&repo, &path).status.success());
+        fs::write(
+            repo.0.join("comments.json"),
+            json!([
+                {"id":1,"user":{"login":"writer"},"body":"/bumpthis release-as 3.0.0"},
+                {"id":2,"user":{"login":"writer"},"body":"/bumpthis release-as 2.0.0"},
+                {"id":3,"user":{"login":"reader"},"body":"/bumpthis release-as 9.0.0"},
+                {"id":4,"user":{"login":"writer"},"body":"/bumpthis notes Migration instructions"}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("labels.json"),
+            r#"{"labels":[{"name":"release: beta"}]}"#,
+        )
+        .unwrap();
+        let refresh = release(&repo, &path);
+        assert!(refresh.status.success(), "{refresh:?}");
+        let head = "bumpthis/release/main";
+        let message = repo.git(&["show", "-s", "--format=%B", head]);
+        assert!(
+            message.contains("Release-As: 2.0.0") && message.contains("Bumpthis-Prerelease: beta"),
+            "{message}"
+        );
+        assert!(message.ends_with("Signed-off-by: Release Bot <bot@example.org>"));
+        repo.git(&["checkout", "--detach", head]);
+        let offline = repo.run("next", &[]);
+        assert!(
+            offline.status.success()
+                && String::from_utf8_lossy(&offline.stdout).contains("2.0.0-beta.1"),
+            "{offline:?}"
+        );
+        repo.git(&["checkout", "main"]);
+        let replies = fs::read_to_string(repo.0.join("replies")).unwrap();
+        assert!(replies.contains("write access") && replies.contains("Applied"));
+        let comments_path = repo.0.join("comments.json");
+        let mut comments: Vec<Value> =
+            serde_json::from_slice(&fs::read(&comments_path).unwrap()).unwrap();
+        comments.push(json!({"id":5,"user":{"login":"writer"},"body":"/bumpthis prerelease rc"}));
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", head])
+                .contains("Bumpthis-Prerelease: rc")
+        );
+        comments.push(json!({"id":6,"user":{"login":"writer"},"body":"/bumpthis prerelease off"}));
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        assert!(
+            !repo
+                .git(&["show", "-s", "--format=%B", head])
+                .contains("Bumpthis-Prerelease")
+        );
+        comments.truncate(4);
+        fs::write(&comments_path, serde_json::to_string(&comments).unwrap()).unwrap();
+        assert!(release(&repo, &path).status.success());
+        fs::remove_file(repo.0.join("labels.json")).unwrap();
+        let refresh = release(&repo, &path);
+        assert!(refresh.status.success(), "{refresh:?}");
+        repo.git(&["merge", "--ff-only", head]);
+        assert!(
+            !repo
+                .git(&["show", "-s", "--format=%B"])
+                .contains("Bumpthis-Prerelease")
+        );
+        for (command, expected) in [
+            ("next", "2.0.0"),
+            ("explain", "2.0.0"),
+            ("changelog", "Migration instructions"),
+        ] {
+            let output = repo.run(command, &[]);
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains(expected),
+                "{output:?}"
+            );
+        }
+    }
+
+    fn command_repo(message: &str, flags: &[&str]) -> (Repo, std::ffi::OsString) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"fixture","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        fs::write(repo.0.join("feature"), "change").unwrap();
+        repo.git(&["add", "feature"]);
+        repo.commit(message);
+        let path = mock_forge(&repo);
+        let result = release_with(&repo, &path, flags);
+        assert!(result.status.success(), "{result:?}");
+        (repo, path)
+    }
+
+    fn set_comments(repo: &Repo, comments: Value) {
+        fs::write(repo.0.join("comments.json"), comments.to_string()).unwrap();
+    }
+
+    #[test]
+    fn crlf_notes_survive_a_second_refresh() {
+        let (repo, path) = command_repo("fix: first change", &[]);
+        set_comments(
+            &repo,
+            json!([{"id":1,"user":{"login":"writer"},"body":"/bumpthis notes first\r\nsecond"}]),
+        );
+        let first = release(&repo, &path);
+        assert!(first.status.success(), "{first:?}");
+        let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        let second = release(&repo, &path);
+        assert!(second.status.success(), "{second:?}");
+        assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), head);
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", &head])
+                .contains("first\nsecond")
+        );
+    }
+
+    #[test]
+    fn off_command_clears_an_unpublished_cli_candidate() {
+        let flags = ["--prerelease", "beta"];
+        let (repo, path) = command_repo("fix: first change", &flags);
+        set_comments(
+            &repo,
+            json!([{"id":1,"user":{"login":"writer"},"body":"/bumpthis prerelease off"}]),
+        );
+        let result = release_with(&repo, &path, &flags);
+        assert!(result.status.success(), "{result:?}");
+        let package: Value =
+            serde_json::from_str(&repo.git(&["show", "bumpthis/release/main:package.json"]))
+                .unwrap();
+        assert_eq!(package["version"], "1.0.1");
+    }
+
+    #[test]
+    fn lower_version_command_is_refused_when_history_forces_a_higher_release() {
+        assert_version_command_refused(
+            "fix: first change\n\nRelease-As: 3.0.0",
+            "2.0.0",
+            "3.0.0",
+            "3.0.0",
+        );
+    }
+
+    #[test]
+    fn version_command_rejects_a_build_metadata_mismatch() {
+        assert_version_command_refused(
+            "fix: first change\n\nRelease-As: 2.0.0+build.1",
+            "2.0.0+build.2",
+            "2.0.0+build.1",
+            "2.0.0+build.1",
+        );
+    }
+
+    #[test]
+    fn version_command_below_the_tagged_baseline_leaves_the_patch_release_pending() {
+        assert_version_command_refused("fix: first change", "0.9.0", "1.0.0", "1.0.1");
+    }
+
+    fn assert_version_command_refused(
+        message: &str,
+        requested: &str,
+        reason: &str,
+        expected: &str,
+    ) {
+        let (repo, path) = command_repo(message, &[]);
+        set_comments(
+            &repo,
+            json!([{"id":11,"user":{"login":"writer"},"body":format!("/bumpthis release-as {requested}")}]),
+        );
+        let result = release(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let replies = fs::read_to_string(repo.0.join("replies")).unwrap();
+        assert!(
+            replies.contains("Ignored")
+                && replies.contains(requested)
+                && replies.contains(reason)
+                && !replies.contains("Applied"),
+            "{replies}"
+        );
+        assert!(
+            !repo
+                .git(&["show", "-s", "--format=%B", "bumpthis/release/main"])
+                .contains("Release-As:")
+        );
+        let package: Value =
+            serde_json::from_str(&repo.git(&["show", "bumpthis/release/main:package.json"]))
+                .unwrap();
+        assert_eq!(package["version"], expected);
+    }
+
+    #[test]
+    fn permission_lookup_failure_rejects_only_the_unverified_command() {
+        let (repo, path) = command_repo("fix: first change", &[]);
+        set_comments(
+            &repo,
+            json!([
+                {"id":1,"user":{"login":"unknown"},"body":"/bumpthis release-as 2.0.0"},
+                {"id":2,"user":{"login":"writer"},"body":"/bumpthis notes Keep this note"}
+            ]),
+        );
+        let result = release(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let message = repo.git(&["show", "-s", "--format=%B", "bumpthis/release/main"]);
+        assert!(message.contains("Keep this note") && !message.contains("Release-As:"));
+        let replies = fs::read_to_string(repo.0.join("replies")).unwrap();
+        assert!(
+            replies.contains("Ignored")
+                && replies.contains("403")
+                && replies.contains("comment #1"),
+            "{replies}"
+        );
+    }
+
+    #[test]
+    fn only_the_runners_reply_acknowledges_the_original_comment() {
+        let (repo, path) = command_repo("fix: first change", &[]);
+        let mut comments = vec![
+            json!({"id":1,"user":{"login":"reader"},"body":"/bumpthis notes rejected"}),
+            json!({"id":2,"user":{"login":"reader"},"body":"Ignored command because repository write access is required. (comment #1)"}),
+            json!({"id":3,"user":{"login":"release-bot"},"body":"Ignored command because repository write access is required. (comment #99)"}),
+        ];
+        set_comments(&repo, json!(comments));
+        let result = release(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let replies_path = repo.0.join("replies");
+        let replies = fs::read_to_string(&replies_path).unwrap();
+        assert!(replies.contains("comment #1"));
+        comments.push(json!({"id":4,"user":{"login":"release-bot"},"body":"Ignored command because repository write access is required. (comment #1)"}));
+        set_comments(&repo, json!(comments));
+        let retry = release(&repo, &path);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(fs::read_to_string(replies_path).unwrap(), replies);
+    }
+
+    enum MergeMethod {
+        MergeCommit,
+        Squash,
+        FastForward,
+    }
+
+    fn merged_group(method: MergeMethod) -> (Repo, std::ffi::OsString, Value) {
+        merged_packages(method, "")
+    }
+
+    fn merged_packages(method: MergeMethod, settings: &str) -> (Repo, std::ffi::OsString, Value) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                r#"{settings}
+changelog-aggregation = "by-component"
+components.cli.tag-template = "v{{version}}"
+components.lib.path = "lib"
+[changelog-files]
+cli = "NEWS.md"
+lib = "NEWS.md"
+[linked-groups]
+suite = ["cli", "lib"]
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(repo.0.join("NEWS.md"), "Older notes\n").unwrap();
+        for name in ["cli", "lib"] {
+            fs::create_dir(repo.0.join(name)).unwrap();
+            let mut manifest = json!({"name": name, "version": "0.0.0"});
+            if name == "cli" && !settings.is_empty() {
+                manifest["dependencies"] = json!({"lib":"0.0.0"});
+            }
+            if settings.contains("npm") {
+                manifest["publishConfig"] = json!({"registry":"https://registry.invalid/"});
+            }
+            fs::write(repo.0.join(name).join("package.json"), manifest.to_string()).unwrap();
+        }
+        if settings.contains("crates-io") {
+            fs::write(repo.0.join("lib/Cargo.toml"), "[package]\nname = 'fixture-crate'\nversion = '0.0.0'\nedition = '2024'\nlicense = 'MIT'\ndescription = 'local fixture'\n").unwrap();
+            fs::create_dir(repo.0.join("lib/src")).unwrap();
+            fs::write(repo.0.join("lib/src/lib.rs"), "pub const VALUE: u8 = 44;\n").unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        fs::write(repo.0.join("lib/file"), "feature").unwrap();
+        repo.git(&["add", "lib/file"]);
+        repo.commit("feat: introduce filters\n\nBEGIN_RELEASE_NOTES\n# Migration guide\n\nUpgrade the filters.\nEND_RELEASE_NOTES");
+        let preview =
+            String::from_utf8(repo.run("changelog", &["--component", "lib"]).stdout).unwrap();
+        let marker = "\n> **Generated summary:** Filter the result list.\n";
+        fs::write(
+            repo.0.join("accepted.md"),
+            preview.replacen('\n', &format!("\n{marker}"), 1),
+        )
+        .unwrap();
+        let path = mock_forge(&repo);
+        let prepared = release_with(&repo, &path, &["--accept-summary", "lib=accepted.md"]);
+        assert!(prepared.status.success(), "{prepared:?}");
+        let pull = merge_prepared(&repo, method);
+        (repo, path, pull)
+    }
+
+    fn merge_prepared(repo: &Repo, method: MergeMethod) -> Value {
+        let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        match method {
+            MergeMethod::MergeCommit => {
+                repo.git(&[
+                    "merge",
+                    "--no-ff",
+                    "-m",
+                    "Merge release pull request",
+                    &head,
+                ]);
+            }
+            MergeMethod::Squash => {
+                repo.git(&["merge", "--squash", &head]);
+                repo.commit("chore: integrate release");
+            }
+            MergeMethod::FastForward => {
+                repo.git(&["merge", "--ff-only", &head]);
+            }
+        }
+        let integrated = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["branch", "-D", "bumpthis/release/main"]);
+        fs::write(repo.0.join("NEWS.md"), "later notes").unwrap();
+        repo.git(&["add", "NEWS.md"]);
+        repo.commit("fix: later change");
+        let pull = json!({
+            "number": 17, "title": "chore: release main", "body": "Managed by bumpthis for main.",
+            "state": "closed", "merged_at": "2026-02-04", "merge_commit_sha": integrated,
+            "head": {"ref":"bumpthis/release/main", "sha":head, "repo":{"full_name":"org/repo"}},
+            "base": {"ref":"main","repo":{"full_name":"org/repo"}}
+        });
+        fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
+        executable(repo, "curl", include_str!("fixtures/release-curl.py"));
+        pull
+    }
+
+    #[test]
+    fn actions_signing_rejects_bad_objects_before_moving_the_managed_ref() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"fixture","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let prepare = || release_with(&repo, &path, &["--github-actions-signing"]);
+        for (fault, error) in [
+            ("tree", "tree differs"),
+            ("unsigned", "verified Actions bot signature"),
+            ("author", "verified Actions bot signature"),
+            ("object", "payload differs"),
+            ("message", "commit differs"),
+        ] {
+            fs::write(repo.0.join("signing-fault"), fault).unwrap();
+            let result = prepare();
+            assert!(!result.status.success(), "{fault}");
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(error),
+                "{result:?}"
+            );
+            assert!(
+                repo.git(&["branch", "--list", "bumpthis/release/main"])
+                    .is_empty()
+            );
+            assert!(!repo.0.join("promotion-open").exists());
+        }
+        fs::remove_file(repo.0.join("signing-fault")).unwrap();
+        assert!(prepare().status.success());
+        let previous = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        repo.commit("fix: another change");
+        assert!(prepare().status.success());
+        let current = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        assert_ne!(previous, current);
+        assert_eq!(
+            repo.git(&["rev-parse", "bumpthis/release/main^"]),
+            repo.git(&["rev-parse", "main"])
+        );
+        // Revoke the mock verification after preparation. Both refresh and
+        // publication must authenticate the historical head again.
+        let record = repo.0.join(format!("signature-{current}"));
+        let mut commit: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        commit["verification"]["verified"] = json!(false);
+        fs::write(record, commit.to_string()).unwrap();
+        assert!(!prepare().status.success());
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        assert!(
+            !publish_with(&repo, &path, "17", &["--github-actions-signing"])
+                .status
+                .success()
+        );
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        assert!(repo.git(&["tag", "--list"]).is_empty());
+    }
+
+    #[test]
+    fn rehearses_the_first_workspace_release_from_the_repository_configuration() {
+        let repo = Repo::init(&["-b", "main"]);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            "bumpthis.toml",
+        ] {
+            fs::copy(root.join(file), repo.0.join(file)).unwrap();
+        }
+        // Start a fresh history even when the real repository has released before.
+        for entry in fs::read_dir(root.join("crates")).unwrap() {
+            let member = entry.unwrap();
+            let dir = repo.0.join("crates").join(member.file_name());
+            fs::create_dir_all(&dir).unwrap();
+            let copied = Command::new("cp")
+                .arg("-R")
+                .arg(member.path().join("Cargo.toml"))
+                .arg(member.path().join("src"))
+                .arg(dir)
+                .status()
+                .unwrap();
+            assert!(copied.success());
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure the workspace");
+        fs::write(repo.0.join("crates/core/feature"), "feature").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat(core): add a feature");
+        assert!(repo.git(&["tag", "--list"]).is_empty());
+
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let prepare = || release_with(&repo, &path, &["--github-actions-signing"]);
+        let prepared = prepare();
+        assert!(prepared.status.success(), "{prepared:?}");
+        let head = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        assert!(repo.git(&["cat-file", "-p", &head]).contains("\ngpgsig "));
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        assert!(prepare().status.success());
+        assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), head);
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        let pull = merge_prepared(&repo, MergeMethod::MergeCommit);
+        let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+        for name in &config.verification.artifacts["bumpthis"] {
+            artifact_fixture(&repo, name);
+        }
+        let publish_signed =
+            || publish_with(&repo, &path, "17", &["--json", "--github-actions-signing"]);
+        let published = publish_signed();
+        assert!(published.status.success(), "{published:?}");
+        let report: Value = serde_json::from_slice(&published.stdout).unwrap();
+        assert_eq!(report["data"]["commit"], pull["merge_commit_sha"]);
+
+        // Cargo resolves all path dependencies and checks the updated v4 lockfile.
+        let build = Command::new("cargo")
+            .current_dir(&repo.0)
+            .args(["build", "--workspace", "--locked", "--offline"])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let metadata = Command::new("cargo")
+            .current_dir(&repo.0)
+            .args([
+                "metadata",
+                "--offline",
+                "--no-deps",
+                "--format-version",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(metadata.status.success(), "{metadata:?}");
+        let workspace: Value = serde_json::from_slice(&metadata.stdout).unwrap();
+        let members = workspace["packages"].as_array().unwrap();
+        assert_eq!(
+            report["data"]["tags"].as_array().unwrap().len(),
+            members.len()
+        );
+        for member in members {
+            let name = member["name"].as_str().unwrap();
+            assert_eq!(member["version"], "0.1.0", "{name}");
+            let tag = if name == "bumpthis" {
+                "v0.1.0".to_owned()
+            } else {
+                format!("{name}-v0.1.0")
+            };
+            assert!(
+                report["data"]["tags"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(tag))
+            );
+            assert_eq!(repo.git(&["cat-file", "-t", &tag]), "tag");
+            assert_eq!(
+                repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                pull["merge_commit_sha"]
+            );
+            let record: Value =
+                serde_json::from_slice(&fs::read(repo.0.join(format!("release-{tag}"))).unwrap())
+                    .unwrap();
+            let notes = std::path::Path::new(member["manifest_path"].as_str().unwrap())
+                .with_file_name("CHANGELOG.md");
+            assert_eq!(record["body"], fs::read_to_string(notes).unwrap());
+        }
+        let tags = repo.git(&["show-ref", "--tags"]);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        assert!(publish_signed().status.success());
+        assert_eq!(repo.git(&["show-ref", "--tags"]), tags);
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+    }
+
+    #[test]
+    fn reports_only_components_in_the_verified_release() {
+        for group in ["[linked-groups]\nworkspace = ['cli', 'lib']", ""] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::write(repo.0.join("bumpthis.toml"), format!(
+                "{group}\n[components.cli]\npath = 'crates/cli'\ntag-template = 'v{{version}}'\n[components.lib]\ntag-template = 'validation-v{{version}}'\n"
+            )).unwrap();
+            for (dir, name) in [("crates/cli", "bumpthis"), ("lib", "lib")] {
+                fs::create_dir_all(repo.0.join(dir)).unwrap();
+                fs::write(
+                    repo.0.join(dir).join("Cargo.toml"),
+                    format!("[package]\nname = '{name}'\nversion = '0.0.0'\n"),
+                )
+                .unwrap();
+            }
+            repo.git(&["add", "."]);
+            repo.commit("chore: configure");
+            if group.is_empty() {
+                repo.git(&["tag", "-a", "v0.0.0", "-m", "prior CLI release"]);
+            }
+            fs::write(repo.0.join("lib/file"), "feature").unwrap();
+            repo.git(&["add", "."]);
+            repo.commit("feat: introduce filters");
+            let path = mock_forge(&repo);
+            let prepared = release(&repo, &path);
+            assert!(prepared.status.success(), "{prepared:?}");
+            merge_prepared(&repo, MergeMethod::MergeCommit);
+
+            let out = publish_with(&repo, &path, "17", &["--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let mut releases = vec![];
+            if !group.is_empty() {
+                releases.push(json!({"component":"cli","version":"0.1.0","tag":"v0.1.0"}));
+            }
+            releases.push(json!({"component":"lib","version":"0.1.0","tag":"validation-v0.1.0"}));
+            assert_eq!(data["data"]["releases"], json!(releases));
+        }
+    }
+
+    #[test]
+    fn local_action_binary_exports_the_verified_release_document() {
+        let (repo, path, _) = merged_group(MergeMethod::Squash);
+        let output = repo.0.join("outputs");
+        let run = Command::new("bash")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../integrations/github/action.sh"
+            ))
+            .current_dir(&repo.0)
+            .env("PATH", path)
+            .env("GITHUB_TOKEN", "fixture")
+            .env("GITHUB_PATH", repo.0.join("paths"))
+            .env("GITHUB_OUTPUT", &output)
+            .env_remove("BUMPTHIS_VERSION")
+            .env("BUMPTHIS_BINARY_PATH", env!("CARGO_BIN_EXE_bumpthis"))
+            .env(
+                "BUMPTHIS_COMMAND",
+                "release --write --pr 17 --target main --project org/repo --json",
+            )
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let record = fs::read_to_string(output).unwrap();
+        assert_eq!(record.lines().count(), 1);
+        assert_eq!(
+            record.strip_prefix("result=").unwrap().as_bytes(),
+            run.stdout
+        );
+        let document: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(document["data"]["releases"][0]["component"], "cli");
+    }
+
+    fn publish(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
+        publish_with(repo, path, "17", &[])
+    }
+
+    fn publish_with(
+        repo: &Repo,
+        path: &std::ffi::OsStr,
+        number: &str,
+        extra: &[&str],
+    ) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args([
+                "release",
+                "--write",
+                "--pr",
+                number,
+                "--target",
+                "main",
+                "--project",
+                "org/repo",
+            ])
+            .args(extra)
+            .env("GNUPGHOME", repo.0.join("gnupg"))
+            .env(
+                "BUMPTHIS_OPENPGP_FINGERPRINT",
+                fs::read_to_string(repo.0.join("fingerprint")).unwrap_or_default(),
+            )
+            .env("BUMPTHIS_SIGSTORE_ISSUER", "https://issuer.invalid")
+            .env("BUMPTHIS_SIGSTORE_IDENTITY", "fixture@example.invalid")
+            .env("BUMPTHIS_BUILDER_ID", "https://builder.invalid/fixture")
+            .env("BUMPTHIS_ARTIFACT_DIR", repo.0.join("artifacts"))
+            .env("BUMPTHIS_NOTIFY_TEAM_URL", "https://slack.invalid/fixture")
+            .env(
+                "BUMPTHIS_NOTIFY_ROOM_URL",
+                "https://matrix.invalid/_matrix/client/v3/rooms/%21room%3Ahost/send/m.room.message",
+            )
+            .env("BUMPTHIS_NOTIFY_ROOM_TOKEN", "matrix-fixture")
+            .env(
+                "BUMPTHIS_NOTIFY_CHAT_URL",
+                "https://discord.invalid/fixture",
+            )
+            .env("PATH", path)
+            .env("GITHUB_TOKEN", "fixture")
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn signs_and_checks_existing_tags_with_the_selected_key() {
+        let (repo, path, pull) =
+            merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
+        let home = repo.0.join("gnupg");
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+        let gpg = |args: &[&str]| {
+            let out = Command::new("gpg")
+                .env("GNUPGHOME", &home)
+                .args(["--batch", "--passphrase", ""])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        gpg(&[
+            "--quick-generate-key",
+            "Fixture <fixture@example.invalid>",
+            "ed25519",
+            "sign",
+            "0",
+        ]);
+        let keys = gpg(&["--with-colons", "--list-secret-keys"]);
+        let fingerprint = keys
+            .lines()
+            .find(|line| line.starts_with("fpr:"))
+            .unwrap()
+            .split(':')
+            .nth(9)
+            .unwrap();
+        for (key, ok) in [
+            ("", false),
+            (fingerprint, true),
+            (fingerprint, true),
+            ("1111111111111111111111111111111111111111", false),
+        ] {
+            fs::write(repo.0.join("fingerprint"), key).unwrap();
+            let out = publish(&repo, &path);
+            assert_eq!(out.status.success(), ok, "{out:?}");
+            if key.is_empty() {
+                assert!(repo.git(&["tag", "--list"]).is_empty());
+            }
+        }
+        for tag in ["v0.1.0", "lib-v0.1.0"] {
+            repo.git_with_env(
+                &["verify-tag", tag],
+                &[("GNUPGHOME", home.to_str().unwrap())],
+            );
+            fs::write(repo.0.join("fingerprint"), fingerprint).unwrap();
+            repo.git(&["tag", "-f", tag, pull["merge_commit_sha"].as_str().unwrap()]);
+            assert!(!publish(&repo, &path).status.success());
+        }
+    }
+
+    #[test]
+    fn highest_stable_version_controls_the_major_alias_across_branches() {
+        let (repo, path, pull) = merged_packages(MergeMethod::Squash, "major-tag = true");
+        let commit = pull["merge_commit_sha"].as_str().unwrap();
+        repo.git(&["switch", "-c", "maintenance", &format!("{commit}^")]);
+        repo.commit("fix: maintenance patch");
+        let maintenance = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["tag", "v0.0.1"]);
+        repo.git(&["tag", "v0"]);
+        repo.git(&["switch", "main"]);
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0"]), commit);
+        assert_eq!(repo.git(&["rev-parse", "lib-v0"]), commit);
+
+        repo.git(&["tag", "v0.10.0", &maintenance]);
+        repo.git(&["tag", "-f", "v0", &maintenance]);
+        let replay = publish(&repo, &path);
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0"]), maintenance);
+    }
+
+    #[test]
+    fn mixed_batch_announces_only_public_releases_once_in_either_order() {
+        for (draft, public_tag) in [("lib", "v0.1.0"), ("cli", "lib-v0.1.0")] {
+            let settings =
+                format!("notifications = {{ team = 'slack' }}\ncomponents.{draft}.draft = true");
+            let (repo, path, _) = merged_packages(MergeMethod::Squash, &settings);
+            notification_fixtures(&repo, &[("slack", 200)]);
+            for expected in ["sent", "skipped"] {
+                let out = publish_with(&repo, &path, "17", &["--json"]);
+                assert!(out.status.success(), "{out:?}");
+                let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(result["data"]["notifications"]["team"], expected);
+            }
+            let sent = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+            let message: Value = serde_json::from_str(&sent).unwrap();
+            assert_eq!(
+                message["text"],
+                format!(
+                    "Released {public_tag} — https://github.com/org/repo/releases/tag/{public_tag}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_drafts_and_moves_only_the_major_alias_on_stable_release() {
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::Squash,
+            "draft = true\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'",
+        );
+        let commit = pull["merge_commit_sha"].as_str().unwrap();
+        let head = pull["head"]["sha"].as_str().unwrap();
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", head])
+                .ends_with("Signed-off-by: Release Bot <bot@example.org>")
+        );
+        repo.git(&["tag", "v0", &format!("{commit}^")]);
+        for _ in 0..2 {
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            for (tag, alias) in [("v0.1.0", "v0"), ("lib-v0.1.0", "lib-v0")] {
+                let record: Value = serde_json::from_slice(
+                    &fs::read(repo.0.join(format!("release-{tag}"))).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(record["draft"], true);
+                assert_eq!(repo.git(&["rev-parse", alias]), commit);
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                    commit
+                );
+            }
+        }
+        assert!(repo.git(&["tag", "-l", "v0.1"]).is_empty());
+    }
+
+    fn artifact_fixture(repo: &Repo, name: &str) -> Value {
+        let artifacts = repo.0.join("artifacts");
+        fs::create_dir_all(&artifacts).unwrap();
+        fs::write(artifacts.join(name), b"abc").unwrap();
+        let sbom = json!({
+            "spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","dataLicense":"CC0-1.0",
+            "name":"app","documentNamespace":"https://example.invalid/sbom/1",
+            "creationInfo":{"created":"2026-01-01T00:00:00Z","creators":["Tool: fixture"]},
+            "files":[{"SPDXID":"SPDXRef-file","fileName":name,"checksums":[{"algorithm":"SHA256","checksumValue":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}]
+        });
+        fs::write(
+            artifacts.join(format!("{name}.spdx.json")),
+            sbom.to_string(),
+        )
+        .unwrap();
+        executable(repo, "cosign", include_str!("fixtures/cosign.py"));
+        sbom
+    }
+
+    #[test]
+    fn retries_an_interrupted_github_draft_asset_upload() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::MergeCommit,
+            r#"verification = { artifacts = { cli = ["app.bin"] } }"#,
+        );
+        artifact_fixture(&repo, "app.bin");
+        fs::write(repo.0.join("interrupt-upload"), "app.bin").unwrap();
+
+        let draft = || {
+            let record = fs::read(repo.0.join("release-v0.1.0")).unwrap();
+            serde_json::from_slice::<Value>(&record).unwrap()["draft"].clone()
+        };
+        let stored = repo.0.join("assets-1");
+        assert!(!publish(&repo, &path).status.success());
+        assert_eq!(draft(), true);
+        assert!(fs::read(stored.join("app.bin")).unwrap().is_empty());
+
+        let retry = publish(&repo, &path);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(draft(), false);
+        assert_eq!(fs::read(stored.join("app.bin")).unwrap(), b"abc");
+        assert_eq!(fs::read_dir(stored).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn draft_waits_for_verified_artifacts_and_reuses_uploaded_evidence() {
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::Squash,
+            r#"verification = { artifacts = { cli = ["app.bin"] } }
+notifications = { team = "slack" }"#,
+        );
+        notification_fixtures(&repo, &[("slack", 204)]);
+        let sbom = artifact_fixture(&repo, "app.bin");
+        let artifacts = repo.0.join("artifacts");
+        let record = repo.0.join("release-v0.1.0");
+        let draft = || {
+            serde_json::from_slice::<Value>(&fs::read(&record).unwrap()).unwrap()["draft"].clone()
+        };
+        fs::write(repo.0.join("reject-cert"), "").unwrap();
+        assert!(!publish(&repo, &path).status.success());
+        assert_eq!(draft(), true);
+        assert!(!repo.0.join("slack-messages").exists());
+        fs::remove_file(repo.0.join("reject-cert")).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(draft(), false);
+        let stored = repo.0.join("assets-1");
+        let statement: Value =
+            serde_json::from_slice(&fs::read(stored.join("app.bin.intoto.json")).unwrap()).unwrap();
+        assert_eq!(
+            statement["subject"][0]["digest"]["sha256"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            statement["predicate"]["buildDefinition"]["resolvedDependencies"][0]["digest"]["gitCommit"],
+            pull["merge_commit_sha"]
+        );
+        assert_eq!(
+            statement["predicate"]["runDetails"]["builder"]["id"],
+            "https://builder.invalid/fixture"
+        );
+        assert_eq!(
+            fs::read(stored.join("app.bin.spdx.json")).unwrap(),
+            sbom.to_string().as_bytes()
+        );
+        let again = publish(&repo, &path);
+        assert!(again.status.success(), "{again:?}");
+        fs::rename(&artifacts, repo.0.join("inputs-offline")).unwrap();
+        let prior_writes = fs::read(repo.0.join("writes")).unwrap();
+        let resend = publish_with(&repo, &path, "17", &["--resend", "team"]);
+        assert!(resend.status.success(), "{resend:?}");
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), prior_writes);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("slack-messages"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        fs::rename(repo.0.join("inputs-offline"), &artifacts).unwrap();
+        for name in [
+            "app.bin",
+            "app.bin.spdx.json",
+            "app.bin.intoto.json",
+            "app.bin.sigstore.json",
+        ] {
+            let asset = stored.join(name);
+            let original = fs::read(&asset).unwrap();
+            fs::write(&asset, "changed").unwrap();
+            assert!(!publish(&repo, &path).status.success(), "{name}");
+            assert_eq!(fs::read(&asset).unwrap(), b"changed");
+            fs::write(asset, original).unwrap();
+        }
+    }
+
+    fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {
+        fs::rename(repo.0.join("bin/curl"), repo.0.join("bin/forge-curl")).unwrap();
+        executable(repo, "curl", include_str!("fixtures/notification-curl.py"));
+        for (service, status) in services {
+            fs::write(repo.0.join(format!("{service}-status")), status.to_string()).unwrap();
+        }
+    }
+
+    #[test]
+    fn reports_each_service_outcome_even_when_delivery_fails() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "notifications = { team = 'slack', room = 'matrix', chat = 'discord' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200), ("matrix", 0), ("discord", 429)]);
+        let out = publish_with(&repo, &path, "17", &["--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            result["data"]["notifications"],
+            json!({"team":"sent","room":"unknown","chat":"failed"})
+        );
+        for (service, key) in [
+            ("slack", "text"),
+            ("matrix", "body"),
+            ("discord", "content"),
+        ] {
+            let sent = fs::read_to_string(repo.0.join(format!("{service}-messages"))).unwrap();
+            assert_eq!(sent.lines().count(), 1);
+            let payload: Value = serde_json::from_str(&sent).unwrap();
+            let text = payload[key].as_str().unwrap();
+            assert!(text.contains("https://github.com/org/repo/releases/tag/v0.1.0"));
+            assert!(!text.contains("registry"));
+        }
+    }
+
+    #[test]
+    fn announces_a_confirmed_release_once_to_the_configured_target() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::FastForward,
+            "notifications = { team = 'slack' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200)]);
+        let log = repo.0.join("slack-messages");
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        assert!(!publish(&repo, &path).status.success());
+        assert!(!log.exists());
+        fs::remove_file(repo.0.join("interrupt")).unwrap();
+        let out = publish_with(&repo, &path, "17", &["--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["data"]["notifications"]["team"], "sent");
+        let sent = fs::read_to_string(&log).unwrap();
+        assert_eq!(sent.lines().count(), 1);
+        let message: Value = serde_json::from_str(&sent).unwrap();
+        for tag in ["v0.1.0", "lib-v0.1.0"] {
+            assert!(
+                message["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("https://github.com/org/repo/releases/tag/{tag}"))
+            );
+        }
+        assert!(publish(&repo, &path).status.success());
+        assert_eq!(fs::read_to_string(&log).unwrap(), sent);
+    }
+
+    #[test]
+    fn only_the_publisher_creating_the_last_public_record_announces() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let (repo, path, _) =
+            merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
+        notification_fixtures(&repo, &[("slack", 200)]);
+        fs::write(repo.0.join("overlap-publishers"), "").unwrap();
+        let publish_batch = || {
+            let out = publish_with(&repo, &path, "17", &["--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            report["data"]["notifications"]["team"].clone()
+        };
+        thread::scope(|scope| {
+            let first = scope.spawn(publish_batch);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !repo.0.join("release-v0.1.0").exists() {
+                assert!(
+                    Instant::now() < deadline && !first.is_finished(),
+                    "first release missing"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(publish_batch(), "sent");
+            assert_eq!(first.join().unwrap(), "skipped");
+        });
+        let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+        assert_eq!(messages.lines().count(), 1);
+    }
+
+    #[test]
+    fn skipped_announcement_explains_recovery_after_a_lost_create_response() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::FastForward,
+            "notifications = { team = 'slack' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200)]);
+        fs::write(repo.0.join("lost-create-response"), "").unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        let report = String::from_utf8_lossy(&out.stderr);
+        for detail in [
+            "Notification team: skipped",
+            "check the destination",
+            "--resend team",
+        ] {
+            assert!(report.contains(detail), "{report}");
+        }
+        assert!(!repo.0.join("slack-messages").exists());
+    }
+
+    #[test]
+    fn resend_verifies_without_publishing_and_only_attempts_selected_targets() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::MergeCommit,
+            "notifications = { team = 'slack', room = 'matrix' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200), ("matrix", 0)]);
+        let resend = |names: &[&str]| {
+            let mut args = vec!["--json"];
+            for name in names {
+                args.extend(["--resend", name]);
+            }
+            publish_with(&repo, &path, "17", &args)
+        };
+        assert!(!resend(&["room"]).status.success());
+        assert!(!repo.0.join("writes").exists());
+        assert!(!repo.0.join("matrix-messages").exists());
+        assert!(publish(&repo, &path).status.success());
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        fs::write(repo.0.join("read-only"), "").unwrap();
+        assert!(!resend(&["room", "missing"]).status.success());
+        fs::write(repo.0.join("matrix-status"), "200").unwrap();
+        let out = resend(&["room", "room"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("duplicate"));
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["data"]["notifications"], json!({"room":"sent"}));
+        for (service, count) in [("slack", 1), ("matrix", 2)] {
+            let messages = fs::read_to_string(repo.0.join(format!("{service}-messages"))).unwrap();
+            assert_eq!(messages.lines().count(), count, "{service}");
+        }
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+    }
+
+    #[test]
+    fn registry_recovery_publishes_dependencies_first_and_preserves_tags() {
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::FastForward,
+            "publish = { cli = 'npm', lib = 'npm' }",
+        );
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(repo.0.join("fail-cli"), "").unwrap();
+        let first = publish(&repo, &path);
+        assert!(!first.status.success());
+        assert_eq!(fs::read_to_string(repo.0.join("uploads")).unwrap(), "lib\n");
+        let tag = repo.git(&["rev-parse", "v0.1.0"]);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        fs::remove_file(repo.0.join("fail-cli")).unwrap();
+        for _ in 0..2 {
+            let again = publish(&repo, &path);
+            assert!(again.status.success(), "{again:?}");
+            assert_eq!(
+                fs::read_to_string(repo.0.join("uploads")).unwrap(),
+                "lib\ncli\n"
+            );
+            assert_eq!(repo.git(&["rev-parse", "v0.1.0"]), tag);
+            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+            assert_eq!(
+                repo.git(&["rev-parse", "v0.1.0^{commit}"]),
+                pull["merge_commit_sha"]
+            );
+        }
+        for record in [
+            r#"{"name":"lib","version":"0.1.0","dist":{"integrity":"different"}}"#,
+            "{}",
+        ] {
+            fs::write(repo.0.join("npm-lib"), record).unwrap();
+            assert!(!publish(&repo, &path).status.success());
+            assert_eq!(
+                fs::read_to_string(repo.0.join("uploads")).unwrap(),
+                "lib\ncli\n"
+            );
+        }
+    }
+
+    #[test]
+    fn crates_io_compares_the_release_archive_before_retrying() {
+        let (repo, path, _) =
+            merged_packages(MergeMethod::Squash, "publish = { lib = 'crates-io' }");
+        executable(&repo, "cargo", include_str!("fixtures/registry-cargo.py"));
+        executable(&repo, "npm", "#!/bin/sh\nexit 99\n");
+        for _ in 0..2 {
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+        }
+        let uploads = repo.0.join("crate-uploads");
+        assert_eq!(
+            fs::read_to_string(&uploads).unwrap(),
+            "fixture-crate-0.1.0.crate\n"
+        );
+        for content in [
+            "{}",
+            r#"{"version":{"crate":"fixture-crate","num":"0.1.0","checksum":"other"}}"#,
+        ] {
+            fs::write(repo.0.join("crate-record"), content).unwrap();
+            let out = publish(&repo, &path);
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("release.registry"));
+            assert_eq!(
+                fs::read_to_string(&uploads).unwrap(),
+                "fixture-crate-0.1.0.crate\n"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unverified_merges_and_conflicting_tag_targets_before_publication() {
+        let (repo, path, pull) = merged_group(MergeMethod::MergeCommit);
+        for (field, value) in [
+            ("/state", json!("open")),
+            ("/merged_at", Value::Null),
+            ("/head/repo/full_name", json!("fork/repo")),
+            ("/head/ref", json!("manual")),
+            ("/head/sha", pull["merge_commit_sha"].clone()),
+            ("/base/ref", json!("dev")),
+            ("/merge_commit_sha", Value::Null),
+            ("/merge_commit_sha", pull["head"]["sha"].clone()),
+            ("/merge_commit_sha", json!(repo.git(&["rev-parse", "HEAD"]))),
+        ] {
+            let mut invalid = pull.clone();
+            *invalid.pointer_mut(field).unwrap() = value;
+            fs::write(repo.0.join("pull.json"), invalid.to_string()).unwrap();
+            assert!(!publish(&repo, &path).status.success(), "{field}");
+            assert!(!repo.0.join("writes").exists(), "{field}");
+        }
+        fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
+        repo.git(&["tag", "v0.1.0", pull["head"]["sha"].as_str().unwrap()]);
+        assert!(!publish(&repo, &path).status.success());
+        assert!(!repo.0.join("writes").exists());
+    }
+
+    #[test]
+    fn stable_preparation_recognizes_only_dated_candidate_headings() {
+        for (original_format, date, is_candidate) in [
+            ("", "unreleased", false),
+            ("", "2026-02-31", false),
+            ("", "2026-02-03", true),
+            ("changelog-date-format = '%d.%m.%Y'", "03.02.2026", true),
+        ] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::write(
+                repo.0.join("package.json"),
+                r#"{"name":"widget","version":"1.0.0"}"#,
+            )
+            .unwrap();
+            fs::write(repo.0.join("bumpthis.toml"), original_format).unwrap();
+            fs::write(
+                repo.0.join("CHANGELOG.md"),
+                format!("# 2.0.0-rc.1 ({date})\n"),
+            )
+            .unwrap();
+            repo.git(&["add", "."]);
+            repo.commit("chore: record previous notes");
+            repo.git(&["tag", "v1.0.0"]);
+            fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+            repo.git(&["add", "bumpthis.toml"]);
+            repo.commit("fix: correct parsing");
+            let path = mock_forge(&repo);
+            let out = release_with(&repo, &path, &["--json"]);
+            assert_eq!(out.status.success(), !is_candidate, "{date}: {out:?}");
+            if is_candidate {
+                let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(doc["error"]["code"], "release.promotion_required");
+            }
+        }
+    }
+
+    fn published_candidate() -> (Repo, std::ffi::OsString, Value) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "major-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: introduce widget");
+        let path = mock_forge(&repo);
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        let head = "bumpthis/release/main";
+        let candidate = release_with(&repo, &path, &["--prerelease", "rc"]);
+        assert!(candidate.status.success(), "{candidate:?}");
+        let prepared = repo.git(&["rev-parse", head]);
+        assert!(!release(&repo, &path).status.success());
+        assert_eq!(repo.git(&["rev-parse", head]), prepared);
+        repo.git(&["merge", "--ff-only", head]);
+        let pull = json!({
+            "number":17,"title":"chore: release main","body":"Managed by bumpthis for main.",
+            "state":"closed","merged_at":"2026-02-04","merge_commit_sha":prepared,
+            "head":{"ref":head,"sha":prepared,"repo":{"full_name":"org/repo"}},
+            "base":{"ref":"main","repo":{"full_name":"org/repo"}}
+        });
+        fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        for _ in 0..2 {
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            let record: Value =
+                serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0-rc.1")).unwrap())
+                    .unwrap();
+            assert_eq!(record["prerelease"], true);
+            assert!(
+                record["body"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("# 0.1.0-rc.1 (03/02/2026)")
+            );
+            assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0-rc.1");
+            assert_eq!(repo.git(&["rev-parse", "v0.1.0-rc.1^{}"]), prepared);
+        }
+        (repo, path, pull)
+    }
+
+    #[test]
+    fn promotes_only_a_published_candidate_and_tags_the_promotion_revision() {
+        for advance_before_merge in [false, true] {
+            let (repo, path, candidate) = published_candidate();
+            let head = "bumpthis/release/main";
+            let options = ["--promote", "17"];
+            let record = repo.0.join("release-v0.1.0-rc.1");
+            let saved = fs::read(&record).unwrap();
+            fs::remove_file(&record).unwrap();
+            assert!(!release_with(&repo, &path, &options).status.success());
+            fs::write(&record, saved).unwrap();
+            assert!(!release(&repo, &path).status.success());
+            let promotion = release_with(&repo, &path, &options);
+            assert!(promotion.status.success(), "{promotion:?}");
+            let prepared = repo.git(&["rev-parse", head]);
+            assert_eq!(
+                repo.git(&["diff", "--name-only", "HEAD", head]),
+                "CHANGELOG.md\npackage-lock.json\npackage.json"
+            );
+            if advance_before_merge {
+                fs::write(repo.0.join("code"), "untested code").unwrap();
+                repo.git(&["add", "code"]);
+                repo.commit("feat: unrelated change");
+            }
+            repo.git(&["merge", "--no-ff", "-m", "Merge promotion", head]);
+            let integrated = repo.git(&["rev-parse", "HEAD"]);
+            let mut pull = candidate.clone();
+            pull["head"]["sha"] = json!(prepared);
+            pull["number"] = json!(18);
+            pull["merge_commit_sha"] = json!(integrated);
+            fs::write(repo.0.join("promotion.json"), pull.to_string()).unwrap();
+            for flags in [&[][..], &["--promote", "18"]] {
+                assert!(!publish_with(&repo, &path, "18", flags).status.success());
+                assert_eq!(repo.git(&["tag", "-l", "v0.1.0"]), "");
+            }
+            let published = publish_with(&repo, &path, "18", &options);
+            assert_eq!(
+                published.status.success(),
+                !advance_before_merge,
+                "{published:?}"
+            );
+            if !advance_before_merge {
+                assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), integrated);
+                assert_eq!(repo.git(&["rev-parse", "v0"]), integrated);
+                assert_ne!(integrated, candidate["merge_commit_sha"].as_str().unwrap());
+                assert!(publish_with(&repo, &path, "18", &options).status.success());
+            } else {
+                assert_eq!(repo.git(&["tag", "-l", "v0.1.0"]), "");
+            }
+        }
+    }
+
+    #[test]
+    fn publishes_all_linked_tags_and_frozen_sections_at_the_integrated_commit() {
+        for method in [
+            MergeMethod::MergeCommit,
+            MergeMethod::Squash,
+            MergeMethod::FastForward,
+        ] {
+            let (repo, path, pull) = merged_group(method);
+            let result = publish(&repo, &path);
+            assert!(result.status.success(), "{result:?}");
+            for (tag, component, entries) in [
+                ("v0.1.0", "cli", ""),
+                (
+                    "lib-v0.1.0",
+                    "lib",
+                    "\n> **Generated summary:** Filter the result list.\n\n## Features\n\n- introduce filters\n\n# Migration guide\n\nUpgrade the filters.\n",
+                ),
+            ] {
+                assert_eq!(repo.git(&["cat-file", "-t", tag]), "tag");
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                    pull["merge_commit_sha"].as_str().unwrap()
+                );
+                let record: Value = serde_json::from_slice(
+                    &fs::read(repo.0.join(format!("release-{tag}"))).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    record["body"],
+                    format!("# {component} 0.1.0 (2026-02-03)\n{entries}")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recovers_partial_publication_and_rejects_incompatible_records() {
+        let (repo, path, _) = merged_group(MergeMethod::MergeCommit);
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        fs::write(repo.0.join("conflict"), "").unwrap();
+        assert!(!publish(&repo, &path).status.success());
+        let retained = repo.git(&["rev-parse", "v0.1.0"]);
+        assert!(!repo.0.join("release-v0.1.0").exists());
+        fs::remove_file(repo.0.join("interrupt")).unwrap();
+        let result = publish(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0"]), retained);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        let again = publish(&repo, &path);
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        let file = repo.0.join("release-v0.1.0");
+        let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for (field, value) in [
+            ("body", json!("hand edited")),
+            ("name", json!("other")),
+            ("draft", json!(true)),
+            ("prerelease", json!(true)),
+        ] {
+            let mut incompatible = saved.clone();
+            incompatible[field] = value;
+            fs::write(&file, incompatible.to_string()).unwrap();
+            assert!(!publish(&repo, &path).status.success(), "{field}");
+            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        }
+    }
+
+    #[test]
+    fn refreshes_one_pull_from_committed_target_then_closes_it() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        fs::write(repo.0.join("CHANGELOG.md"), "Earlier notes\n").unwrap();
+        fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"1.0.0"}}}"#).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: initial package");
+        repo.git(&["tag", "v1.0.0"]);
+        fs::write(repo.0.join("widget.txt"), "fix").unwrap();
+        repo.git(&["add", "widget.txt"]);
+        repo.commit("fix: first change");
+        assert!(repo.run("release-pr", &["--help"]).status.success());
+
+        let path = mock_forge(&repo);
+        let run = || release(&repo, &path);
+        let head = "bumpthis/release/main";
+        fs::write(repo.0.join("fail-create"), "").unwrap();
+        let interrupted = run();
+        assert!(!interrupted.status.success());
+        let first = repo.git(&["rev-parse", head]);
+        for (requested, version) in [("", "1.0.1"), ("feat: second change", "1.1.0")] {
+            if !requested.is_empty() {
+                fs::write(repo.0.join("widget.txt"), requested).unwrap();
+                repo.git(&["add", "widget.txt"]);
+                repo.commit(requested);
+            }
+            for _ in 0..2 {
+                let out = run();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let notes = repo.git(&["show", &format!("{head}:CHANGELOG.md")]);
+                assert!(
+                    notes.contains(&format!("{version} (2026-02-03)")),
+                    "{notes}"
+                );
+                assert!(notes.ends_with("Earlier notes"));
+                assert_eq!(notes.matches("first change").count(), 1);
+                for file in ["package.json", "package-lock.json"] {
+                    assert!(
+                        repo.git(&["show", &format!("{head}:{file}")])
+                            .contains(version)
+                    );
+                }
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{head}^")]),
+                    repo.git(&["rev-parse", "main"])
+                );
+            }
+        }
+        repo.commit("fix: concurrent refresh");
+        fs::write(repo.0.join("racing-head"), &first).unwrap();
+        let out = run();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(repo.0.join("raced").exists());
+        assert_eq!(
+            repo.git(&["rev-parse", &format!("{head}^")]),
+            repo.git(&["rev-parse", "main"])
+        );
+        assert!(
+            repo.git(&["show", &format!("{head}:CHANGELOG.md")])
+                .contains("racing change")
+        );
+
+        let previous = repo.git(&["rev-parse", head]);
+        repo.commit("fix: pending refresh");
+        fs::write(repo.0.join("edited-title"), "").unwrap();
+        let edited = run();
+        assert!(!edited.status.success());
+        assert!(
+            String::from_utf8_lossy(&edited.stderr)
+                .contains("manual edit to the managed pull request")
+        );
+        assert_eq!(repo.git(&["rev-parse", head]), previous);
+
+        repo.git(&["update-ref", &format!("refs/heads/{head}"), "main"]);
+        let manual = run();
+        assert!(!manual.status.success());
+        assert!(String::from_utf8_lossy(&manual.stderr).contains("manual edit"));
+        assert_eq!(
+            repo.git(&["rev-parse", head]),
+            repo.git(&["rev-parse", "main"])
+        );
+        repo.git(&["update-ref", &format!("refs/heads/{head}"), &previous]);
+
+        assert_eq!(
+            fs::read_to_string(repo.0.join("creates")).unwrap(),
+            "create\n"
+        );
+        repo.git(&["tag", "v1.1.0"]);
+        let out = run();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(repo.0.join("closed").exists());
+    }
+
+    #[test]
+    fn accepted_summary_is_frozen_in_the_release_commit_until_entries_change() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: introduce filters");
+        let preview = repo.run("changelog", &[]);
+        let canonical = String::from_utf8(preview.stdout).unwrap();
+        let marker = "\n> **Generated summary:** Filter the result list.\n";
+        let accepted = canonical.replacen('\n', &format!("\n{marker}"), 1);
+        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+
+        let path = mock_forge(&repo);
+        let location = "bumpthis/release/main:CHANGELOG.md";
+        let options: &[&str] = &["--accept-summary", "accepted.md"];
+        for args in [options, &[], &["--clear-summaries"], options] {
+            let out = release_with(&repo, &path, args);
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let notes = repo.git(&["show", location]);
+            assert_eq!(notes.contains(marker), args != ["--clear-summaries"]);
+            assert!(notes.ends_with("## Features\n\n- introduce filters"));
+        }
+        let frozen = repo.git(&["rev-parse", "bumpthis/release/main"]);
+        fs::write(repo.0.join("widget.txt"), "handle empty results").unwrap();
+        repo.git(&["add", "widget.txt"]);
+        repo.commit("fix: handle empty results");
+        let stale = release_with(&repo, &path, options);
+        assert!(!stale.status.success());
+        assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), frozen);
+        let refreshed = release(&repo, &path);
+        assert!(
+            refreshed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&refreshed.stderr)
+        );
+        assert!(!repo.git(&["show", location]).contains(marker));
+        assert!(
+            repo.git(&["show", &format!("{frozen}:CHANGELOG.md")])
+                .contains(marker)
+        );
+    }
+
+    #[test]
+    fn refresh_waits_for_the_forge_to_report_the_published_head() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: introduce widget");
+        let path = mock_forge(&repo);
+        let run = || release(&repo, &path);
+        let first = run();
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let head = "bumpthis/release/main";
+        fs::write(repo.0.join("lag-from"), repo.git(&["rev-parse", head])).unwrap();
+        // A refresh first sees lag after the push. Subsequent invocations see it on entry.
+        for (target_change, stale_reads, times_out) in [
+            (Some("fix: refresh widget"), 4, false),
+            (None, 4, false),
+            (None, 99, true),
+        ] {
+            if let Some(message) = target_change {
+                repo.commit(message);
+            }
+            fs::write(repo.0.join("stale-reads"), stale_reads.to_string()).unwrap();
+            fs::write(repo.0.join("fetches"), "").unwrap();
+            let out = run();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if times_out {
+                assert!(!out.status.success());
+                assert!(stderr.contains("release.forge_head_lag"), "{stderr}");
+            } else {
+                assert!(out.status.success(), "{stderr}");
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout).trim(),
+                    "Release pull request #17 is open."
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(repo.0.join("fetches")).unwrap(),
+                "fetch\n"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(repo.0.join("creates")).unwrap(),
+            "create\n"
+        );
+    }
+
+    #[test]
+    fn component_changelogs_require_explicit_shared_aggregation() {
+        for mode in ["defaults", "shared", "missing-rule"] {
+            let repo = Repo::init(&["-b", "main"]);
+            let mut config = String::new();
+            if mode == "shared" {
+                config.push_str("changelog-aggregation = 'by-component'\n");
+            }
+            if mode != "defaults" {
+                config.push_str("[changelog-files]\napi = 'docs/NEWS.md'\nweb = 'docs/NEWS.md'\n");
+            }
+            for name in ["web", "api"] {
+                config.push_str(&format!("[components.{name}]\npath = '{name}'\n"));
+                fs::create_dir(repo.0.join(name)).unwrap();
+                fs::write(
+                    repo.0.join(name).join("package.json"),
+                    format!(r#"{{"name":"{name}","version":"0.0.0"}}"#),
+                )
+                .unwrap();
+            }
+            fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+            repo.git(&["add", "."]);
+            repo.commit("feat: introduce packages");
+            let path = mock_forge(&repo);
+            let out = release(&repo, &path);
+            if mode == "missing-rule" {
+                assert!(!out.status.success());
+                assert!(String::from_utf8_lossy(&out.stderr).contains("explicit aggregation"));
+                assert!(repo.git(&["branch", "--list", "bumpthis/*"]).is_empty());
+                continue;
+            }
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let head = "bumpthis/release/main";
+            for name in ["api", "web"] {
+                assert!(
+                    repo.git(&["show", &format!("{head}:{name}/package.json")])
+                        .contains("0.1.0")
+                );
+                if mode == "defaults" {
+                    assert!(
+                        repo.git(&["show", &format!("{head}:{name}/CHANGELOG.md")])
+                            .contains("introduce packages")
+                    );
+                }
+            }
+            if mode == "shared" {
+                let news = repo.git(&["show", &format!("{head}:docs/NEWS.md")]);
+                assert!(news.find("# api 0.1.0").unwrap() < news.find("# web 0.1.0").unwrap());
+            }
+        }
+    }
+}

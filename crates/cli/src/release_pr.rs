@@ -1,0 +1,389 @@
+mod commands;
+pub(crate) mod plan;
+mod summaries;
+
+use bumpthis_core::Diagnostic;
+use bumpthis_forge::{
+    BitbucketCloud, BitbucketToken, Branch, Capability, Error, GitHub, GitLab, GitLabToken, Gitea,
+    GiteaToken, ObjectId, PullRequest, ReleasePulls, ReleaseSnapshot, Repository, Token,
+};
+use std::{path::PathBuf, thread, time::Duration};
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Provider {
+    Github,
+    Gitlab,
+    #[value(alias = "forgejo")]
+    Gitea,
+    Bitbucket,
+}
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Allow changes to the managed branch and its pull request.
+    #[arg(long)]
+    write: bool,
+    #[command(flatten)]
+    connection: Connection,
+    #[command(flatten)]
+    plan: PlanArgs,
+    /// Prepare a stable release from this published candidate PR.
+    #[arg(long, value_name = "CANDIDATE_PR", conflicts_with_all = ["prerelease","accept_summary","clear_summaries"])]
+    promote: Option<u64>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct PlanArgs {
+    /// Freeze a reviewed changelog --summarize output in this PR. Repeat for named components.
+    #[arg(long, value_name = "[COMPONENT=]FILE")]
+    accept_summary: Vec<String>,
+    /// Remove accepted summaries when refreshing the managed pull request.
+    #[arg(long, conflicts_with = "accept_summary")]
+    clear_summaries: bool,
+    /// Prepare a numbered release candidate (for example rc or beta).
+    #[arg(long, value_name = "CHANNEL")]
+    prerelease: Option<bumpthis_core::CandidateChannel>,
+    /// UTC release date (YYYY-MM-DD, defaults to today).
+    #[arg(long)]
+    date: Option<String>,
+    /// Cargo.toml owning a shared workspace.package.version.
+    #[arg(long)]
+    workspace_owner: Vec<String>,
+}
+
+#[derive(clap::Args)]
+pub(crate) struct Connection {
+    /// Repository in namespace/project form (otherwise discover the remote).
+    #[arg(long, conflicts_with = "remote")]
+    project: Option<String>,
+    /// Local repository for remote discovery.
+    #[arg(long, default_value = ".")]
+    path: PathBuf,
+    /// Name of the Git remote to discover.
+    #[arg(long)]
+    remote: Option<String>,
+    /// Target branch of the release pull request.
+    #[arg(long)]
+    pub(crate) target: String,
+    /// Forge provider (Forgejo uses gitea).
+    #[arg(long, value_enum, default_value = "github")]
+    forge: Provider,
+    /// Trusted token host, chosen independently of repository discovery.
+    #[arg(long)]
+    host: Option<String>,
+    /// Require GitHub to sign the managed commit as the github.com Actions bot.
+    #[arg(long)]
+    github_actions_signing: bool,
+    /// Complete HTTPS API base for a self-hosted instance.
+    #[arg(long)]
+    api_base: Option<String>,
+}
+
+pub(crate) fn forge_error(error: Error) -> Diagnostic {
+    Diagnostic::new(
+        "release.forge",
+        error.to_string(),
+        "Check the selected repository, token and forge permissions.",
+    )
+}
+
+impl Connection {
+    pub(crate) fn client(&self) -> Result<Box<dyn ReleasePulls>, Error> {
+        let host = self.host.as_deref().unwrap_or(match self.forge {
+            Provider::Github => "github.com",
+            Provider::Gitlab => "gitlab.com",
+            Provider::Gitea => "codeberg.org",
+            Provider::Bitbucket => "bitbucket.org",
+        });
+        let repo = match &self.project {
+            Some(project) => Repository::new(host, project)?,
+            None => Repository::from_git(&self.path, self.remote.as_deref())?,
+        };
+        let base = self.api_base.as_deref();
+        if self.github_actions_signing
+            && (!matches!(self.forge, Provider::Github) || host != "github.com")
+        {
+            return Err(Error::Invalid("GitHub Actions signing requires github.com"));
+        }
+        Ok(match self.forge {
+            Provider::Github => Box::new(
+                GitHub::new(repo, base, Token::from_env(host)?)?
+                    .with_actions_signing(self.github_actions_signing),
+            ),
+            Provider::Gitlab => Box::new(GitLab::new(repo, base, GitLabToken::from_env(host)?)?),
+            Provider::Gitea => Box::new(Gitea::new(repo, base, GiteaToken::from_env(host)?)?),
+            Provider::Bitbucket if base.is_none() && host == "bitbucket.org" => {
+                Box::new(BitbucketCloud::new(repo, BitbucketToken::from_env()?)?)
+            }
+            Provider::Bitbucket => {
+                return Err(Error::Invalid(
+                    "Bitbucket Cloud requires its default host and API base",
+                ));
+            }
+        })
+    }
+}
+
+// Convert days since the Unix epoch to a proleptic Gregorian date in UTC.
+fn today() -> Result<String, Diagnostic> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| {
+        Diagnostic::new(
+            "release.invalid_date",
+            "System clock predates the Unix epoch.",
+            "Supply an explicit --date.",
+        )
+    })?;
+    let days = elapsed.as_secs() / 86400 + 719468;
+    let era = days / 146097;
+    let day = days % 146097;
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let doy = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * doy + 2) / 153;
+    let d = doy - (153 * month + 2) / 5 + 1;
+    let m = if month < 10 { month + 3 } else { month - 9 };
+    let y = year + era * 400 + u64::from(m <= 2);
+    Ok(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+enum PullObservation {
+    Current(Option<PullRequest>),
+    RefsChanged,
+}
+
+fn read_current_pull(
+    expected: Option<&ObjectId>,
+    read_pull: impl Fn() -> Result<Option<PullRequest>, Error>,
+    refs_current: impl Fn() -> Result<bool, Error>,
+) -> Result<PullObservation, Diagnostic> {
+    let mut backoff_ms = [100, 200, 400, 800, 1600, 2000].into_iter();
+    loop {
+        let pull = read_pull().map_err(forge_error)?;
+        if !refs_current().map_err(forge_error)? {
+            return Ok(PullObservation::RefsChanged);
+        }
+        if pull
+            .as_ref()
+            .is_none_or(|pr| Some(&pr.head_oid) == expected)
+        {
+            return Ok(PullObservation::Current(pull));
+        }
+        let Some(delay) = backoff_ms.next() else {
+            return Err(Diagnostic::new(
+                "release.forge_head_lag",
+                "The forge still reports a pull request head that differs from the managed Git ref.",
+                "Retry after the forge refreshes the pull request.",
+            ));
+        };
+        thread::sleep(Duration::from_millis(delay));
+    }
+}
+
+pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+    if !args.write {
+        return Err(Diagnostic::new(
+            "release.opt_in",
+            "Release PR writes require explicit opt-in.",
+            "Pass --write to manage the release pull request.",
+        ));
+    }
+    reconcile(args.connection, args.plan, json, args.promote, None)
+}
+
+type ConfirmPull =
+    fn(&ReleaseSnapshot, Option<&PullRequest>, &plan::Plan) -> Result<bool, Diagnostic>;
+
+pub(crate) fn reconcile(
+    connection: Connection,
+    args: PlanArgs,
+    json: bool,
+    promote: Option<u64>,
+    confirm: Option<ConfirmPull>,
+) -> Result<(), Diagnostic> {
+    let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
+    let base = Branch::new(&connection.target).map_err(forge_error)?;
+    if base.as_str().starts_with("bumpthis/release/") {
+        return Err(forge_error(Error::Invalid(
+            "Choose a target outside the managed branch namespace",
+        )));
+    }
+    let head = Branch::new(&format!("bumpthis/release/{}", base.as_str())).map_err(forge_error)?;
+    let client = connection.client().map_err(forge_error)?;
+    client
+        .require(&[
+            Capability::ManagedBranch,
+            Capability::ManagedPullRequest,
+            Capability::PullRequestMetadata,
+        ])
+        .map_err(forge_error)?;
+    let remote = client.git_remote().map_err(forge_error)?;
+    let date = match args.date {
+        Some(date) => date,
+        None => today()?,
+    };
+    let title = format!("chore: release {}", base.as_str());
+    let body = format!("Managed by bumpthis for {}.", base.as_str());
+    for _ in 0..4 {
+        let Some(snapshot) = remote.capture(&base, &head).map_err(forge_error)? else {
+            continue;
+        };
+        let observe = |expected: Option<&ObjectId>| {
+            read_current_pull(
+                expected,
+                || client.open_pull(&head, &base),
+                || snapshot.current(&remote, expected),
+            )
+        };
+        let PullObservation::Current(pull) = observe(snapshot.previous.as_ref())? else {
+            continue;
+        };
+        if let Some(pr) = &pull
+            && (pr.title != title || pr.body != body)
+        {
+            return Err(forge_error(Error::Invalid(
+                "Unrecognised manual edit to the managed pull request. Restore its managed title and body before retrying.",
+            )));
+        }
+        let config = bumpthis_config::load_at_revision(snapshot.path(), snapshot.target.as_str())?;
+        let commands = match (&pull, promote) {
+            (Some(pr), None) => commands::Commands::read(
+                &client.discussion(pr.number).map_err(forge_error)?,
+                &config,
+                |version| plan::validate_release_as(&snapshot, &config, base.as_str(), version),
+            )?,
+            _ => commands::Commands::default(),
+        };
+        let (edits, signoff) = if let Some(number) = promote {
+            let promotion = crate::release::promotion::plan(
+                client.as_ref(),
+                &base,
+                number,
+                &snapshot.target,
+                &date,
+                Some(&args.workspace_owner),
+            )?;
+            (promotion.edits, promotion.signoff)
+        } else {
+            let mut plan = plan::Plan::load(
+                &snapshot,
+                config,
+                base.as_str(),
+                &date,
+                args.prerelease.as_ref(),
+                &commands,
+            )?;
+            let links = crate::changelog::LinkBase::new(&remote.repository, connection.forge);
+            for prediction in plan.predictions.values_mut() {
+                prediction.note_links = Some(links.clone());
+            }
+            if let Some(confirm) = confirm {
+                if !confirm(&snapshot, pull.as_ref(), &plan)? {
+                    return Ok(());
+                }
+                // The PR, target, managed head or version tags may change while the prompt is open.
+                match observe(snapshot.previous.as_ref())? {
+                    PullObservation::Current(current) if current == pull => (),
+                    _ => continue,
+                }
+            }
+            let signoff = plan.config.signoff.clone();
+            (
+                plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?,
+                signoff,
+            )
+        };
+        let (state, number, expected) = if edits.is_empty() {
+            if !snapshot
+                .current(&remote, snapshot.previous.as_ref())
+                .map_err(forge_error)?
+            {
+                continue;
+            }
+            if let Some(pr) = pull {
+                if let Err(error) = client.close_pull(pr.number) {
+                    // A competing closer may have already finished, or a new
+                    // release may have replaced this PR while the request ran.
+                    let open = client.open_pull(&head, &base).map_err(forge_error)?;
+                    if open.as_ref().map(|p| p.number) != Some(pr.number)
+                        || !snapshot
+                            .current(&remote, snapshot.previous.as_ref())
+                            .map_err(forge_error)?
+                    {
+                        continue;
+                    }
+                    return Err(forge_error(error));
+                }
+                ("closed", Some(pr.number), snapshot.previous.clone())
+            } else {
+                ("idle", None, snapshot.previous.clone())
+            }
+        } else {
+            let commit = remote
+                .prepare_with_instructions(
+                    &snapshot,
+                    &edits,
+                    promote,
+                    signoff.as_deref(),
+                    &commands.instructions,
+                )
+                .map_err(forge_error)?;
+            if !snapshot.publish(&remote, &commit).map_err(forge_error)? {
+                continue;
+            }
+            let number = match pull {
+                Some(pr) => pr.number,
+                None => match client.create_pull(&head, &base, &title, &body) {
+                    Ok(pr) => pr.number,
+                    Err(err) => {
+                        if client
+                            .open_pull(&head, &base)
+                            .map_err(forge_error)?
+                            .is_some()
+                            || !snapshot
+                                .current(&remote, Some(&commit))
+                                .map_err(forge_error)?
+                        {
+                            continue;
+                        }
+                        return Err(forge_error(err));
+                    }
+                },
+            };
+            ("open", Some(number), Some(commit))
+        };
+        let PullObservation::Current(visible) = observe(expected.as_ref())? else {
+            continue;
+        };
+        // A simultaneous close/create may have won between the Git and API writes.
+        let expected_number = if state == "open" { number } else { None };
+        if visible.map(|pr| pr.number) != expected_number {
+            continue;
+        }
+        if let Some(number) = number
+            && !commands.replies.is_empty()
+        {
+            let discussion = client.discussion(number).map_err(forge_error)?;
+            for reply in &commands.replies {
+                if state == "open" || reply.starts_with("Ignored") {
+                    discussion.reply(reply).map_err(forge_error)?;
+                }
+            }
+        }
+        if json {
+            crate::output::success(
+                "release-pr",
+                serde_json::json!({"state":state,"number":number,"target":snapshot.target.as_str(),"branch":head.as_str()}),
+            );
+        } else if let Some(n) = number {
+            println!("Release pull request #{n} is {state}.");
+        } else {
+            println!("No release pending.");
+        }
+        return Ok(());
+    }
+    Err(Diagnostic::new(
+        "release.concurrent_update",
+        "Release state changed during reconciliation.",
+        "Retry against the current target and managed head.",
+    ))
+}

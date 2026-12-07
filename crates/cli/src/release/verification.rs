@@ -1,0 +1,295 @@
+use super::Publication;
+use crate::release_pr::forge_error;
+use bumpthis_config::Verification;
+use bumpthis_core::Diagnostic;
+use bumpthis_forge::{
+    Capability, ConfirmedRelease, DraftRelease, Drafts, IntegratedRelease, PublicationMode,
+    ReleasePulls,
+};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+fn error(message: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(
+        "release.verification",
+        message,
+        "Check the configured artifact inputs, signing identity and verification tools.",
+    )
+}
+
+fn setting(name: &str) -> Result<String, Diagnostic> {
+    env::var(name)
+        .ok()
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+        .ok_or_else(|| error(format!("Set {name} for release verification.")))
+}
+
+pub(super) fn reconcile(
+    client: &dyn ReleasePulls,
+    repo: &IntegratedRelease,
+    publication: &Publication,
+    policy: &Verification,
+    mut mode: PublicationMode,
+) -> Result<ConfirmedRelease, Diagnostic> {
+    let tag = &publication.tag;
+    let section = &publication.section;
+    let prerelease = section.version.candidate_base().is_some();
+    let artifacts = policy.artifacts.get(&publication.name);
+    let drafts = (publication.draft || artifacts.is_some())
+        .then(|| client.drafts())
+        .transpose()
+        .map_err(forge_error)?;
+    let key = policy
+        .sign_tags
+        .then(|| setting("BUMPTHIS_OPENPGP_FINGERPRINT"))
+        .transpose()?;
+    let verify_tag = |create| {
+        if let Some(key) = &key {
+            client
+                .git_remote()
+                .map_err(forge_error)?
+                .signed_tag(repo, tag, key, create)
+                .map_err(forge_error)?;
+        }
+        Ok::<(), Diagnostic>(())
+    };
+    if key.is_some() {
+        let create = mode == PublicationMode::Publish;
+        if create {
+            client
+                .require(&[Capability::ReleaseCreate])
+                .map_err(forge_error)?;
+        }
+        verify_tag(create)?;
+        if create {
+            mode = PublicationMode::PublishTagged;
+        }
+    }
+    let Some(drafts) = drafts else {
+        let record = client
+            .reconcile_version(tag, &repo.commit, &section.markdown, prerelease, mode)
+            .map_err(forge_error)?;
+        if key.is_some() && mode == PublicationMode::PublishTagged {
+            verify_tag(false)?;
+        }
+        return Ok(record);
+    };
+    let release = drafts
+        .stage(tag, &repo.commit, &section.markdown, prerelease, mode)
+        .map_err(forge_error)?;
+    let Some(names) = artifacts else {
+        verify_tag(false)?;
+        return drafts
+            .finish_with_visibility(&release, tag, &repo.commit, publication.draft)
+            .map_err(forge_error);
+    };
+    let work = repo.path().join(".git").join("bumpthis-evidence");
+    fs::create_dir_all(&work).map_err(|_| error("Cannot prepare private evidence directory."))?;
+    let inputs = if mode == PublicationMode::VerifyOnly {
+        None
+    } else {
+        Some(PathBuf::from(setting("BUMPTHIS_ARTIFACT_DIR")?))
+    };
+    let evidence = Evidence {
+        drafts,
+        release,
+        work,
+        builder: setting("BUMPTHIS_BUILDER_ID")?,
+        issuer: setting("BUMPTHIS_SIGSTORE_ISSUER")?,
+        identity: setting("BUMPTHIS_SIGSTORE_IDENTITY")?,
+    };
+    for name in names {
+        evidence.verify_artifact(name, repo.commit.as_str(), tag.as_str(), inputs.as_deref())?;
+    }
+    verify_tag(false)?;
+    evidence
+        .drafts
+        .finish_with_visibility(&evidence.release, tag, &repo.commit, publication.draft)
+        .map_err(forge_error)
+}
+
+struct Evidence<'a> {
+    drafts: Drafts<'a>,
+    release: DraftRelease,
+    work: PathBuf,
+    builder: String,
+    issuer: String,
+    identity: String,
+}
+
+fn sha256(path: &Path) -> Result<String, Diagnostic> {
+    let out = Command::new("sha256sum")
+        .arg("--")
+        .arg(path)
+        .output()
+        .map_err(|_| error("Cannot execute sha256sum."))?;
+    let digest = std::str::from_utf8(&out.stdout)
+        .ok()
+        .and_then(|line| line.split_whitespace().next())
+        .filter(|s| {
+            out.status.success() && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .ok_or_else(|| error("Cannot compute artifact SHA-256."))?;
+    Ok(digest.into())
+}
+
+fn check_spdx(path: &Path, digest: &str) -> Result<(), Diagnostic> {
+    let doc: Value = fs::File::open(path)
+        .ok()
+        .and_then(|f| serde_json::from_reader(f).ok())
+        .ok_or_else(|| error("Expected an SPDX JSON SBOM."))?;
+    let has_subject = ["files", "packages"]
+        .iter()
+        .filter_map(|key| doc[key].as_array())
+        .flatten()
+        .filter_map(|entry| entry["checksums"].as_array())
+        .flatten()
+        .any(|c| {
+            c["algorithm"] == "SHA256"
+                && c["checksumValue"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(digest))
+        });
+    if !matches!(doc["spdxVersion"].as_str(), Some("SPDX-2.2" | "SPDX-2.3"))
+        || doc["SPDXID"] != "SPDXRef-DOCUMENT"
+        || doc["dataLicense"] != "CC0-1.0"
+        || doc["name"].as_str().is_none_or(str::is_empty)
+        || doc["documentNamespace"].as_str().is_none_or(str::is_empty)
+        || doc["creationInfo"]["created"]
+            .as_str()
+            .is_none_or(str::is_empty)
+        || doc["creationInfo"]["creators"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+        || !has_subject
+    {
+        return Err(error(
+            "Expected an SPDX 2.2 or 2.3 document containing the artifact SHA-256.",
+        ));
+    }
+    Ok(())
+}
+
+impl Evidence<'_> {
+    fn download(&self, name: &str, path: &Path) -> Result<bool, Diagnostic> {
+        self.drafts
+            .download(&self.release, name, path)
+            .map_err(forge_error)
+    }
+
+    fn upload_and_read(&self, name: &str, src: &Path, dest: &Path) -> Result<(), Diagnostic> {
+        let result = self.drafts.upload(&self.release, name, src);
+        if !self.download(name, dest)? {
+            result.map_err(forge_error)?;
+            return Err(error(format!("Uploaded asset '{name}' is missing.")));
+        }
+        Ok(())
+    }
+
+    /// Check the persisted bytes even after a conflict or a lost upload response.
+    fn persist(&self, name: &str, local: &Path) -> Result<(), Diagnostic> {
+        let readback = self.work.join("readback");
+        if !self.download(name, &readback)? {
+            self.upload_and_read(name, local, &readback)?;
+        }
+        if sha256(local)? != sha256(&readback)? {
+            return Err(error(format!(
+                "Release asset '{name}' has a conflicting digest."
+            )));
+        }
+        Ok(())
+    }
+
+    fn input(&self, name: &str, dest: &Path, dir: Option<&Path>) -> Result<(), Diagnostic> {
+        if let Some(dir) = dir {
+            let src = dir.join(name);
+            if !fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) {
+                return Err(error(format!("Expected regular artifact input '{name}'.")));
+            }
+            fs::copy(src, dest).map_err(|_| error(format!("Cannot snapshot '{name}'.")))?;
+        } else if !self.download(name, dest)? {
+            return Err(error(format!("Release asset '{name}' is missing.")));
+        }
+        Ok(())
+    }
+
+    fn cosign(&self, sign: bool, bundle: &Path, statement: &Path) -> Result<(), Diagnostic> {
+        let mut cmd = Command::new("cosign");
+        if sign {
+            cmd.args(["sign-blob", "--yes"]);
+        } else {
+            cmd.args([
+                "verify-blob",
+                "--certificate-identity",
+                &self.identity,
+                "--certificate-oidc-issuer",
+                &self.issuer,
+            ]);
+        }
+        let status = cmd
+            .arg("--bundle")
+            .arg(bundle)
+            .arg(statement)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+            .map_err(|_| error("Cannot execute cosign."))?;
+        if !status.success() {
+            return Err(error(
+                "Sigstore provenance signing or identity verification failed.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify_artifact(
+        &self,
+        name: &str,
+        commit: &str,
+        tag: &str,
+        inputs: Option<&Path>,
+    ) -> Result<(), Diagnostic> {
+        let artifact = self.work.join("subject");
+        let sbom = self.work.join("sbom");
+        let statement = self.work.join("statement");
+        let bundle = self.work.join("bundle");
+        let sbom_name = format!("{name}.spdx.json");
+        let statement_name = format!("{name}.intoto.json");
+        let bundle_name = format!("{name}.sigstore.json");
+        self.input(name, &artifact, inputs)?;
+        self.input(&sbom_name, &sbom, inputs)?;
+        let digest = sha256(&artifact)?;
+        check_spdx(&sbom, &digest)?;
+        let provenance = json!({
+            "_type":"https://in-toto.io/Statement/v1","predicateType":"https://slsa.dev/provenance/v1",
+            "subject":[{"name":name,"digest":{"sha256":digest}},{"name":sbom_name,"digest":{"sha256":sha256(&sbom)?}}],
+            "predicate":{
+                "buildDefinition":{"buildType":"https://github.com/kirchDev/bumpthis/releases/artifact/v1",
+                    "externalParameters":{"tag":tag},"internalParameters":{},
+                    "resolvedDependencies":[{"uri":self.drafts.source_uri(),"digest":{"gitCommit":commit}}]},
+                "runDetails":{"builder":{"id":self.builder}}
+            }
+        });
+        fs::write(&statement, provenance.to_string())
+            .map_err(|_| error("Cannot write provenance statement."))?;
+        if inputs.is_some() {
+            self.persist(name, &artifact)?;
+            self.persist(&sbom_name, &sbom)?;
+        }
+        self.persist(&statement_name, &statement)?;
+        if !self.download(&bundle_name, &bundle)? {
+            if !self.release.draft {
+                return Err(error("Published release lacks its Sigstore bundle."));
+            }
+            let generated = self.work.join("generated-bundle");
+            self.cosign(true, &generated, &statement)?;
+            self.cosign(false, &generated, &statement)?;
+            self.upload_and_read(&bundle_name, &generated, &bundle)?;
+        }
+        self.cosign(false, &bundle, &statement)
+    }
+}

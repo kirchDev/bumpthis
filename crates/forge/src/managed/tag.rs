@@ -1,0 +1,149 @@
+//! Only a verified OpenPGP tag object may be sent to the remote.
+use super::{GitRemote, IntegratedRelease, checked, git};
+use crate::{Error, ObjectId, Tag};
+use std::{env, path::Path, process::Command};
+
+fn openpgp(dir: &Path) -> Command {
+    let mut cmd = git(dir);
+    // Keep Git isolated from caller configuration. Only GnuPG needs the keyring.
+    if let Some(home) = env::var_os("GNUPGHOME") {
+        cmd.env("GNUPGHOME", home);
+    } else if let Some(home) = env::var_os("HOME") {
+        cmd.env("GNUPGHOME", Path::new(&home).join(".gnupg"));
+    }
+    cmd.args(["-c", "gpg.format=openpgp", "-c", "gpg.program=gpg"]);
+    cmd
+}
+
+fn verify(repo: &IntegratedRelease, tag: &Tag, object: &ObjectId, key: &str) -> Result<(), Error> {
+    let dir = repo.path();
+    let header = checked(git(dir).args(["cat-file", "tag", object.as_str()]))?;
+    if !header.starts_with(&format!(
+        "object {}\ntype commit\ntag {}\n",
+        repo.commit.as_str(),
+        tag.as_str()
+    )) {
+        return Err(Error::Invalid("Signed tag name or release commit differs"));
+    }
+    let out = openpgp(dir)
+        .args(["verify-tag", "--raw", object.as_str()])
+        .output()
+        .map_err(|_| Error::Transport)?;
+    let status = String::from_utf8_lossy(&out.stderr);
+    let valid = status
+        .lines()
+        .filter_map(|line| line.strip_prefix("[GNUPG:] VALIDSIG "))
+        .any(|sig| {
+            let mut fields = sig.split_ascii_whitespace();
+            fields.next().is_some_and(|f| f.eq_ignore_ascii_case(key))
+                || fields.nth(8).is_some_and(|f| f.eq_ignore_ascii_case(key))
+        });
+    if out.status.success()
+        && valid
+        && !status.lines().any(|line| {
+            ["EXPKEYSIG", "EXPSIG", "REVKEYSIG", "BADSIG"]
+                .iter()
+                .any(|bad| line.starts_with(&format!("[GNUPG:] {bad} ")))
+        })
+    {
+        Ok(())
+    } else {
+        Err(Error::Invalid(
+            "Release tag signature does not verify with the configured fingerprint",
+        ))
+    }
+}
+
+impl GitRemote<'_> {
+    /// Advance the alias under a lease against the fetched tag snapshot.
+    pub fn move_major_tag(&self, repo: &IntegratedRelease, tag: &Tag) -> Result<(), Error> {
+        let dir = repo.path();
+        let name = format!("refs/tags/{}", tag.as_str());
+        let refs =
+            checked(git(dir).args(["for-each-ref", "--format=%(refname) %(objectname)", &name]))?;
+        let previous = refs
+            .lines()
+            .filter_map(|row| row.split_once(' '))
+            .find(|(r, _)| *r == name)
+            .map(|(_, oid)| oid);
+        if previous == Some(repo.commit.as_str()) {
+            return Ok(());
+        }
+        let lease = format!("--force-with-lease={name}:{}", previous.unwrap_or(""));
+        let spec = format!("{}:{name}", repo.commit.as_str());
+        checked(self.git(dir).args(["push", &lease, &self.url, &spec])).map(|_| ())
+    }
+
+    pub fn signed_tag(
+        &self,
+        repo: &IntegratedRelease,
+        tag: &Tag,
+        key: &str,
+        create: bool,
+    ) -> Result<(), Error> {
+        if !matches!(key.len(), 40 | 64) || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::Invalid(
+                "Set BUMPTHIS_OPENPGP_FINGERPRINT to a full OpenPGP fingerprint",
+            ));
+        }
+        let dir = repo.path();
+        let name = format!("refs/tags/{}", tag.as_str());
+        let lookup = || {
+            let listing = checked(
+                self.git(dir)
+                    .args(["ls-remote", "--refs", &self.url, &name]),
+            )?;
+            if listing.is_empty() {
+                return Ok(None);
+            }
+            let (id, found) = listing
+                .trim_end()
+                .split_once('\t')
+                .ok_or(Error::InvalidResponse)?;
+            if found != name {
+                return Err(Error::InvalidResponse);
+            }
+            ObjectId::new(id).map(Some)
+        };
+        let mut object = lookup()?;
+        if object.is_none() && create {
+            checked(openpgp(dir).args([
+                "tag",
+                "-s",
+                "-u",
+                key,
+                "-m",
+                tag.as_str(),
+                "--",
+                tag.as_str(),
+                repo.commit.as_str(),
+            ]))?;
+            let local = checked(git(dir).args(["rev-parse", &name]))?;
+            let local = ObjectId::new(local.trim_end())?;
+            verify(repo, tag, &local, key)?;
+            // No force. A racing publisher's object must pass the same checks.
+            let pushed = checked(self.git(dir).args([
+                "push",
+                &self.url,
+                &format!("{}:{name}", local.as_str()),
+            ]));
+            object = lookup()?;
+            if object.is_none() {
+                pushed?;
+            }
+        }
+        let object = object.ok_or(Error::Invalid("Required signed tag is missing"))?;
+        checked(self.git(dir).args([
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            &self.url,
+            &name,
+        ]))?;
+        verify(repo, tag, &object, key)?;
+        if lookup()?.as_ref() != Some(&object) {
+            return Err(Error::Invalid("Signed tag changed during verification"));
+        }
+        Ok(())
+    }
+}

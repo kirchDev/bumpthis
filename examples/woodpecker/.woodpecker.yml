@@ -1,0 +1,16 @@
+clone:
+  - name: git
+    image: woodpeckerci/plugin-git
+    settings:
+      partial: false
+      depth: 0
+      tags: true
+
+steps:
+  - name: predict
+    # Replace the example tag with a published CLI version.
+    image: ghcr.io/kirchdev/bumpthis:1.2.3
+    settings:
+      command: next --json
+      # Optional check that the image contains this CLI release.
+      # version: v1.2.3

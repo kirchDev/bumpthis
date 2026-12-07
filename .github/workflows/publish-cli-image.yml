@@ -1,0 +1,98 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Publish CLI image
+
+on:
+  workflow_call:
+    inputs:
+      cli-tag:
+        description: Verified CLI release tag (v-prefixed) from publish-cli-binaries
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/kirchdev/bumpthis
+
+jobs:
+  version:
+    if: inputs.cli-tag != ''
+    concurrency: bumpthis-image-${{ inputs.cli-tag }}
+    runs-on: ubuntu-latest
+    outputs:
+      stable: ${{ steps.version.outputs.stable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y skopeo
+      - id: version
+        env:
+          CLI_TAG: ${{ inputs.cli-tag }}
+        run: |
+          version=${CLI_TAG#v}
+          tag=${version//+/_}
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ "${version%%+*}" != *-* ]]; then echo "stable=true" >> "$GITHUB_OUTPUT"; fi
+          if skopeo inspect --raw "docker://$IMAGE:$tag" >index.json 2>error; then
+            jq -e '[.manifests[].platform | select(.os == "linux").architecture] |
+              index("amd64") != null and index("arm64") != null' index.json >/dev/null || {
+              echo "Expected $IMAGE:$tag to include linux/amd64 and linux/arm64." >&2
+              exit 1
+            }
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif ! grep -Eiq '(manifest unknown|name unknown)' error; then
+            cat error >&2; exit 1
+          fi
+      - name: Fetch and verify released binaries
+        shell: bash
+        if: steps.version.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLI_TAG: ${{ inputs.cli-tag }}
+        run: |
+          mkdir assets
+          cd assets
+          gh release download "$CLI_TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -p 'bumpthis-*-unknown-linux-musl.tar.gz'
+          sha256sum -- bumpthis-{x86_64,aarch64}-unknown-linux-musl.tar.gz | while read -r hash file; do
+            grep -Fx "$hash  $file" SHA256SUMS
+          done
+          mv bumpthis-x86_64-unknown-linux-musl.tar.gz amd64.tar.gz
+          mv bumpthis-aarch64-unknown-linux-musl.tar.gz arm64.tar.gz
+          cp ../Dockerfile ../scripts/image-entrypoint.sh .
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        if: steps.version.outputs.exists != 'true'
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        if: steps.version.outputs.exists != 'true'
+        with:
+          context: assets
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ steps.version.outputs.tag }}
+
+  latest:
+    needs: version
+    if: needs.version.outputs.stable == 'true'
+    concurrency: bumpthis-image-latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y skopeo
+      - name: Promote the newest published stable image
+        shell: bash
+        run: |
+          newest=$(skopeo list-tags "docker://$IMAGE" | jq -r '.Tags[]' |
+            grep -E '^[0-9]+\.[0-9]+\.[0-9]+(_[0-9A-Za-z.-]+)?$' | sort -V | tail -1)
+          skopeo copy --all --preserve-digests "docker://$IMAGE:$newest" "docker://$IMAGE:latest"
