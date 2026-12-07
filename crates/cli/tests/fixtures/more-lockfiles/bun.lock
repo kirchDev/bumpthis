@@ -1,0 +1,11 @@
+{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": { "name": "app", "dependencies": { "lib": "workspace:^1.0.0" } },
+    "lib": { "name": "lib", "version": "1.0.0" },
+  },
+  "packages": {
+    "lib": ["lib@workspace:lib"],
+    "external": ["external@9.0.0", "", {}, "sha512-abcdef"],
+  },
+}

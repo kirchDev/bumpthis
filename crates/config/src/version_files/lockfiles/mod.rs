@@ -1,8 +1,14 @@
 //! Extend the manifest edit with the governing locks from the same Git snapshot.
+mod bun;
 mod cargo;
+mod composer;
+mod hashes;
+mod local;
 mod node;
 mod npm;
 mod pnpm;
+mod python;
+mod yarn;
 
 use super::Editor;
 use bumpthis_core::{Diagnostic, Location};
@@ -32,6 +38,7 @@ fn candidates(manifest: &Path) -> &'static [&'static str] {
             "Pipfile.lock",
             "pylock.toml",
         ],
+        Some("composer.json") => &["composer.lock"],
         Some("Cargo.toml") => &["Cargo.lock"],
         _ => &[],
     }
@@ -51,13 +58,13 @@ fn unsupported_version(name: &str, source: &str) -> Option<String> {
             let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(source).ok()?;
             doc["__metadata"]["version"].as_u64().map(|n| n.to_string())
         }
-        "npm-shrinkwrap.json" | "Pipfile.lock" | "bun.lock" => {
+        "npm-shrinkwrap.json" | "Pipfile.lock" => {
             let doc: serde_json::Value = serde_json::from_str(source).ok()?;
             doc.get("lockfileVersion")
                 .or_else(|| doc.pointer("/_meta/pipfile-spec"))
                 .map(ToString::to_string)
         }
-        "uv.lock" | "poetry.lock" | "pdm.lock" | "pylock.toml" => {
+        "pdm.lock" | "pylock.toml" => {
             let doc: toml::Value = toml::from_str(source).ok()?;
             let metadata = doc.get("metadata").unwrap_or(&doc);
             let value = ["lock-version", "lock_version", "version"]
@@ -204,6 +211,9 @@ pub fn plan_lockfiles(
             }
         }
     }
+    let releases =
+        local::releases(sources, edits).map_err(|why| super::invalid("lockfiles", why))?;
+    local::consumer_locks(root, head, &releases, &mut files, &mut groups)?;
     for (path, components) in groups {
         let manifests: Vec<_> = components.iter().map(String::as_str).collect();
         let source = match files.remove(&path).unwrap() {
@@ -223,12 +233,45 @@ pub fn plan_lockfiles(
             replacements: vec![],
         };
         let mut version = "unknown".to_owned();
+        let owner = |name| {
+            let key = Path::new(&path).with_file_name(name);
+            let key = key.to_str()?;
+            Some((sources.get(key)?.as_str(), edits.get(key)?.as_str()))
+        };
         let result = match Path::new(&path).file_name().and_then(|n| n.to_str()) {
             Some("pnpm-lock.yaml") => node::projects(&path, &manifests, sources, edits)
                 .and_then(|projects| pnpm::update(&source, &mut version, &projects)),
+            Some(name @ ("yarn.lock" | "bun.lock")) => {
+                node::projects(&path, &manifests, sources, edits)
+                    .and_then(|projects| {
+                        if name == "bun.lock" {
+                            bun::update(&mut edit, &mut version, &projects)
+                        } else {
+                            yarn::update(&mut edit, &mut version, &projects)
+                        }
+                    })
+                    .map(|()| edit.finish())
+            }
             Some("package-lock.json") => node::projects(&path, &manifests, sources, edits)
                 .and_then(|projects| npm::update(&mut edit, &mut version, &projects))
                 .map(|()| edit.finish()),
+            Some("composer.lock") => composer::update(
+                &mut edit,
+                &path,
+                &mut version,
+                &releases,
+                owner("composer.json"),
+            )
+            .map(|()| edit.finish()),
+            Some("uv.lock" | "poetry.lock") => python::update(
+                &mut edit,
+                &path,
+                &mut version,
+                &releases,
+                &manifests,
+                owner("pyproject.toml"),
+            )
+            .map(|()| edit.finish()),
             Some("Cargo.lock") => {
                 cargo::update(&mut edit, &mut version, &manifests, &cargo_plan.releases)
                     .map(|()| edit.finish())
@@ -241,6 +284,14 @@ pub fn plan_lockfiles(
         }
         .map_err(|why| invalid(&path, &version, &manifests, why))?;
         if let Some(new) = result {
+            if edits.contains_key(&path) {
+                return Err(invalid(
+                    &path,
+                    &version,
+                    &manifests,
+                    "A configured edit also changes this lockfile.",
+                ));
+            }
             edits.insert(path.clone(), new);
         }
         sources.insert(path, source);

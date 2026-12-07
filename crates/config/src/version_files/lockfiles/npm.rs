@@ -12,20 +12,23 @@ struct Object<'a>(
     #[serde(borrow, deserialize_with = "dependencies")] BTreeMap<String, &'a RawValue>,
 );
 
-fn object(text: &str) -> Result<BTreeMap<String, &RawValue>> {
+pub(super) fn object(text: &str) -> Result<BTreeMap<String, &RawValue>> {
     serde_json::from_str::<Object>(text)
         .map(|v| v.0)
         .map_err(|e| e.to_string())
 }
 
-fn property<'a>(values: &BTreeMap<String, &'a RawValue>, key: &str) -> Result<&'a RawValue> {
+pub(super) fn property<'a>(
+    values: &BTreeMap<String, &'a RawValue>,
+    key: &str,
+) -> Result<&'a RawValue> {
     values
         .get(key)
         .copied()
         .ok_or_else(|| format!("Missing {key}."))
 }
 
-fn replace(edit: &mut Editor, token: &RawValue, old: &str, new: &str) -> Result<()> {
+pub(super) fn replace(edit: &mut Editor, token: &RawValue, old: &str, new: &str) -> Result<()> {
     let json = token.get();
     let value: String = serde_json::from_str(json).map_err(|e| e.to_string())?;
     if old != value {

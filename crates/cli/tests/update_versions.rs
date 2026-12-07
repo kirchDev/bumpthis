@@ -485,8 +485,8 @@ fn rejects_governing_unsupported_or_stale_locks_before_staging_any_file() {
             "package.json",
             r#"{"name":"app","version":"1.0.0"}"#,
             "yarn.lock",
-            "# yarn lockfile v1\n",
-            "1",
+            "# yarn lockfile v99\n",
+            "99",
         ),
         (
             "pyproject.toml",
@@ -924,4 +924,140 @@ fn missing_or_ambiguous_version_file_aborts_all_edits() {
         assert!(!result.status.success());
         assert_eq!(repo.git(&["status", "--porcelain"]), "");
     }
+}
+
+#[test]
+fn more_lockfiles_uv_updates_local_records_and_references() {
+    let lock = include_str!("fixtures/more-lockfiles/uv.lock");
+    let repo = repository(&[
+        (
+            "pyproject.toml",
+            "[project]\nname='app'\nversion='0.1.0'\ndependencies=['lib==1.0.0']\n[tool.uv.workspace]\nmembers=['lib']\n",
+        ),
+        (
+            "lib/pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+        ),
+        ("uv.lock", lock),
+    ]);
+    let result = repo.run("update-versions", &["lib/pyproject.toml=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("uv.lock")).unwrap(),
+        lock.replace("1.0.0", "2.0.0")
+    );
+}
+
+#[test]
+fn more_lockfiles_node_keeps_registry_records_intact() {
+    for (name, lock, spec) in [
+        (
+            "yarn.lock",
+            include_str!("fixtures/more-lockfiles/yarn-classic.lock"),
+            "file:lib",
+        ),
+        (
+            "yarn.lock",
+            include_str!("fixtures/more-lockfiles/yarn-berry.lock"),
+            "workspace:^1.0.0",
+        ),
+        (
+            "bun.lock",
+            include_str!("fixtures/more-lockfiles/bun.lock"),
+            "workspace:^1.0.0",
+        ),
+    ] {
+        let root =
+            format!(r#"{{"name":"app","workspaces":["lib"],"dependencies":{{"lib":"{spec}"}}}}"#);
+        let repo = repository(&[
+            ("package.json", &root),
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            (name, lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join(name)).unwrap(),
+            lock.replace("1.0.0", "2.0.0")
+        );
+    }
+}
+
+#[test]
+fn more_lockfiles_updates_independent_path_consumers() {
+    for (manifest, package, consumer, file, lock) in [
+        (
+            "pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+            "[tool.poetry.dependencies]\nlib = {path='../lib'}\n",
+            "poetry.lock",
+            include_str!("fixtures/more-lockfiles/poetry.lock"),
+        ),
+        (
+            "composer.json",
+            r#"{"name":"vendor/lib","version":"1.0.0"}"#,
+            r#"{"name":"vendor/app","repositories":[{"type":"path","url":"../lib"}],"require":{"vendor/lib":"*"}} "#,
+            "composer.lock",
+            include_str!("fixtures/more-lockfiles/composer.lock"),
+        ),
+    ] {
+        let target = format!("lib/{manifest}");
+        let lock_path = format!("app/{file}");
+        let repo = repository(&[
+            (&target, package),
+            (&format!("app/{manifest}"), consumer),
+            (&lock_path, lock),
+            (
+                "bumpthis.toml",
+                "[[version-files]]\npath='lib/composer.json'\nupdater='json'\nkey='$.version'\n",
+            ),
+        ]);
+        let result = repo.run("update-versions", &[&format!("{target}=2.0.0")]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join(lock_path)).unwrap(),
+            lock.replace("1.0.0", "2.0.0")
+        );
+    }
+}
+
+#[test]
+fn more_lockfiles_composer_refreshes_the_root_manifest_hash() {
+    let repo = repository(&[
+        (
+            "composer.json",
+            r#"{"name":"vendor/app","version":"1.0.0"}"#,
+        ),
+        (
+            "bumpthis.toml",
+            "[[version-files]]\npath='composer.json'\nupdater='json'\nkey='$.version'\n",
+        ),
+        (
+            "composer.lock",
+            r#"{"plugin-api-version":"2.6.0","content-hash":"476df71403f76b67a9837ca38773d8af","packages":[]}"#,
+        ),
+    ]);
+    let result = repo.run("update-versions", &["composer.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        fs::read_to_string(repo.0.join("composer.lock"))
+            .unwrap()
+            .contains("136efe28bc026f0c97e4b13946fb77ac")
+    );
 }

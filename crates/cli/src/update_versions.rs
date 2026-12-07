@@ -55,18 +55,18 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let mut sources = manifest_sources(&root, &head, &formats)?;
     let mut edits =
         bumpthis_config::version_files::plan(&sources, &versions, &args.workspace_owner)?;
-    bumpthis_config::version_files::plan_lockfiles(
-        &root,
-        &head,
-        &versions,
-        &mut sources,
-        &mut edits,
-    )?;
     bumpthis_config::version_files::plan_version_files(
         &root,
         &head,
         &marked,
         &markers,
+        &mut sources,
+        &mut edits,
+    )?;
+    bumpthis_config::version_files::plan_lockfiles(
+        &root,
+        &head,
+        &versions,
         &mut sources,
         &mut edits,
     )?;
