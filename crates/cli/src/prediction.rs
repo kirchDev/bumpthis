@@ -98,7 +98,10 @@ pub fn selected_prediction(
     explain: bool,
     build: &BuildArgs,
 ) -> Result<Prediction, Diagnostic> {
-    if !config.linked_groups.is_empty() || !config.dependencies.is_empty() {
+    if !config.linked_groups.is_empty()
+        || !config.version_families.is_empty()
+        || !config.dependencies.is_empty()
+    {
         let name = args
             .component
             .as_ref()
@@ -109,7 +112,7 @@ pub fn selected_prediction(
         return Ok(predictions.remove(name).expect("configured component"));
     }
     let state = args.selected_history(config, format, component, line)?;
-    let mut prediction = Prediction::from_state(state, config, component, build)?;
+    let mut prediction = Prediction::from_state(state, config, component, build, None)?;
     prediction.select_build(&args.path, build, None)?;
     Ok(prediction)
 }
@@ -127,18 +130,33 @@ pub fn component_predictions(
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
         let state = read_release_state_in_line(path, &format, line)?;
-        let mut prediction = Prediction::from_state(state, config, None, build)?;
+        let mut prediction = Prediction::from_state(state, config, None, build, None)?;
         prediction.select_build(path, build, None)?;
         predictions.insert(".".into(), prediction);
         return Ok((predictions, BTreeSet::new()));
     }
     let mut history = component_history(path, config)?;
+    let mut states = BTreeMap::new();
     for (name, settings) in &config.components {
         let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
-        let state = history.read_in_line(&format, &settings.path, line)?;
+        states.insert(
+            name.as_str(),
+            history.read_in_line(&format, &settings.path, line)?,
+        );
+    }
+    let baselines = linked::family_baselines(config, |name| {
+        states[name].last_release.as_ref().map(|r| &r.version)
+    });
+    for (name, state) in states {
         predictions.insert(
-            name.clone(),
-            Prediction::from_state(state, config, Some(settings), build)?,
+            name.to_owned(),
+            Prediction::from_state(
+                state,
+                config,
+                config.components.get(name),
+                build,
+                baselines.get(name),
+            )?,
         );
     }
     if !config.dependencies.is_empty() {
@@ -167,7 +185,7 @@ pub fn component_predictions(
             let prediction = predictions.get_mut(name).expect("known dependent");
             prediction.bump = Bump::Patch;
             let patch = StableVersion::next_release(
-                prediction.state.last_release.as_ref().map(|r| &r.version),
+                prediction.baseline.as_ref(),
                 config.initial_version_for(config.components.get(name)),
                 Bump::Patch,
             );
@@ -223,6 +241,9 @@ pub struct Prediction {
     pub dependency_paths: Vec<Vec<String>>,
     pub detection: Vec<String>,
     pub state: ReleaseState,
+    /// The version the bump applies to: the component's last release, or the
+    /// highest release in its version family.
+    pub baseline: Option<StableVersion>,
     pub bump: Bump,
     pub report: BumpReport<String>,
     pub version: Option<StableVersion>,
@@ -315,14 +336,31 @@ impl Prediction {
         config: &Config,
         component: Option<&Component>,
         build: &BuildArgs,
+        family: Option<&StableVersion>,
     ) -> Result<Self, Diagnostic> {
-        let current =
-            StableVersion::parse(state.current_version()).expect("validated release version");
+        let baseline = family
+            .or(state.last_release.as_ref().map(|r| &r.version))
+            .cloned();
+        let current = baseline.clone().unwrap_or_else(|| {
+            StableVersion::parse(state.current_version()).expect("validated release version")
+        });
         let mut report = state.bump(current.stage(), config.rules_for(component));
         let overrides =
             overrides::Overrides::apply(&state, &mut report, config, component, &current)?;
+        if let (Some(forced), Some(highest)) = (&overrides.forced, family)
+            && !forced.version.precedence(highest).is_gt()
+        {
+            return Err(Diagnostic::new(
+                "release.invalid_override",
+                format!(
+                    "Release-As {} from {} must be higher than {highest}, the highest release in the version family.",
+                    forced.version, forced.source
+                ),
+                "Use a stable version higher than every release in the family.",
+            ));
+        }
         let version = StableVersion::next_release(
-            state.last_release.as_ref().map(|r| &r.version),
+            baseline.as_ref(),
             config.initial_version_for(component),
             report.bump,
         );
@@ -363,6 +401,7 @@ impl Prediction {
             dependency_paths: Vec::new(),
             detection: Vec::new(),
             state,
+            baseline,
             bump,
             report,
             version,

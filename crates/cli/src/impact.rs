@@ -108,13 +108,20 @@ pub(crate) fn preview(
     let mut before = BTreeSet::new();
     let mut after = BTreeSet::new();
     let mut proposal = BTreeSet::new();
+    let proposals = affected_history(args, config, message, paths, line.as_ref())?;
+    let last: BTreeMap<_, _> = proposals
+        .iter()
+        .filter_map(|p| Some((p.name, p.state.last_release.as_ref()?.version.clone())))
+        .collect();
+    let families = linked::family_baselines(config, |name| last.get(name));
     for ComponentProposal {
         name,
         state,
         change,
-    } in affected_history(args, config, message, paths, line.as_ref())?
+    } in proposals
     {
-        let baseline = state.last_release.as_ref().map(|r| &r.version);
+        let family = families.get(name);
+        let baseline = family.or(last.get(name));
         let component = config.components.get(name);
         let initial_version = config.initial_version_for(component);
         let patch = StableVersion::next_release(baseline, initial_version, Bump::Patch);
@@ -123,12 +130,14 @@ pub(crate) fn preview(
             |version| crate::prediction::version_for_scheme(version, &state, scheme, None);
         let patch = projected(patch)?;
         let baseline = baseline.cloned();
-        let current = Prediction::from_state(state, config, component, &Default::default())?;
+        let current =
+            Prediction::from_state(state, config, component, &Default::default(), family)?;
         let forced_before = current.overrides.forced.is_some();
         let (after_version, bump, forced_after) = if let Some(change) = change {
             let mut state = current.state;
             state.propose_change(&args.path, message, change)?;
-            let projected = Prediction::from_state(state, config, component, &Default::default())?;
+            let projected =
+                Prediction::from_state(state, config, component, &Default::default(), family)?;
             let bump = projected
                 .report
                 .commits
@@ -190,6 +199,13 @@ pub(crate) fn preview(
         linked::validate_baselines(group, members, |name| {
             forecasts[name].baseline.as_ref().map(StableVersion::as_str)
         })?;
+    }
+    let groups = config.linked_groups.values().map(|members| (members, true));
+    let families = config
+        .version_families
+        .values()
+        .map(|members| (members, false));
+    for (members, lockstep) in groups.chain(families) {
         let group = || members.iter().map(|name| &forecasts[name.as_str()]);
         let highest = |a: &(bool, &StableVersion), b: &(bool, &StableVersion)| {
             a.0.cmp(&b.0).then_with(|| a.1.precedence(b.1))
@@ -204,14 +220,20 @@ pub(crate) fn preview(
             .map(|(_, v)| v.clone());
         let bump = group().map(|f| f.impact.bump).max().unwrap_or_default();
         for name in members {
-            forecasts
+            let impact = &mut forecasts
                 .get_mut(name.as_str())
                 .expect("configured member")
-                .impact = ChangeImpact {
-                before: before.clone(),
-                after: after.clone(),
-                bump,
-            };
+                .impact;
+            // Members of a family without a release of their own stay idle.
+            if lockstep || impact.before.is_some() {
+                impact.before = before.clone();
+            }
+            if lockstep || impact.after.is_some() {
+                impact.after = after.clone();
+            }
+            if lockstep {
+                impact.bump = bump;
+            }
         }
     }
     let mut rows = Vec::new();
@@ -242,6 +264,13 @@ pub(crate) fn preview(
         eprintln!("{notice}");
     }
     Ok(rows)
+}
+
+/// Whether a change to one component can move the version of another.
+fn has_related_components(config: &Config) -> bool {
+    !config.dependencies.is_empty()
+        || !config.linked_groups.is_empty()
+        || !config.version_families.is_empty()
 }
 
 fn affected_history<'a>(
@@ -279,7 +308,7 @@ fn affected_history<'a>(
             let revert = bumpthis_core::revert_markers::revert_markers(message).is_some();
             for (name, settings) in &config.components {
                 let mut change = affected.get(name.as_str()).copied();
-                let related = !config.dependencies.is_empty() || !config.linked_groups.is_empty();
+                let related = has_related_components(config);
                 if change.is_none() && !related && !revert {
                     continue;
                 }
@@ -329,7 +358,7 @@ fn affected_history<'a>(
             .as_ref()
             .or_else(|| config.components.keys().next())
             .map_or(".", String::as_str);
-        if config.dependencies.is_empty() && config.linked_groups.is_empty() {
+        if !has_related_components(config) {
             rows.push(ComponentProposal {
                 name,
                 state: args.selected_history(config, &format, component, line)?,

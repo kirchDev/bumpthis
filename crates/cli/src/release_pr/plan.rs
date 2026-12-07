@@ -355,9 +355,9 @@ fn require_stable_request(
     name: &str,
     prediction: &crate::prediction::Prediction,
 ) -> Result<(), Diagnostic> {
-    let current = prediction.state.last_release.as_ref();
+    let current = prediction.baseline.as_ref();
     let pending = |base: &bumpthis_core::StableVersion| {
-        current.is_none_or(|r| r.version.precedence(base).is_lt())
+        current.is_none_or(|version| version.precedence(base).is_lt())
     };
     let latest = latest_version(root, revision, path, config, name)?;
     if latest

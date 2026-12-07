@@ -71,6 +71,9 @@ pub(super) fn import(
     let locked = source
         .get("versioning")
         .is_some_and(|mode| mode == "locked");
+    let linked = source
+        .get("versioning")
+        .is_some_and(|mode| mode == "linked");
     let mut findings = Vec::new();
     let mention = source
         .remove("comment-mention")
@@ -134,12 +137,7 @@ pub(super) fn import(
                 source.contains_key("changelog-sections"),
                 &mut findings,
             );
-            if entry.contains_key("release-as")
-                && (locked
-                    || source
-                        .get("versioning")
-                        .is_some_and(|mode| mode == "linked"))
-            {
+            if entry.contains_key("release-as") && (locked || linked) {
                 return Err(invalid(
                     SOURCE,
                     format!(
@@ -147,7 +145,7 @@ pub(super) fn import(
                     ),
                 ));
             }
-            if locked {
+            if locked || linked {
                 // release-me calculates the family version with the top-level rules.
                 for field in [
                     "initial-version",
@@ -183,12 +181,14 @@ pub(super) fn import(
             component.insert("tag-template".into(), template.into());
             components.insert(name.clone(), component.into());
         }
-        if locked && !components.is_empty() {
+        if (locked || linked) && !components.is_empty() {
             let members: Vec<_> = components.keys().collect();
-            native.insert(
-                "linked-groups".into(),
-                serde_json::json!({"release-me": members}),
-            );
+            let key = if locked {
+                "linked-groups"
+            } else {
+                "version-families"
+            };
+            native.insert(key.into(), serde_json::json!({"release-me": members}));
         }
         native.insert(
             "include-empty-commits".into(),
@@ -309,7 +309,10 @@ fn translate(
             "components" if component.is_none() => continue,
             "tag-prefix" if component.is_some() => continue,
             "versioning"
-                if component.is_none() && (value == "independent" || value == "locked") =>
+                if component.is_none()
+                    && ["independent", "locked", "linked"]
+                        .iter()
+                        .any(|m| value == m) =>
             {
                 continue;
             }
@@ -317,13 +320,7 @@ fn translate(
             _ => {
                 let field = component
                     .map_or_else(|| key.clone(), |name| format!("components.{name}.{key}"));
-                findings.push(Unmapped::new(
-                    SOURCE,
-                    &field,
-                    value,
-                    component,
-                    effect(key, value),
-                ));
+                findings.push(Unmapped::new(SOURCE, &field, value, component, effect(key)));
                 continue;
             }
         };
@@ -350,7 +347,7 @@ fn default_sections(hidden: &[Value]) -> Vec<Value> {
 
 // Only settings known to govern output or release automation are advisory.
 // Treat new upstream keys as potential prediction inputs until their effect is known.
-fn effect(key: &str, value: &Value) -> Effect {
+fn effect(key: &str) -> Effect {
     match key {
         "changelog-path"
         | "changelog-type"
@@ -379,9 +376,6 @@ fn effect(key: &str, value: &Value) -> Effect {
         | "token-env"
         | "forge"
         | "base-url" => Effect::Output,
-        "versioning" if value == "linked" => Effect::Unsupported(
-            "release-me linked mode releases only changed members of a shared version line",
-        ),
         _ => Effect::Unknown,
     }
 }
