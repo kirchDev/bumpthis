@@ -1,0 +1,13 @@
+# 0.1.0 (2026-12-07)
+
+## Features
+
+- **forge:** add GitHub release operations ([e662981](https://github.com/kirchdev/bumpthis/commit/e66298165691f1cfe43d62cb2a32839d6b48c83d))
+- **release:** support drafts, moving major tags and signoff ([98b6c5d](https://github.com/kirchdev/bumpthis/commit/98b6c5dc0669a17ac31a823ddd59a3b1cc861a0d))
+- **ci:** run native predictions and GitHub pull request previews ([b2bd2c3](https://github.com/kirchdev/bumpthis/commit/b2bd2c33dea34d9da5552ff34efb3dede3400c83))
+- **release:** show the changelog in the release pull request ([52e0b82](https://github.com/kirchdev/bumpthis/commit/52e0b821f4ac9549c5b6a716194acff194cc5fa1))
+- **changelog:** link commits and move the managed note to the end ([90978ad](https://github.com/kirchdev/bumpthis/commit/90978ad9e9c6e25cffa5a754acd4dfd557b67acf))
+
+## Bug fixes
+
+- **forge:** accept GitHub Actions tokens for managed writes ([edb19b4](https://github.com/kirchdev/bumpthis/commit/edb19b44f21935ecfdf30affa18456adaa9c7772))

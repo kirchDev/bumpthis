@@ -1,14 +1,14 @@
 [package]
 name = "bumpthis-forge"
-version = "0.0.0"
+version = "0.1.0"
 description = "GitHub, GitLab, Bitbucket Cloud, Forgejo and Gitea release forge adapters for bumpthis."
 license = "MIT"
 edition.workspace = true
 repository.workspace = true
 
 [dependencies]
-bumpthis-core = { path = "../core", version = "0.0.0" }
-bumpthis-git = { path = "../git", version = "0.0.0" }
+bumpthis-core = { path = "../core", version = "0.1.0" }
+bumpthis-git = { path = "../git", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
