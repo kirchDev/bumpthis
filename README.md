@@ -112,7 +112,7 @@ The Node package at the root is only the meta layer — lint, format, commit hoo
 
 ## 🛣️ Versioning
 
-All crates share one [Semantic Versioning](https://semver.org/) version. bumpthis prepares the release PR and publishes the verified tags and per-crate release notes. See the [release instructions](CONTRIBUTING.md#releases).
+Each crate follows [Semantic Versioning](https://semver.org/) with its own version. bumpthis prepares the release PR and publishes the verified tags and per-crate release notes. See the [release instructions](CONTRIBUTING.md#releases).
 
 ## 📄 License
 

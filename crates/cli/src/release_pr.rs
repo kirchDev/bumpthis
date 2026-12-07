@@ -243,7 +243,6 @@ pub(crate) fn reconcile(
         None => today()?,
     };
     let title = format!("chore: release {}", base.as_str());
-    let marker = bumpthis_forge::managed_marker(&base);
     for _ in 0..4 {
         let Some(snapshot) = remote.capture(&base, &head).map_err(forge_error)? else {
             continue;
@@ -351,7 +350,7 @@ pub(crate) fn reconcile(
             if !snapshot.publish(&remote, &commit).map_err(forge_error)? {
                 continue;
             }
-            let body = pull_body(&marker, &notes);
+            let body = pull_body(bumpthis_forge::MANAGED_MARKER, &notes);
             let number = match pull {
                 Some(pr) => {
                     if pr.body != body {

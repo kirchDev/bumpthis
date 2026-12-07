@@ -563,8 +563,7 @@ suite = ["cli", "lib"]
         let stored = repo.0.join("pull-body");
         let body = || -> String { serde_json::from_slice(&fs::read(&stored).unwrap()).unwrap() };
 
-        let footer =
-            "\n\n---\n\nManaged by [bumpthis](https://github.com/kirchDev/bumpthis) for main.";
+        let footer = "\n\n---\n\nManaged by [bumpthis](https://github.com/kirchDev/bumpthis).";
         change("api", "feat: list widgets");
         let out = release(&repo, &path);
         assert!(out.status.success(), "{out:?}");
@@ -594,11 +593,16 @@ suite = ["cli", "lib"]
         assert!(String::from_utf8_lossy(&out.stderr).contains("\"Managed by\" line"));
         assert_eq!(body(), "Someone else's text");
 
-        // The plain sentence of older PRs is recognised and replaced.
-        fs::write(&stored, json!("Managed by bumpthis for main.").to_string()).unwrap();
-        let out = release(&repo, &path);
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(body(), refreshed);
+        // The sentences of older PRs are recognised and replaced.
+        for older in [
+            "Managed by bumpthis for main.",
+            "Managed by [bumpthis](https://github.com/kirchDev/bumpthis) for main.",
+        ] {
+            fs::write(&stored, json!(older).to_string()).unwrap();
+            let out = release(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(body(), refreshed);
+        }
     }
 
     #[test]
@@ -775,6 +779,38 @@ suite = ["cli", "lib"]
         assert!(publish_signed().status.success());
         assert_eq!(repo.git(&["show-ref", "--tags"]), tags);
         assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+
+        // Later, only the changed crate and the CLI that contains it release.
+        fs::write(repo.0.join("crates/forge/feature"), "feature").unwrap();
+        repo.git(&["add", "crates/forge/feature"]);
+        repo.commit("feat(forge): add another forge");
+        fs::remove_file(repo.0.join("promotion-open")).unwrap();
+        let next = prepare();
+        assert!(next.status.success(), "{next:?}");
+        let changed = repo.git(&["diff", "--name-only", "main", "bumpthis/release/main"]);
+        assert_eq!(
+            changed.lines().collect::<Vec<_>>(),
+            [
+                "Cargo.lock",
+                "crates/cli/CHANGELOG.md",
+                "crates/cli/Cargo.toml",
+                "crates/forge/CHANGELOG.md",
+                "crates/forge/Cargo.toml",
+            ]
+        );
+        let cli = repo.git(&["show", "bumpthis/release/main:crates/cli/Cargo.toml"]);
+        assert!(cli.contains("version = \"0.1.1\""), "{cli}");
+        assert!(
+            cli.contains("bumpthis-forge = { path = \"../forge\", version = \"0.2.0\" }"),
+            "{cli}"
+        );
+        repo.git(&["switch", "-q", "--detach", "bumpthis/release/main"]);
+        let build = Command::new("cargo")
+            .current_dir(&repo.0)
+            .args(["build", "--workspace", "--locked", "--offline"])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
     }
 
     #[test]

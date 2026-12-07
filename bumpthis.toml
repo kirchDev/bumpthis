@@ -1,15 +1,6 @@
+# A crate releases when it or a crate it depends on changes.
+bump-dependents = true
 changelog-commit-links = true
-
-[linked-groups]
-workspace = [
-  "bumpthis",
-  "bumpthis-config",
-  "bumpthis-core",
-  "bumpthis-forge",
-  "bumpthis-git",
-  "bumpthis-mcp",
-  "bumpthis-playground"
-]
 
 [components.bumpthis]
 path = "crates/cli"
