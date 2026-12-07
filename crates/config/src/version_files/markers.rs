@@ -52,6 +52,7 @@ impl VersionFile {
         &self,
         source: &str,
         version: &str,
+        date: Option<&str>,
     ) -> super::Result<Vec<(Range<usize>, String)>> {
         let span = match self.updater {
             Updater::Json | Updater::Yaml | Updater::Toml | Updater::Xml => {
@@ -87,6 +88,12 @@ impl VersionFile {
                 self.updater,
                 self.key.as_deref().ok_or("Missing image name.")?,
             ),
+            Updater::Generic | Updater::ReleasePlease => {
+                return super::compat::release_please(self, source, version, date);
+            }
+            Updater::Marker if self.key.is_none() => {
+                return super::compat::release_me(source, version);
+            }
             Updater::Marker => {
                 version_span(source, self.key.as_deref().ok_or("Missing marker key.")?)
             }
@@ -132,7 +139,7 @@ pub fn version_files_for_component_at_revision(
     } else {
         crate::parse(root, Some(head), &files)?
     };
-    let mut files = configured_files(&config);
+    let mut files = configured_files(&config, root, head)?;
     if let Some(name) = component {
         if !config.components.contains_key(name) {
             return Err(invalid(
@@ -153,7 +160,11 @@ pub fn version_files_for_component_at_revision(
     Ok(files)
 }
 
-pub(super) fn configured_files(config: &crate::Config) -> BTreeMap<String, Vec<VersionFile>> {
+pub(super) fn configured_files(
+    config: &crate::Config,
+    root: &Path,
+    head: &str,
+) -> Result<BTreeMap<String, Vec<VersionFile>>, Diagnostic> {
     let mut files = BTreeMap::<_, Vec<_>>::new();
     for (path, markers) in &config.version_markers {
         files
@@ -167,12 +178,29 @@ pub(super) fn configured_files(config: &crate::Config) -> BTreeMap<String, Vec<V
             }));
     }
     for file in &config.version_files {
-        files
-            .entry(file.path.clone())
-            .or_default()
-            .push(file.clone());
+        if file.path.starts_with(":(glob)") {
+            let paths =
+                bumpthis_git::workspace_paths(root, Some(head), std::slice::from_ref(&file.path))?;
+            if paths.is_empty() {
+                return Err(invalid(
+                    &file.path,
+                    "Version-file glob matched no tracked files.",
+                ));
+            }
+            for path in paths {
+                files.entry(path.clone()).or_default().push(VersionFile {
+                    path,
+                    ..file.clone()
+                });
+            }
+        } else {
+            files
+                .entry(file.path.clone())
+                .or_default()
+                .push(file.clone());
+        }
     }
-    files
+    Ok(files)
 }
 
 pub fn plan_version_files(
@@ -249,7 +277,7 @@ fn plan_file<'a>(
         _ => None,
     }
     .ok_or_else(|| invalid(path, "Expected a tracked regular UTF-8 marker file."))?;
-    let editor = configured_editor(path, &source, selectors)?;
+    let editor = configured_editor(root, head, path, &source, selectors)?;
     if let Some(new) = editor.finish() {
         edits.insert(path.to_owned(), new);
     }
@@ -258,6 +286,8 @@ fn plan_file<'a>(
 }
 
 pub(super) fn configured_editor<'a, 'b>(
+    root: &Path,
+    head: &str,
     path: &str,
     source: &'a str,
     selectors: impl Iterator<Item = (&'b VersionFile, &'b str)>,
@@ -267,9 +297,16 @@ pub(super) fn configured_editor<'a, 'b>(
         replacements: vec![],
     };
     let mut spans = Vec::new();
+    let mut date = None;
     for (file, version) in selectors {
+        if date.is_none()
+            && source.contains("-date")
+            && matches!(file.updater, Updater::Generic | Updater::ReleasePlease)
+        {
+            date = Some(bumpthis_git::commit_date(root, head)?);
+        }
         for (span, value) in file
-            .replacements(source, version)
+            .replacements(source, version, date.as_deref())
             .map_err(|why| invalid(path, why))?
         {
             if spans

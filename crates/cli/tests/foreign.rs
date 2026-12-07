@@ -821,3 +821,51 @@ fn release_me_revert_override_survives_init_and_undoing_it_restores_the_original
         assert_forecast("3.0.0");
     }
 }
+
+#[test]
+fn migrated_version_files_update_the_original_files_without_reformatting() {
+    for (name, config, file, before, after) in [
+        (
+            "release-please-config.json",
+            r#"{"packages":{".":{"extra-files":[{"path":"data*.json","glob":true,"type":"json","jsonpath":"$.meta.version"},"source"]}}}"#,
+            "data.json",
+            "{ \"meta\":{\"version\":\"1.0.0\"}}\r\n",
+            "{ \"meta\":{\"version\":\"2.3.4\"}}\r\n",
+        ),
+        (
+            "release-me.yaml",
+            "files:\n  - { path: data.json, updater: json, key: meta.version }\n  - { path: source }\n",
+            "data.json",
+            "{ \"meta\":{\"version\":\"1.0.0\"}}\r\n",
+            "{ \"meta\":{\"version\":\"2.3.4\"}}\r\n",
+        ),
+    ] {
+        let repo = Repo::new();
+        let marker = if name.ends_with("yaml") {
+            "V='1.0.0' // release-me: version\r\n"
+        } else {
+            "// x-release-please-start-major\r\nmajor=1\r\n// x-release-please-end\r\nV='1.0.0' // x-release-please-version\r\n"
+        };
+        fs::write(repo.0.join(name), config).unwrap();
+        fs::write(repo.0.join(file), before).unwrap();
+        fs::write(repo.0.join("source"), marker).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        let init = repo.run("init", &["--config-source", name]);
+        assert!(init.status.success(), "{init:?}");
+        let native = fs::read_to_string(repo.0.join("bumpthis.toml")).unwrap();
+        assert_eq!(native.matches("[[version-files]]").count(), 2, "{native}");
+        fs::remove_file(repo.0.join(name)).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: migrate");
+        let result = repo.run("update-versions", &["data.json=2.3.4", "source=2.3.4"]);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read_to_string(repo.0.join(file)).unwrap(), after);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("source")).unwrap(),
+            marker
+                .replace("1.0.0", "2.3.4")
+                .replace("major=1", "major=2")
+        );
+    }
+}

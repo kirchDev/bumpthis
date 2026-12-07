@@ -2,7 +2,9 @@ use std::{collections::BTreeMap, path::Path};
 
 use super::{Effect, MANIFEST, RP_CONFIG, Unmapped, invalid};
 use crate::version_files::presets;
-use crate::{Config, Files, Settings, file_text, settings::ComponentSettings};
+use crate::{
+    Config, Files, Settings, Updater, VersionFile, file_text, settings::ComponentSettings,
+};
 use bumpthis_core::{Diagnostic, Location};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -81,6 +83,7 @@ fn unmapped(
             let effect = match key.as_str() {
                 "signoff" if package.is_none() => return None,
                 "draft"
+                | "extra-files"
                 | "changelog-sections"
                 | "include-commit-authors"
                 | "date-format"
@@ -129,6 +132,85 @@ fn unmapped(
                 package.map(|(_, name)| name),
                 effect,
             ))
+        })
+        .collect()
+}
+
+fn extra_files(
+    value: &Value,
+    base: &str,
+    date_format: Option<&Value>,
+) -> Result<Vec<VersionFile>, Diagnostic> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ExtraFile {
+        path: String,
+        #[serde(rename = "type")]
+        kind: String,
+        #[serde(default)]
+        glob: bool,
+        jsonpath: Option<String>,
+        xpath: Option<String>,
+    }
+    let entries = value
+        .as_array()
+        .ok_or_else(|| invalid(RP_CONFIG, "extra-files: expected an array"))?;
+    entries
+        .iter()
+        .map(|value| {
+            let date_key = date_format.and_then(Value::as_str).map(str::to_owned);
+            let (path, updater, key, glob) = if let Some(path) = value.as_str() {
+                (path.to_owned(), Updater::ReleasePlease, date_key, false)
+            } else {
+                let entry: ExtraFile = serde_json::from_value(value.clone())
+                    .map_err(|e| invalid(RP_CONFIG, format!("extra-files: {e}")))?;
+                let (updater, key) = match entry.kind.as_str() {
+                    "json" | "yaml" | "toml" => {
+                        let updater = serde_json::from_value(Value::String(entry.kind))
+                            .map_err(|e| invalid(RP_CONFIG, e))?;
+                        (
+                            updater,
+                            Some(entry.jsonpath.ok_or_else(|| {
+                                invalid(RP_CONFIG, "extra-files: missing jsonpath")
+                            })?),
+                        )
+                    }
+                    "xml" => (
+                        Updater::Xml,
+                        Some(
+                            entry
+                                .xpath
+                                .ok_or_else(|| invalid(RP_CONFIG, "extra-files: missing xpath"))?,
+                        ),
+                    ),
+                    "generic" => (Updater::Generic, date_key),
+                    "pom" => (
+                        Updater::Xml,
+                        Some("/*[local-name()='project']/*[local-name()='version']".into()),
+                    ),
+                    kind => {
+                        return Err(invalid(
+                            RP_CONFIG,
+                            format!("extra-files: unsupported type '{kind}'"),
+                        ));
+                    }
+                };
+                (entry.path, updater, key, entry.glob)
+            };
+            let path = if let Some(rooted) = path.strip_prefix('/') {
+                rooted.to_owned()
+            } else if base == "." {
+                path
+            } else {
+                format!("{base}/{path}")
+            };
+            let path = if glob { format!(":(glob){path}") } else { path };
+            Ok(VersionFile {
+                path,
+                updater,
+                key,
+                component: None,
+            })
         })
         .collect()
 }
@@ -182,9 +264,13 @@ pub(super) fn import(
         .transpose()
         .map_err(|e| invalid(source, format!("signoff: {e}")))?;
     settings.changelog = changelog(&defaults, None, &mut findings)?;
+    let mut version_files = Vec::new();
     for (path, overrides) in packages {
         let mut effective = defaults.clone();
         effective.extend(overrides.clone());
+        if let Some(entries) = effective.get("extra-files") {
+            version_files.extend(extra_files(entries, &path, effective.get("date-format"))?);
+        }
         let package: Package = serde_json::from_value(Value::Object(effective))
             .map_err(|e| invalid(source, format!("packages.{path}: {e}")))?;
         let name = package
@@ -247,6 +333,7 @@ pub(super) fn import(
     let mut config = settings
         .resolve()
         .map_err(|e| e.at(Location::File(source.into())))?;
+    config.version_files.extend(version_files);
     config.unmapped = findings;
     Ok(config)
 }

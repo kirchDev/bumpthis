@@ -259,6 +259,25 @@ pub fn head_commit(path: &Path) -> Result<Option<String>, Error> {
     Ok(Some(output_text(head)?.trim_end().to_owned()))
 }
 
+/// UTC committer date of the immutable snapshot used to edit version files.
+pub fn commit_date(root: &Path, revision: &str) -> Result<String, Error> {
+    let commit = resolve_commit(root, revision)?;
+    let mut command = git_command()?;
+    let output = capture(
+        root,
+        command.env("TZ", "UTC0").args([
+            "show",
+            "-s",
+            "--no-show-signature",
+            "--date=format-local:%Y-%m-%d",
+            "--format=%cd",
+            &commit,
+            "--",
+        ]),
+    )?;
+    Ok(output_text(output)?.trim_end().to_owned())
+}
+
 #[derive(Clone, Debug)]
 pub struct BuildTarget {
     pub id: String,

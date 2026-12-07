@@ -19,7 +19,7 @@ pub fn version_drift(
     let mut paths: BTreeSet<_> = graph::discover_package_manifests(root, head, dir)?
         .into_iter()
         .collect();
-    let mut configured = markers::configured_files(config);
+    let mut configured = markers::configured_files(config, root, head)?;
     for (path, selectors) in &mut configured {
         let file = Path::new(path);
         if !file
@@ -61,7 +61,7 @@ pub fn version_drift(
                     .get(&path)
                     .filter(|s| !s.is_empty())
                     .map(Vec::as_slice),
-                &release.version,
+                release,
             )
         });
         let (found, mut fix) = match result {
@@ -127,13 +127,16 @@ fn inspect_file(
     path: &str,
     source: &str,
     selectors: Option<&[VersionFile]>,
-    expected: &StableVersion,
+    release: &Release,
 ) -> Result<(Differences, String), Diagnostic> {
+    let expected = &release.version;
     let target = argument(&format!("{path}={expected}"));
     let fix = format!("bumpthis update-versions -- {target}");
     let mut found = Differences::new();
     let edit = if let Some(settings) = selectors {
         markers::configured_editor(
+            root,
+            &release.commit,
             path,
             source,
             settings.iter().map(|file| (file, expected.as_str())),

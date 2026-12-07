@@ -33,6 +33,8 @@ pub enum Updater {
     Jsr,
     DockerCompose,
     Kustomize,
+    Generic,
+    ReleasePlease,
     Json,
     Yaml,
     Toml,

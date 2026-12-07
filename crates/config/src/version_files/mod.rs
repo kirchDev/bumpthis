@@ -8,6 +8,7 @@ mod lockfiles;
 pub use graph::{component_manifests, package_manifests, release_manifests};
 pub(crate) use graph::{dependency_graph, dependency_manifest_paths, explicit_workspaces};
 pub use lockfiles::plan_lockfiles;
+mod compat;
 mod ecosystems;
 mod markers;
 pub(crate) mod presets;

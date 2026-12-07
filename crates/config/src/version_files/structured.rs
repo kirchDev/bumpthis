@@ -1,5 +1,5 @@
 //! Evaluate the selector against the parsed document, then locate its literal in the source.
-use super::{Result, semver};
+use super::Result;
 use crate::Updater;
 use serde_json::Value;
 use serde_json_path::{JsonPath, NormalizedPath, PathElement};
@@ -11,6 +11,14 @@ use yaml_edit::YamlNode;
 const NO_LITERAL: &str = "Expected a single literal version string at the selected path.";
 
 pub(super) fn span(source: &str, updater: Updater, key: &str) -> Result<Range<usize>> {
+    optional_span(source, updater, key)?.ok_or_else(|| format!("{key}: selector matched no value."))
+}
+
+pub(super) fn optional_span(
+    source: &str,
+    updater: Updater,
+    key: &str,
+) -> Result<Option<Range<usize>>> {
     let value: Value = match updater {
         Updater::Xml => return xml(source, key),
         Updater::Json => serde_json::from_str(source).map_err(|e| e.to_string())?,
@@ -23,15 +31,15 @@ pub(super) fn span(source: &str, updater: Updater, key: &str) -> Result<Range<us
         _ => return Err("Expected a structured updater.".into()),
     };
     let path = JsonPath::parse(key).map_err(|e| e.to_string())?;
-    let selected = path
+    let Some(selected) = path
         .query_located(&value)
-        .exactly_one()
-        .map_err(|e| format!("{key}: {e}"))?;
-    let old = selected
-        .node()
-        .as_str()
-        .filter(|v| semver(v))
-        .ok_or(NO_LITERAL)?;
+        .at_most_one()
+        .map_err(|e| format!("{key}: {e}"))?
+    else {
+        return Ok(None);
+    };
+    let value = selected.node().as_str().ok_or(NO_LITERAL)?;
+    let old = super::compat::version_literal(value)?;
     let location = selected.location();
     let token = match updater {
         Updater::Json => json(source, location)?,
@@ -39,7 +47,7 @@ pub(super) fn span(source: &str, updater: Updater, key: &str) -> Result<Range<us
         Updater::Toml => toml_span(source, location)?,
         _ => unreachable!(),
     };
-    literal(source, token, old)
+    literal(source, token, old).map(Some)
 }
 
 pub(super) fn literal(source: &str, token: Range<usize>, old: &str) -> Result<Range<usize>> {
@@ -117,7 +125,7 @@ fn toml_span(source: &str, path: &NormalizedPath) -> Result<Range<usize>> {
     Ok(node.span())
 }
 
-fn xml(source: &str, key: &str) -> Result<Range<usize>> {
+fn xml(source: &str, key: &str) -> Result<Option<Range<usize>>> {
     let tree = roxmltree::Document::parse(source).map_err(|e| e.to_string())?;
     let doc = xml_adapters::XmlDoc::from_roxmltree(&tree);
     let namespace = |prefix: &str| {
@@ -133,6 +141,9 @@ fn xml(source: &str, key: &str) -> Result<Range<usize>> {
     else {
         return Err("XPath must select a node.".into());
     };
+    if nodes.is_empty() {
+        return Ok(None);
+    }
     let [selected] = nodes.as_slice() else {
         return Err(format!(
             "{key}: expected one XPath match, found {}.",
@@ -183,9 +194,6 @@ fn xml(source: &str, key: &str) -> Result<Range<usize>> {
         }
     };
     let value = selected.string_value();
-    let old = value.trim();
-    if !semver(old) {
-        return Err(NO_LITERAL.into());
-    }
-    literal(source, token, old)
+    let old = super::compat::version_literal(&value)?;
+    literal(source, token, old).map(Some)
 }
