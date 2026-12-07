@@ -353,3 +353,107 @@ version-drift-exclude = ["lib/dev.txt"]
             .contains("expected 2.0.0")
     );
 }
+
+fn drift_fixture(config: &str, files: &[(&str, &str)]) -> Repo {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+    for (path, text) in files {
+        std::fs::write(repo.0.join(path), text).unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "v1.0.0"]);
+    repo
+}
+
+fn drift_findings(repo: &Repo, args: &[&str]) -> Vec<serde_json::Value> {
+    let out = repo.run("doctor", &[&["--json"][..], args].concat());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["data"]["findings"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn drift_reports_unowned_and_empty_configured_paths() {
+    let config =
+        "version-files = [{path='VERSION', updater='plain'}]\n[components.a]\n[components.b]";
+    let repo = drift_fixture(config, &[("VERSION", "2.0.0")]);
+    for name in ["a", "b"] {
+        repo.git(&["tag", &format!("{name}-v1.0.0")]);
+        let findings = drift_findings(&repo, &["--component", name]);
+        assert_eq!(findings[0]["location"]["value"], "VERSION");
+        assert!(
+            findings[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("component")
+        );
+    }
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-files = [{path='', updater='plain'}]",
+    )
+    .unwrap();
+    let findings = drift_findings(&repo, &[]);
+    assert_eq!(findings[0]["code"], "config.invalid_setting");
+}
+
+#[test]
+fn drift_checks_native_and_configured_versions_in_the_same_manifest() {
+    let repo = drift_fixture(
+        "version-files = [{path='package.json',updater='json',key='$.buildVersion'}]",
+        &[(
+            "package.json",
+            r#"{"name":"pkg","version":"2.0.0","buildVersion":"1.0.0"}"#,
+        )],
+    );
+    let findings = drift_findings(&repo, &[]);
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0]["message"].as_str().unwrap().contains("2.0.0"));
+}
+
+#[test]
+fn drift_skips_versionless_and_excluded_manifests() {
+    let config = "version-files = [{path='VERSION', updater='plain'}]";
+    let repo = drift_fixture(
+        config,
+        &[
+            ("package.json", r#"{"name":"tools","private":true}"#),
+            ("VERSION", "1.0.0"),
+        ],
+    );
+    assert!(repo.run("doctor", &[]).status.success());
+    std::fs::write(repo.0.join("package.json"), "{").unwrap();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        format!("{config}\nversion-drift-exclude=['package.json']"),
+    )
+    .unwrap();
+    std::fs::write(repo.0.join("VERSION"), "2.0.0").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: change files");
+    let findings = drift_findings(&repo, &[]);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["location"]["value"], "VERSION");
+}
+
+#[test]
+fn drift_gives_a_targeted_repair_for_dirty_files() {
+    let repo = drift_fixture(
+        "",
+        &[("package.json", r#"{"name":"pkg","version":"1.0.0"}"#)],
+    );
+    std::fs::write(
+        repo.0.join("package.json"),
+        r#"{"name":"renamed","version":"1.0.1"}"#,
+    )
+    .unwrap();
+    let findings = drift_findings(&repo, &[]);
+    let hint = findings[0]["suggestion"].as_str().unwrap();
+    assert!(
+        hint.contains("vi ./package.json") && hint.contains("1.0.1") && hint.contains("1.0.0"),
+        "{hint}"
+    );
+}

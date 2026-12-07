@@ -94,12 +94,16 @@ pub fn release_manifests(
     }
 }
 
-pub(super) fn discover_package_manifests(
+pub(super) fn manifest_paths(dir: &Path) -> [String; MANIFESTS.len()] {
+    MANIFESTS.map(|filename| directory(&dir.join(filename)))
+}
+
+fn discover_package_manifests(
     root: &Path,
     revision: &str,
     directory_path: &Path,
 ) -> Result<Vec<String>, Diagnostic> {
-    let paths = MANIFESTS.map(|filename| directory(&directory_path.join(filename)));
+    let paths = manifest_paths(directory_path);
     let files =
         bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?;
     let mut manifests = Vec::new();

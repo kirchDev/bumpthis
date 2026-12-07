@@ -366,6 +366,15 @@ impl Settings {
     }
 
     pub(crate) fn resolve(self) -> Result<Config, Diagnostic> {
+        if self.version_files.iter().any(|file| file.path.is_empty())
+            || self.version_markers.contains_key("")
+        {
+            return Err(Diagnostic::new(
+                "config.invalid_setting",
+                "A configured version file has an empty path.",
+                "Set the version file path to a repository-relative filename.",
+            ));
+        }
         for file in &self.version_files {
             if let Some(name) = &file.component
                 && !self.components.contains_key(name)

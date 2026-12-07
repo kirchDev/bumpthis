@@ -3,7 +3,10 @@ use super::{Document, Editor, cargo, graph, invalid, markers};
 use crate::{Component, Config, VersionFile, file_text, manifest_files};
 use bumpthis_core::{Diagnostic, Location, ReleaseVersion, StableVersion};
 use bumpthis_git::{Release, manifest_sources};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 /// Committed release preparation reads its target tree. Doctor previews tracked
 /// files in the working copy, including local edits.
@@ -16,11 +19,14 @@ pub fn version_drift(
     release: &Release,
 ) -> Result<Vec<Diagnostic>, Diagnostic> {
     let dir = component.map_or(Path::new("."), |c| c.path.as_path());
-    let mut paths: BTreeSet<_> = graph::discover_package_manifests(root, head, dir)?
-        .into_iter()
-        .collect();
+    let native = graph::manifest_paths(dir);
+    let mut paths: BTreeSet<_> = native.iter().cloned().collect();
+    let mut findings = Vec::new();
     let mut configured = markers::configured_files(config, root, head)?;
     for (path, selectors) in &mut configured {
+        if config.version_drift_exclude.contains(path) {
+            continue;
+        }
         let file = Path::new(path);
         if !file
             .components()
@@ -31,60 +37,91 @@ pub fn version_drift(
                 "Expected a repository-relative version file.",
             ));
         }
-        selectors.retain(|selector| {
-            selector
-                .component
-                .as_deref()
-                .or_else(|| inferred_owner(config, file))
-                == component.map(|c| c.name.as_str())
-        });
+        let inferred = inferred_owner(config, file);
+        if inferred.is_none()
+            && component.is_some()
+            && selectors.iter().any(|s| s.component.is_none())
+        {
+            findings.push(
+                Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("No component owns configured version file '{path}'."),
+                    "Set the entry's component or move the file under its component root.",
+                )
+                .at(Location::File(path.clone())),
+            );
+        }
+        selectors
+            .retain(|s| s.component.as_deref().or(inferred) == component.map(|c| c.name.as_str()));
         if !selectors.is_empty() {
             paths.insert(path.clone());
         }
     }
+    configured.retain(|_, selectors| !selectors.is_empty());
     paths.retain(|p| !config.version_drift_exclude.contains(p));
-    let files = manifest_files(root, (!working).then_some(head), &paths)?;
-    let mut findings = Vec::new();
+    let committed = manifest_files(root, Some(head), &paths)?;
+    paths.retain(|p| configured.contains_key(p) || committed.contains_key(p));
+    let checkout;
+    let files = if working {
+        checkout = manifest_files(root, None, &paths)?;
+        &checkout
+    } else {
+        &committed
+    };
     for path in paths {
         let Some(file) = files.get(&path) else {
             findings.push(invalid(&path, "Missing version file."));
             continue;
         };
-        let result = file_text(&path, file).and_then(|source| {
-            inspect_file(
-                root,
-                head,
-                working,
-                &path,
-                source,
-                configured
-                    .get(&path)
-                    .filter(|s| !s.is_empty())
-                    .map(Vec::as_slice),
-                release,
-            )
-        });
-        let (found, mut fix) = match result {
-            Ok(result) => result,
-            Err(finding) => {
-                findings.push(finding);
+        let source = match file_text(&path, file) {
+            Ok(source) => source,
+            Err(error) => {
+                findings.push(error);
                 continue;
             }
         };
-        if let Some(owner) = component
-            && config
-                .version_files
-                .iter()
-                .any(|f| f.path == path && f.component.is_some())
-            && configured.get(&path).is_some_and(|s| !s.is_empty())
-        {
-            fix = format!(
-                "bumpthis update-versions --component {} -- {}",
-                argument(&owner.name),
-                argument(&format!("{path}={}", release.version))
-            );
+        let selectors = configured.get(&path).map(Vec::as_slice);
+        let mut differences = BTreeMap::new();
+        // A manifest can declare a native package version and additional selectors.
+        let checks = native
+            .contains(&path)
+            .then_some(None)
+            .into_iter()
+            .chain(selectors.map(Some));
+        for check in checks {
+            match inspect_file(root, head, working, &path, source, check, release) {
+                Ok((found, mut fix)) => {
+                    if check.is_some()
+                        && let Some(owner) = component
+                        && config
+                            .version_files
+                            .iter()
+                            .any(|f| f.path == path && f.component.is_some())
+                    {
+                        fix = format!(
+                            "bumpthis update-versions --component {} -- {}",
+                            argument(&owner.name),
+                            argument(&format!("{path}={}", release.version))
+                        );
+                    }
+                    for (value, expected) in found {
+                        let suggestion = if (working && committed.get(&path) != Some(file))
+                            || (check.is_none() && selectors.is_some())
+                        {
+                            format!(
+                                "From the repository root, run `vi {}` and change only the version field from {value} to {expected}.",
+                                argument(&format!("./{path}"))
+                            )
+                        } else {
+                            format!("Run `{fix}` from the repository root with a clean checkout.")
+                        };
+                        differences.insert((value, expected), suggestion);
+                    }
+                }
+                Err(finding) => findings.push(finding),
+            }
         }
-        for (value, expected) in found {
+        for ((value, expected), suggestion) in differences {
             findings.push(
                 Diagnostic::new(
                     "doctor.version_file_drift",
@@ -92,7 +129,7 @@ pub fn version_drift(
                         "{path} contains {value}, expected {expected} from tag {}.",
                         release.tag
                     ),
-                    format!("Run `{fix}` from the repository root with a clean checkout."),
+                    suggestion,
                 )
                 .at(Location::File(path.clone())),
             );
@@ -144,6 +181,20 @@ fn inspect_file(
     } else {
         let doc = Document::parse(path.rsplit('/').next().unwrap(), source)
             .map_err(|why| invalid(path, why))?;
+        let has_version = match &doc {
+            Document::Npm(p) => p.version.is_some(),
+            Document::Cargo(t) => t
+                .get("package")
+                .and_then(|p| p.get_ref().get("version"))
+                .is_some(),
+            Document::Python(t) => t
+                .get("project")
+                .and_then(|p| p.get_ref().get("version"))
+                .is_some(),
+        };
+        if !has_version || doc.name().map_err(|why| invalid(path, why))?.is_none() {
+            return Ok((found, fix));
+        }
         if let Document::Cargo(table) = &doc
             && cargo::inherits(table)
         {
