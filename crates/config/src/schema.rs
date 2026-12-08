@@ -4,6 +4,11 @@ use serde_json::{Value, json};
 pub(super) const STABLE_VERSION: &str =
     r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$";
 
+pub(super) fn maintenance_range_pattern() -> String {
+    let version = STABLE_VERSION.trim_matches(['^', '$']);
+    format!(r"^\s*\[\s*{version}\s*,\s*{version}\s*\)\s*$")
+}
+
 fn document() -> Value {
     let generator = schemars::generate::SchemaSettings::draft07().into_generator();
     serde_json::to_value(generator.into_root_schema_for::<Settings>()).unwrap()
@@ -38,6 +43,39 @@ fn schema_and_loader_agree_on_configuration_structure() {
         (
             true,
             json!({"$schema": "offline", "type-bumps": {"docs": "minor"}, "components": {"api": {"changelog-authors": true}}}),
+        ),
+        (
+            true,
+            json!({"signoff": "", "tag-template": "v{version}", "maintenance-branches": {"1.x": "[1.0.0, 2.0.0)"}, "changelog-date-format": "%F"}),
+        ),
+        (
+            true,
+            json!({"signoff": "Release Bot <bot@example.com>", "components": {"api": {"tag-template": "{version}-{component}", "path": "./lib/api"}}}),
+        ),
+        (false, json!({"tag-template":"v{ver}"})),
+        (
+            false,
+            json!({"components":{"api":{"tag-template":"{version}-{version}"}}}),
+        ),
+        (false, json!({"comment-mention":"/bump this"})),
+        (false, json!({"signoff":"Release Bot"})),
+        (false, json!({"maintenance-branches":{"1.x":"1.x"}})),
+        (false, json!({"components":{"api":{"path":"../api"}}})),
+        (
+            false,
+            json!({"version-files":[{"path":"","updater":"plain"}]}),
+        ),
+        (false, json!({"version-markers":{"":["VERSION"]}})),
+        (
+            false,
+            json!({"verification":{"artifacts":{".":["dist/cli.tgz"]}}}),
+        ),
+        (false, json!({"linked-groups":{"app":[]}})),
+        (false, json!({"version-families":{"app":[]}})),
+        (false, json!({"changelog-date-format":"%Y"})),
+        (
+            false,
+            json!({"changelog-sections":[{"type":" fix","section":"Fixes"}]}),
         ),
         (false, json!({"$schema": null})),
         (false, json!({"release-as": "1.0.0-rc.1"})),

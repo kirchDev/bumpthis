@@ -20,6 +20,10 @@ pub struct ChangelogOptions {
     pub changelog_authors: Option<bool>,
     /// Single-line strftime format for the release date.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "config-schema", schemars(
+        regex(pattern = r"%[-_^#0-9]*[aAcDdFejsuwx]"),
+        extend("not" = {"type": "string", "pattern": r"[()\x00-\x1f\x7f-\x9f]"})
+    ))]
     pub changelog_date_format: Option<String>,
     /// Link short commit IDs in changelog entries.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,6 +39,10 @@ pub struct ChangelogOptions {
 pub struct Section {
     /// Commit type to include, or breaking for breaking changes.
     #[serde(rename = "type")]
+    #[cfg_attr(
+        feature = "config-schema",
+        schemars(regex(pattern = r"^\S(?:[\s\S]*\S)?$"))
+    )]
     pub kind: String,
     /// Heading for visible entries of this type.
     #[serde(default, skip_serializing_if = "String::is_empty")]

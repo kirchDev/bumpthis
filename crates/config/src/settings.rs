@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct VersionFile {
     /// Repository-relative path to the version file.
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub path: String,
     /// Format or strategy used to update the version.
     pub updater: Updater,
@@ -158,6 +159,10 @@ pub struct Verification {
     /// Sign release tags with the configured OpenPGP key.
     pub sign_tags: bool,
     /// Release asset filenames to verify and attach for each component.
+    #[cfg_attr(test, schemars(extend("allOf" = [{"additionalProperties": {
+        "type": "array", "minItems": 1, "uniqueItems": true,
+        "items": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$"}
+    }}])))]
     pub artifacts: BTreeMap<String, Vec<String>>,
 }
 
@@ -238,9 +243,16 @@ pub(crate) struct Settings {
     major_tag: bool,
     /// Identity for the Signed-off-by trailer on release commits.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        test,
+        schemars(regex(
+            pattern = r"^(?![\s\S]*[\x00-\x1f\x7f-\x9f])(?:\s*[^\s<>][^<>]* <[^\s<>@]+@[^\s<>]+>)?$"
+        ))
+    )]
     pub(super) signoff: Option<String>,
     /// Command prefix recognized in pull request comments.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(regex(pattern = r"^\S+$")))]
     comment_mention: Option<String>,
     /// Pull request label that requests each prerelease channel.
     #[cfg_attr(test, schemars(extend("propertyNames" = {
@@ -269,9 +281,17 @@ pub(crate) struct Settings {
     changelog_aggregation: Option<ChangelogAggregation>,
     /// Groups of components that always release together.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true}}]
+    )))]
     linked_groups: BTreeMap<String, Vec<String>>,
     /// Groups whose releasing members take the next shared version.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true}}]
+    )))]
     version_families: BTreeMap<String, Vec<String>>,
     /// Component whose GitHub releases receive the Latest label.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -287,12 +307,17 @@ pub(crate) struct Settings {
     include_dev_dependencies: bool,
     /// Map branch patterns to the version ranges they maintain.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "string", "pattern": schema::maintenance_range_pattern()}}]
+    )))]
     maintenance_branches: BTreeMap<String, String>,
     /// Version numbering scheme for releases.
     #[serde(skip_serializing_if = "is_default")]
     version_scheme: VersionScheme,
     /// Literal version markers to update in each repository-relative file.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend("propertyNames" = {"minLength": 1})))]
     version_markers: BTreeMap<String, Vec<String>>,
     /// Files and selectors to update with the release version.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -309,6 +334,7 @@ pub(crate) struct Settings {
     #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     initial_version: Option<String>,
     /// Release tag template containing exactly one {version} placeholder.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[^{}]*\{version\}[^{}]*$")))]
     tag_template: Option<String>,
     /// Use a minor bump for breaking changes below version 1.0.0.
     breaking_as_minor_before_one: Option<bool>,
@@ -356,8 +382,15 @@ pub(super) struct ComponentSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) feature_as_patch_before_one: Option<bool>,
     /// Repository-relative root directory of the component.
+    #[cfg_attr(test, schemars(length(min = 1), extend("not" = {"type": "string", "pattern": r"^/|(^|/)\.\.(/|$)"})))]
     pub(super) path: Option<PathBuf>,
     /// Release tag template containing exactly one {version} placeholder.
+    #[cfg_attr(
+        test,
+        schemars(regex(
+            pattern = r"^[^{}]*(?:\{component\}[^{}]*\{version\}|\{version\}(?:[^{}]*\{component\})?)$"
+        ))
+    )]
     pub(super) tag_template: Option<String>,
 }
 

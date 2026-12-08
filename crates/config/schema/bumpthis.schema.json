@@ -28,6 +28,11 @@
         },
         "changelog-date-format": {
           "description": "Single-line strftime format for the release date.",
+          "not": {
+            "pattern": "[()\\x00-\\x1f\\x7f-\\x9f]",
+            "type": "string"
+          },
+          "pattern": "%[-_^#0-9]*[aAcDdFejsuwx]",
           "type": ["string", "null"]
         },
         "changelog-issue-references": {
@@ -64,6 +69,11 @@
         },
         "path": {
           "description": "Repository-relative root directory of the component.",
+          "minLength": 1,
+          "not": {
+            "pattern": "^/|(^|/)\\.\\.(/|$)",
+            "type": "string"
+          },
           "type": ["string", "null"]
         },
         "release-as": {
@@ -73,6 +83,7 @@
         },
         "tag-template": {
           "description": "Release tag template containing exactly one {version} placeholder.",
+          "pattern": "^[^{}]*(?:\\{component\\}[^{}]*\\{version\\}|\\{version\\}(?:[^{}]*\\{component\\})?)$",
           "type": ["string", "null"]
         },
         "version-scheme": {
@@ -115,6 +126,7 @@
         },
         "type": {
           "description": "Commit type to include, or breaking for breaking changes.",
+          "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
           "type": "string"
         }
       },
@@ -171,6 +183,19 @@
             },
             "type": "array"
           },
+          "allOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              }
+            }
+          ],
           "default": {},
           "description": "Release asset filenames to verify and attach for each component.",
           "type": "object"
@@ -197,6 +222,7 @@
         },
         "path": {
           "description": "Repository-relative path to the version file.",
+          "minLength": 1,
           "type": "string"
         },
         "updater": {
@@ -251,6 +277,11 @@
     },
     "changelog-date-format": {
       "description": "Single-line strftime format for the release date.",
+      "not": {
+        "pattern": "[()\\x00-\\x1f\\x7f-\\x9f]",
+        "type": "string"
+      },
+      "pattern": "%[-_^#0-9]*[aAcDdFejsuwx]",
       "type": ["string", "null"]
     },
     "changelog-files": {
@@ -277,6 +308,7 @@
     },
     "comment-mention": {
       "description": "Command prefix recognized in pull request comments.",
+      "pattern": "^\\S+$",
       "type": ["string", "null"]
     },
     "components": {
@@ -323,7 +355,19 @@
         },
         "type": "array"
       },
+      "allOf": [
+        {
+          "additionalProperties": {
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        }
+      ],
       "description": "Groups of components that always release together.",
+      "propertyNames": {
+        "pattern": "\\S"
+      },
       "type": "object"
     },
     "lint-type-policy": {
@@ -339,7 +383,18 @@
       "additionalProperties": {
         "type": "string"
       },
+      "allOf": [
+        {
+          "additionalProperties": {
+            "pattern": "^\\s*\\[\\s*(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\s*,\\s*(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\s*\\)\\s*$",
+            "type": "string"
+          }
+        }
+      ],
       "description": "Map branch patterns to the version ranges they maintain.",
+      "propertyNames": {
+        "pattern": "\\S"
+      },
       "type": "object"
     },
     "major-tag": {
@@ -390,11 +445,13 @@
     },
     "signoff": {
       "description": "Identity for the Signed-off-by trailer on release commits.",
+      "pattern": "^(?![\\s\\S]*[\\x00-\\x1f\\x7f-\\x9f])(?:\\s*[^\\s<>][^<>]* <[^\\s<>@]+@[^\\s<>]+>)?$",
       "type": ["string", "null"]
     },
     "tag-template": {
       "default": null,
       "description": "Release tag template containing exactly one {version} placeholder.",
+      "pattern": "^[^{}]*\\{version\\}[^{}]*$",
       "type": ["string", "null"]
     },
     "type-bumps": {
@@ -426,7 +483,19 @@
         },
         "type": "array"
       },
+      "allOf": [
+        {
+          "additionalProperties": {
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        }
+      ],
       "description": "Groups whose releasing members take the next shared version.",
+      "propertyNames": {
+        "pattern": "\\S"
+      },
       "type": "object"
     },
     "version-files": {
@@ -444,6 +513,9 @@
         "type": "array"
       },
       "description": "Literal version markers to update in each repository-relative file.",
+      "propertyNames": {
+        "minLength": 1
+      },
       "type": "object"
     },
     "version-scheme": {
