@@ -79,6 +79,7 @@ fn cli_output_validates_against_schema_v1() {
     for command in ["changelog", "components", "explain", "doctor"] {
         run(&[command], 0, command, true, None);
     }
+    run(&["plugin", "list"], 0, "plugin", true, None);
     let preview = run(
         &["publish-preview", "snapshot"],
         0,

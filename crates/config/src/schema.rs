@@ -75,6 +75,26 @@ fn schema_and_loader_agree_on_configuration_structure() {
             false,
             json!({"release-commands":{"after-publication":{"argv":["notify"],"paths":["versions"]}}}),
         ),
+        (
+            true,
+            json!({"plugins":{"rules":{"kind":"commit-rules","url":"https://example.org/rules","sha256":"a".repeat(64)}}}),
+        ),
+        (
+            false,
+            json!({"plugins":{"rules":{"kind":"commit-rules","path":"tools/rules","url":"https://example.org/rules","sha256":"a".repeat(64)}}}),
+        ),
+        (
+            false,
+            json!({"plugins":{"rules":{"kind":"commit-rules","path":"tools/rules"}}}),
+        ),
+        (
+            true,
+            json!({"plugins":{"packages":{"kind":"registry","platforms":{"linux-x86_64":{"url":"https://example.org/program","sha256":"a".repeat(64)}}}}}),
+        ),
+        (
+            false,
+            json!({"plugins":{"rules":{"kind":"commit-rules","url":"http://example.org/rules","sha256":"a".repeat(64)}}}),
+        ),
         (false, json!({"tag-template":"v{ver}"})),
         (
             false,
