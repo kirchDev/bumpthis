@@ -1109,3 +1109,22 @@ fn plain_attachments_cannot_shadow_generated_evidence() {
     let err = bumpthis_config::load_preview(&repo.0).err().unwrap();
     assert!(err.message.contains("attachments"));
 }
+
+#[test]
+fn repository_plugin_uses_the_configuration_revision() {
+    let repo = Repository::new();
+    fs::create_dir(repo.0.join("tools")).unwrap();
+    let file = repo.0.join("tools/program");
+    fs::write(&file, b"abc").unwrap();
+    fs::write(repo.0.join("bumpthis.toml"),"[plugins.example]\nkind='registry'\npath='tools/program'\nsha256='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'").unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "feat: plugins"]);
+    fs::write(file, b"other").unwrap();
+    let config = bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap();
+    assert_eq!(
+        config.plugins["example"]
+            .verified_bytes("example", &repo.0, Some("HEAD"))
+            .unwrap(),
+        b"abc"
+    );
+}

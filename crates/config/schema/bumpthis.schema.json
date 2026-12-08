@@ -131,34 +131,57 @@
       "type": "string"
     },
     "Plugin": {
-      "anyOf": [
+      "additionalProperties": false,
+      "if": {
+        "required": ["interpreter"]
+      },
+      "oneOf": [
         {
-          "properties": {
-            "path": {
-              "type": "string"
-            },
-            "sha256": {
-              "pattern": "^[a-fA-F0-9]{64}$",
-              "type": "string"
-            }
-          },
-          "required": ["path", "sha256"],
-          "type": "object"
-        },
-        {
-          "$ref": "#/definitions/Download"
-        },
-        {
-          "properties": {
-            "platforms": {
-              "additionalProperties": {
-                "$ref": "#/definitions/Download"
+          "not": {
+            "anyOf": [
+              {
+                "required": ["url"]
               },
-              "type": "object"
+              {
+                "required": ["platforms"]
+              }
+            ]
+          },
+          "required": ["path", "sha256"]
+        },
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": ["path"]
+              },
+              {
+                "required": ["platforms"]
+              }
+            ]
+          },
+          "required": ["url", "sha256"]
+        },
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": ["path"]
+              },
+              {
+                "required": ["url"]
+              },
+              {
+                "required": ["sha256"]
+              }
+            ]
+          },
+          "properties": {
+            "kind": {
+              "const": "registry"
             }
           },
-          "required": ["platforms"],
-          "type": "object"
+          "required": ["platforms"]
         }
       ],
       "properties": {
@@ -173,9 +196,35 @@
         },
         "kind": {
           "$ref": "#/definitions/PluginKind"
+        },
+        "path": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "platforms": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Download"
+          },
+          "minProperties": 1,
+          "type": "object"
+        },
+        "sha256": {
+          "pattern": "^[a-fA-F0-9]{64}$",
+          "type": "string"
+        },
+        "url": {
+          "pattern": "^https://",
+          "type": "string"
         }
       },
       "required": ["kind"],
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "registry"
+          }
+        }
+      },
       "type": "object"
     },
     "PluginKind": {
