@@ -43,6 +43,51 @@ pub(crate) fn resume(
 }
 
 impl VerifiedRelease {
+    pub(crate) fn check_unlanded(&self, client: &dyn ReleasePulls) -> Result<(), Diagnostic> {
+        let divergence = |evidence: &str| {
+            Diagnostic::new(
+                "release.diverged",
+                format!(
+                    "Pending release {} is outside the target history of {} but {evidence} exists. Kept bumpthis/pending/{}.",
+                    self.repo.commit.as_str(),
+                    self.base.as_str(),
+                    self.base.as_str()
+                ),
+                "Inspect the published release and restore the target history before retrying.",
+            )
+        };
+        for item in &self.releases {
+            if self
+                .repo
+                .tag_object(&item.tag)
+                .map_err(crate::release_pr::forge_error)?
+                .is_some()
+            {
+                return Err(divergence(&format!("tag {}", item.tag.as_str())));
+            }
+            if let Some(cloud) = client.bitbucket_cloud() {
+                let readback = self.repo.path().join(".git/download-readback");
+                for name in &item.attachments {
+                    if cloud
+                        .reconcile_download(&item.tag, name, None, &readback, false)
+                        .map_err(crate::release_pr::forge_error)?
+                    {
+                        return Err(divergence(&format!(
+                            "download {}",
+                            cloud.download_url(&item.tag, name)
+                        )));
+                    }
+                }
+            }
+        }
+        for package in &self.packages {
+            if package.is_published(&self.repo)? {
+                return Err(divergence("a published package version"));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn preview_new_commit(
         &self,
         client: &dyn ReleasePulls,

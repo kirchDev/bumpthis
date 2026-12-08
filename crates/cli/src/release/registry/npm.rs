@@ -143,15 +143,8 @@ pub(super) fn publish(
     {
         return Err(pkg.error("Cannot verify npm pack identity or SHA-512 integrity."));
     }
-    let spec = format!("{}@{}", pkg.name, pkg.version.as_str());
+    let registry_args = registry.arguments(pkg, root, artifacts)?;
     let registry_dir = root.join(&registry.project);
-    let url = registry.resolve(pkg, &registry_dir, artifacts)?;
-    let mut registry_args = vec![format!("--registry={url}")];
-    if !pkg.oidc
-        && let Some(key) = &registry.scope_key
-    {
-        registry_args.push(format!("--{key}={url}"));
-    }
     let registry_command = |action: &str| {
         if pkg.oidc {
             trusted_command(action, artifacts)
@@ -161,38 +154,7 @@ pub(super) fn publish(
             cmd
         }
     };
-    let lookup = || {
-        let response = pkg.output(
-            registry_command("view")
-                .arg(&spec)
-                .args(&registry_args)
-                .args([
-                    "--json",
-                    "--prefer-online",
-                    "--offline=false",
-                    "--workspaces=false",
-                    "--cache",
-                ])
-                .arg(artifacts.join("npm-cache")),
-        )?;
-        let record: serde_json::Value = serde_json::from_slice(&response.stdout)
-            .map_err(|_| pkg.error("Cannot read npm registry metadata."))?;
-        if !response.status.success() {
-            return match record.pointer("/error/code").and_then(|v| v.as_str()) {
-                Some("E404") => Ok(None),
-                Some("E401" | "E403") if pkg.oidc => Err(pkg.error(UNREADABLE_PACKAGE)),
-                _ => Err(pkg.error("npm registry lookup failed.")),
-            };
-        }
-        if record["name"] != pkg.name || record["version"] != pkg.version.as_str() {
-            return Err(pkg.error("Unexpected npm registry package identity."));
-        }
-        record
-            .pointer("/dist/integrity")
-            .and_then(|v| v.as_str())
-            .map(|v| Some(v.to_owned()))
-            .ok_or_else(|| pkg.error("Missing npm registry integrity."))
-    };
+    let lookup = || lookup_integrity(pkg, registry_command("view"), &registry_args, artifacts);
     pkg.reconcile(&pack.integrity, create, lookup, || {
         if pkg.oidc {
             check_version(pkg, artifacts)?;
@@ -247,6 +209,44 @@ pub(super) fn publish(
         })?;
         Ok(())
     })
+}
+
+fn lookup_integrity(
+    pkg: &Package,
+    mut command: Command,
+    registry_args: &[String],
+    artifacts: &Path,
+) -> Result<Option<String>, Diagnostic> {
+    let response = pkg.output(
+        command
+            .arg(format!("{}@{}", pkg.name, pkg.version.as_str()))
+            .args(registry_args)
+            .args([
+                "--json",
+                "--prefer-online",
+                "--offline=false",
+                "--workspaces=false",
+                "--cache",
+            ])
+            .arg(artifacts.join("npm-cache")),
+    )?;
+    let record: serde_json::Value = serde_json::from_slice(&response.stdout)
+        .map_err(|_| pkg.error("Cannot read npm registry metadata."))?;
+    if !response.status.success() {
+        return match record.pointer("/error/code").and_then(|v| v.as_str()) {
+            Some("E404") => Ok(None),
+            Some("E401" | "E403") if pkg.oidc => Err(pkg.error(UNREADABLE_PACKAGE)),
+            _ => Err(pkg.error("npm registry lookup failed.")),
+        };
+    }
+    if record["name"] != pkg.name || record["version"] != pkg.version.as_str() {
+        return Err(pkg.error("Unexpected npm registry package identity."));
+    }
+    record
+        .pointer("/dist/integrity")
+        .and_then(|v| v.as_str())
+        .map(|v| Some(v.to_owned()))
+        .ok_or_else(|| pkg.error("Missing npm registry integrity."))
 }
 
 fn trusted_command(action: &str, artifacts: &Path) -> Command {
@@ -318,6 +318,38 @@ pub(super) fn published_version(pkg: &Package) -> Result<bool, Diagnostic> {
 }
 
 impl Registry {
+    fn arguments(
+        &self,
+        pkg: &Package,
+        root: &Path,
+        artifacts: &Path,
+    ) -> Result<Vec<String>, Diagnostic> {
+        let registry_dir = root.join(&self.project);
+        let url = self.resolve(pkg, &registry_dir, artifacts)?;
+        let mut registry_args = vec![format!("--registry={url}")];
+        if !pkg.oidc
+            && let Some(key) = &self.scope_key
+        {
+            registry_args.push(format!("--{key}={url}"));
+        }
+        Ok(registry_args)
+    }
+
+    pub(super) fn contains_version(
+        &self,
+        pkg: &Package,
+        repo: &bumpthis_forge::IntegratedRelease,
+    ) -> Result<bool, Diagnostic> {
+        validate(pkg)?;
+        let checkout = bumpthis_git::ReleaseCheckout::new(repo.path(), repo.commit.as_str(), None)?;
+        let root = checkout.path();
+        let artifacts = root.join(".git");
+        let args = self.arguments(pkg, root, &artifacts)?;
+        let mut view = npm_command();
+        view.arg("view").current_dir(root.join(&self.project));
+        Ok(lookup_integrity(pkg, view, &args, &artifacts)?.is_some())
+    }
+
     pub(super) fn inspect(
         &self,
         pkg: &Package,

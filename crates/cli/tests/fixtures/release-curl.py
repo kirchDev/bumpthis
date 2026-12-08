@@ -54,8 +54,7 @@ if url.startswith("https://api.bitbucket.org/"):
             form = sys.argv[sys.argv.index("--form") + 1]
             src, name = form.removeprefix("files=@").split(";filename=")
             dest = root / json.loads(name)
-            with dest.open("xb") as file:
-                file.write(Path(json.loads(src)).read_bytes())
+            dest.write_bytes(Path(json.loads(src)).read_bytes())
             print("201", end="")
         else:
             stored = root / unquote(urlsplit(url).path.split("/")[-1])

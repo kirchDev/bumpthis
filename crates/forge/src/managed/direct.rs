@@ -6,9 +6,8 @@ pub(super) fn pending_ref(base: &Branch) -> String {
 }
 
 pub enum PendingDirect {
-    Prepared(IntegratedRelease),
+    Unlanded(IntegratedRelease),
     Landed(IntegratedRelease),
-    Stale(ObjectId),
 }
 
 impl GitRemote<'_> {
@@ -37,11 +36,6 @@ impl GitRemote<'_> {
             if !instructions.direct {
                 return Err(Error::Invalid("Unexpected release commit kind"));
             }
-            if parent == snapshot.target {
-                return Ok(Some(PendingDirect::Prepared(
-                    snapshot.direct_plan(oid.clone())?,
-                )));
-            }
             let history = checked(super::git(snapshot.path()).args([
                 "rev-list",
                 "--first-parent",
@@ -49,7 +43,14 @@ impl GitRemote<'_> {
                 &format!("^{}", parent.as_str()),
             ]))?;
             if !history.lines().any(|id| id == oid.as_str()) {
-                return Ok(Some(PendingDirect::Stale(oid.clone())));
+                return Ok(Some(PendingDirect::Unlanded(IntegratedRelease {
+                    dir: snapshot.dir.clone(),
+                    api_checks: instructions.api_checks,
+                    parent,
+                    reviewed: oid.clone(),
+                    commit: oid.clone(),
+                    promotion: None,
+                })));
             }
         }
         Ok(self.pending_direct(snapshot)?.map(PendingDirect::Landed))

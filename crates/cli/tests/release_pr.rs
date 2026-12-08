@@ -224,6 +224,53 @@ paths = ["release record.txt"]
     }
 
     #[test]
+    fn bitbucket_preserves_pending_after_tag_and_target_rewrite() {
+        rewritten_bitbucket_release(false);
+    }
+
+    #[test]
+    fn bitbucket_preserves_pending_after_package_and_target_rewrite() {
+        rewritten_bitbucket_release(true);
+    }
+
+    fn rewritten_bitbucket_release(after_package: bool) {
+        let (repo, path) = direct_fixture();
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(repo.0.join("package.json"), r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#).unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'\n[release-commands.after-publication]\nargv = ['git', 'rev-parse', '--verify', 'missing-ref']\n").unwrap();
+        repo.git(&["add", "package.json", "bumpthis.toml"]);
+        repo.commit("chore: configure publication");
+        if !after_package {
+            fs::write(repo.0.join("fail-widget"), "").unwrap();
+        }
+        let run = || release_with(&repo, &path, &["--direct", "--forge", "bitbucket"]);
+        let first = run();
+        assert!(!first.status.success(), "{first:?}");
+        let release = repo.git(&["rev-parse", "bumpthis/pending/main"]);
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), release);
+        let uploads = || fs::read_to_string(repo.0.join("uploads")).unwrap_or_default();
+        assert_eq!(uploads(), if after_package { "widget\n" } else { "" });
+
+        repo.git(&["reset", "--hard", "main^"]);
+        if after_package {
+            // The registry can be the only remaining publication record.
+            repo.git(&["tag", "-d", "v0.1.0"]);
+        } else {
+            fs::remove_file(repo.0.join("fail-widget")).unwrap();
+            repo.commit("fix: replacement history");
+        }
+        let refs = repo.git(&["show-ref"]);
+        let retry = run();
+        assert!(!retry.status.success(), "{retry:?}");
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert!(
+            String::from_utf8_lossy(&retry.stderr).contains("outside the target"),
+            "{retry:?}"
+        );
+        assert_eq!(uploads(), if after_package { "widget\n" } else { "" });
+    }
+
+    #[test]
     fn direct_dry_run_previews_change_file_and_recovery_branch_writes() {
         let (repo, path) = direct_fixture();
         let change = repo.0.join(".changeset/widget.md");
@@ -435,7 +482,11 @@ test -e "$1/allow-after"
     #[test]
     fn direct_release_recovers_the_older_plan_before_preparing_new_changes() {
         let (repo, path) = direct_fixture();
-        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'").unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "[publish]\n'.' = 'npm'\n[notifications]\nteam = 'slack'",
+        )
+        .unwrap();
         fs::write(repo.0.join("package.json"), r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#).unwrap();
         repo.git(&["add", "bumpthis.toml", "package.json"]);
         repo.commit("chore: configure package publishing");
@@ -463,6 +514,9 @@ test -e "$1/allow-after"
         fs::remove_file(repo.0.join("fail-widget")).unwrap();
         let retry = release_with(&repo, &path, &["--direct"]);
         assert!(retry.status.success(), "{retry:?}");
+        let report = String::from_utf8_lossy(&retry.stderr);
+        assert!(report.contains("Notification team: skipped"), "{report}");
+        assert!(!report.contains("--resend"), "{report}");
         assert_eq!(repo.git(&["rev-parse", "main"]), later);
         assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), release_commit);
         assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0");

@@ -437,12 +437,12 @@ fn publish(
 ) -> Result<(), Diagnostic> {
     let (notifications, urls) = release.publish_forge(client)?;
     if !json {
-        notifications.print();
+        notifications.print(release.number.is_some());
     }
     if client.bitbucket_cloud().is_none() && release.resend.is_empty() {
         registry::publish(&release.repo, &release.packages, true).inspect_err(|_| {
             if json {
-                notifications.print();
+                notifications.print(release.number.is_some());
             }
         })?;
     }

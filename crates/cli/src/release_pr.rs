@@ -347,22 +347,23 @@ pub(crate) fn reconcile(
                         preview,
                     );
                 }
-                Some(PendingDirect::Prepared(repo)) => {
+                Some(PendingDirect::Unlanded(repo)) => {
                     let release = crate::release::direct::load(client.as_ref(), &base, repo)?;
-                    if let Some(plan) = preview {
-                        plan.add(
-                            crate::dry_run::State::Planned,
-                            "Push pending release commit to the target branch",
-                        );
-                        return release.preview_new_commit(client.as_ref(), plan);
+                    release.check_unlanded(client.as_ref())?;
+                    if release.repo.parent == snapshot.target {
+                        if let Some(plan) = preview {
+                            plan.add(
+                                crate::dry_run::State::Planned,
+                                "Push pending release commit to the target branch",
+                            );
+                            return release.preview_new_commit(client.as_ref(), plan);
+                        }
+                        release.check_direct_publication(client.as_ref())?;
+                        remote
+                            .land_direct(&snapshot, &release.repo)
+                            .map_err(forge_error)?;
+                        return release.publish_direct(client.as_ref(), json);
                     }
-                    release.check_direct_publication(client.as_ref())?;
-                    remote
-                        .land_direct(&snapshot, &release.repo)
-                        .map_err(forge_error)?;
-                    return release.publish_direct(client.as_ref(), json);
-                }
-                Some(PendingDirect::Stale(oid)) => {
                     if let Some(plan) = preview.as_deref_mut() {
                         plan.add(
                             crate::dry_run::State::Planned,
@@ -370,7 +371,7 @@ pub(crate) fn reconcile(
                         );
                     } else {
                         remote
-                            .remove_pending(&base, snapshot.path(), &oid)
+                            .remove_pending(&base, snapshot.path(), &release.repo.commit)
                             .map_err(forge_error)?;
                         continue;
                     }
