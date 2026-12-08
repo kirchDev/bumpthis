@@ -376,6 +376,9 @@ impl GitHub {
 }
 
 impl crate::ReleasePulls for GitHub {
+    fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
+        Ok(crate::ReleaseComments::GitHub(self))
+    }
     fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
         Ok(crate::Discussion {
             api: &self.api,

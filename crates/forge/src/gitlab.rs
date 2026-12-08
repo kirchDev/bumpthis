@@ -435,6 +435,9 @@ struct RepositoryBranch {
 }
 
 impl crate::ReleasePulls for GitLab {
+    fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
+        Ok(crate::ReleaseComments::GitLab(self, self.project()?.id))
+    }
     fn package_registry(&self) -> Option<&GitLab> {
         Some(self)
     }

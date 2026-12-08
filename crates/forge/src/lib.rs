@@ -57,7 +57,9 @@
 //! clone URL. The token must permit those operations.
 mod bitbucket;
 mod discussion;
+mod release_comments;
 pub use discussion::{Comment, Discussion};
+pub use release_comments::{ReleaseComments, ReleasedItem};
 mod transfer;
 pub use transfer::artifact_sha256;
 mod drafts;
@@ -263,6 +265,9 @@ pub trait ReleasePulls: Forge {
         _prerelease: bool,
     ) -> Result<bool, Error> {
         Err(Error::Unsupported(Capability::ReleaseLookup))
+    }
+    fn release_comments(&self) -> Result<ReleaseComments<'_>, Error> {
+        Err(Error::Invalid("Release comments require GitHub or GitLab"))
     }
     fn discussion(&self, _number: u64) -> Result<Discussion<'_>, Error> {
         Err(Error::Unsupported(Capability::PullRequestMetadata))
