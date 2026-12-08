@@ -55,6 +55,7 @@ fn changelog(root: &Path, rev: &str, path: &str) -> Result<String, Diagnostic> {
 
 #[derive(Eq, PartialEq)]
 struct Section {
+    path: String,
     date: String,
     version: ReleaseVersion,
     markdown: String,
@@ -155,6 +156,7 @@ fn sections(
                 .insert(
                     name.to_owned(),
                     Section {
+                        path: path.clone(),
                         date,
                         version,
                         markdown: section.to_owned(),
@@ -217,6 +219,16 @@ fn publications(
     let root = snapshot.path();
     // Discovery and tag formats come from the release PR's original base.
     let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
+    if client.bitbucket_cloud().is_some()
+        && (config.draft
+            || config.components.values().any(|c| c.draft)
+            || config.attachments.values().any(|files| !files.is_empty())
+            || !config.verification.artifacts.is_empty())
+    {
+        return Err(invalid(
+            "Bitbucket Cloud releases do not support drafts or attachments.",
+        ));
+    }
     let sections = sections(snapshot, &config)?;
     let groups = release_plan(&config, |name| {
         sections.get(name).map(|s| s.version.as_str())
@@ -387,8 +399,8 @@ pub fn run(
     if !json {
         notifications.print();
     }
-    if release.resend.is_empty() {
-        registry::publish(&release.repo, &release.packages).inspect_err(|_| {
+    if client.bitbucket_cloud().is_none() && release.resend.is_empty() {
+        registry::publish(&release.repo, &release.packages, true).inspect_err(|_| {
             if json {
                 notifications.print();
             }
@@ -433,7 +445,14 @@ impl VerifiedRelease {
         resend: Vec<String>,
     ) -> Result<Self, Diagnostic> {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
-        let required: &[_] = if resend.is_empty() {
+        let required: &[_] = if client.bitbucket_cloud().is_some() {
+            if promote.is_some() {
+                return Err(invalid(
+                    "Bitbucket Cloud releases do not support promotion.",
+                ));
+            }
+            &[PullRequestMetadata, Capability::TagCreate]
+        } else if resend.is_empty() {
             &[PullRequestMetadata, ReleaseLookup, ReleaseCreate]
         } else {
             &[PullRequestMetadata, ReleaseLookup]
@@ -445,6 +464,11 @@ impl VerifiedRelease {
             .map_err(forge_error)?
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
+        if client.bitbucket_cloud().is_some() && repo.promotion.is_some() {
+            return Err(invalid(
+                "Bitbucket Cloud releases do not support promotion.",
+            ));
+        }
         let Publications {
             verification,
             releases,
@@ -522,6 +546,9 @@ impl VerifiedRelease {
             if !record.draft {
                 records.push((&publication.tag, record));
             }
+        }
+        if client.bitbucket_cloud().is_some() {
+            registry::publish(&self.repo, &self.packages, mode == PublicationMode::Publish)?;
         }
         Ok(notifications::dispatch(
             &self.notifications,

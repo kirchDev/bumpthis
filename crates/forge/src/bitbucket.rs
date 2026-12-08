@@ -134,9 +134,13 @@ struct Source {
     commit: Commit,
 }
 
-impl Source {
-    fn object_id(&self, api: &Rest) -> Result<ObjectId, Error> {
-        let hash = &self.commit.hash;
+impl Commit {
+    fn object_id(
+        &self,
+        api: &Rest,
+        repository: Option<&CloudRepository>,
+    ) -> Result<ObjectId, Error> {
+        let hash = &self.hash;
         if let Ok(oid) = ObjectId::new(hash) {
             return Ok(oid);
         }
@@ -144,7 +148,7 @@ impl Source {
         if !(7..40).contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::InvalidResponse);
         }
-        let source = self.repository.as_ref().ok_or(Error::InvalidResponse)?;
+        let source = repository.ok_or(Error::InvalidResponse)?;
         let repo = Repository::new("bitbucket.org", &source.full_name)?;
         if repo.project.split('/').count() != 2 {
             return Err(Error::InvalidResponse);
@@ -171,6 +175,7 @@ struct CloudPull {
     title: String,
     description: Option<String>,
     state: String,
+    merge_commit: Option<Commit>,
     source: Source,
     destination: Destination,
 }
@@ -180,14 +185,16 @@ impl CloudPull {
         self.state == "OPEN"
             && self.source.branch.name == head.as_str()
             && self.destination.branch.name == base.as_str()
-            && [
-                self.source.repository.as_ref(),
-                self.destination.repository.as_ref(),
-            ]
-            .into_iter()
-            .all(|side| {
-                side.is_some_and(|r| r.full_name.eq_ignore_ascii_case(repository.project()))
-            })
+            && self.same_repository(repository)
+    }
+
+    fn same_repository(&self, repository: &Repository) -> bool {
+        [
+            self.source.repository.as_ref(),
+            self.destination.repository.as_ref(),
+        ]
+        .into_iter()
+        .all(|side| side.is_some_and(|r| r.full_name.eq_ignore_ascii_case(repository.project())))
     }
 
     fn metadata(self, api: &Rest) -> Result<PullRequest, Error> {
@@ -203,7 +210,10 @@ impl CloudPull {
             body: self.description.unwrap_or_default(),
             state: state.into(),
             merged,
-            head_oid: self.source.object_id(api)?,
+            head_oid: self
+                .source
+                .commit
+                .object_id(api, self.source.repository.as_ref())?,
             head: self.source.branch.name,
             base: self.destination.branch.name,
         })
@@ -211,6 +221,11 @@ impl CloudPull {
 }
 
 impl BitbucketCloud {
+    pub fn changelog_url(&self, commit: &ObjectId, path: &str) -> String {
+        let path = path.split('/').map(encode).collect::<Vec<_>>().join("/");
+        format!("https://{}/src/{}/{path}", self.repository, commit.as_str())
+    }
+
     fn create_managed_pull(
         &self,
         head: &Branch,
@@ -324,6 +339,32 @@ impl Forge for BitbucketCloud {
 }
 
 impl crate::ReleasePulls for BitbucketCloud {
+    fn bitbucket_cloud(&self) -> Option<&Self> {
+        Some(self)
+    }
+
+    fn merged_pull(&self, number: u64, base: &Branch) -> Result<crate::MergedPull, Error> {
+        let pr: CloudPull = self
+            .api
+            .request("GET", &format!("/pullrequests/{number}"), None)?;
+        if !pr.same_repository(&self.repository) {
+            return Err(Error::Invalid(
+                "Release pull request must belong to this repository",
+            ));
+        }
+        let integrated = pr
+            .merge_commit
+            .as_ref()
+            .map(|commit| commit.object_id(&self.api, pr.destination.repository.as_ref()))
+            .transpose()?;
+        crate::MergedPull::verified(
+            pr.metadata(&self.api)?,
+            number,
+            base,
+            integrated.map(|id| id.as_str().to_owned()),
+        )
+    }
+
     fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
         Ok(crate::Discussion {
             api: &self.api,
