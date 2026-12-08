@@ -66,7 +66,12 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
     if !preview.config.plugins.is_empty() {
         let root = bumpthis_git::worktree_root(&args.path)?;
         for (name, plugin) in &preview.config.plugins {
-            match plugin.verified_bytes(name, &root, None) {
+            let verified = if plugin.kind == bumpthis_config::plugins::PluginKind::CommitRules {
+                preview.config.commit_rules().map(drop)
+            } else {
+                plugin.verified_bytes(name, &root, None).map(drop)
+            };
+            match verified {
                 Ok(_) => report.information.push(format!("Plugin {name} verified.")),
                 Err(error) => report.findings.push(error),
             }
@@ -151,6 +156,14 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
             ) =>
         {
             report.findings.push(finding);
+        }
+        Err(finding) if finding.code.starts_with("plugin.") => {
+            if !report.findings.contains(&finding) {
+                report.findings.push(finding);
+            }
+            report
+                .unavailable
+                .push("Version prediction requires a working commit rule plugin.");
         }
         Err(mut finding)
             if matches!(
