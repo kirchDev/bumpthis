@@ -219,7 +219,9 @@ fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
         report,
         options,
         |id| {
-            if overrides.replacements.contains_key(id) {
+            if overrides.replacements.contains_key(id)
+                || prediction.state.corrections.corrected.contains(id)
+            {
                 None
             } else {
                 pulls.entry(id)
@@ -256,7 +258,9 @@ fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
         },
     );
     for entry in &mut entries {
-        if overrides.replacements.contains_key(entry.id) {
+        if overrides.replacements.contains_key(entry.id)
+            || prediction.state.corrections.corrected.contains(entry.id)
+        {
             entry.pull_request = pulls.entry(entry.id).map(|(number, _)| number);
         }
     }
