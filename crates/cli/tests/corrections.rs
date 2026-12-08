@@ -168,3 +168,23 @@ fn superseded_malformed_replacement_no_longer_blocks_release() {
     correct(&repo, &target, "fix: accurate");
     assert_eq!(data(&repo, "next", &[])["nextVersion"], "1.0.1");
 }
+
+#[test]
+fn correcting_a_pending_revert_keeps_the_original_change_cancelled() {
+    let repo = base();
+    std::fs::write(repo.0.join("feature"), "wrong").unwrap();
+    repo.git(&["add", "feature"]);
+    repo.commit("feat: wrong");
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    let revert = repo.git(&["rev-parse", "HEAD"]);
+    correct(&repo, &revert, "drop");
+    let dropped = data(&repo, "changelog", &[]);
+    assert!(dropped["nextVersion"].is_null());
+    assert_eq!(dropped["entries"], serde_json::json!([]));
+
+    correct(&repo, &revert, "fix: accurate summary");
+    let replaced = data(&repo, "changelog", &[]);
+    assert_eq!(replaced["nextVersion"], "1.0.1");
+    assert_eq!(replaced["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(replaced["entries"][0]["subject"], "accurate summary");
+}

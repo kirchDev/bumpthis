@@ -109,6 +109,8 @@ pub(crate) fn preview(
     let mut after = BTreeSet::new();
     let mut proposal = BTreeSet::new();
     let mut history = component_history(&args.path, config)?;
+    let is_correction = bumpthis_core::overrides::trailer(message, "Bumpthis-Corrects").is_some();
+    let path_owners = history.affected_roots(paths.unwrap_or_default());
     let proposals = affected_history(args, config, &mut history, message, paths, line.as_ref())?;
     let last: BTreeMap<_, _> = proposals
         .iter()
@@ -134,6 +136,7 @@ pub(crate) fn preview(
         let current =
             Prediction::from_state(state, config, component, &Default::default(), family)?;
         let forced_before = current.overrides.forced.is_some();
+        let mut touched = change.is_some();
         let (after_version, bump, forced_after) = if let Some(change) = change {
             let template = component.map_or(&config.tag_template, |c| &c.tag_template);
             let format = TagFormat::for_component(component.map(|_| name), Some(template))?;
@@ -143,6 +146,16 @@ pub(crate) fn preview(
                 line.as_ref(),
                 Some((message, change)),
             )?;
+            if is_correction {
+                let owns_path = component.map_or_else(
+                    || paths.is_some_and(|paths| !paths.is_empty()),
+                    |component| path_owners.contains(&component.path),
+                );
+                // A correction can change release text without moving the version.
+                touched = owns_path
+                    || current.state.corrections.contributing_sources
+                        != state.corrections.contributing_sources;
+            }
             let projected =
                 Prediction::from_state(state, config, component, &Default::default(), family)?;
             let bump = projected
@@ -176,7 +189,7 @@ pub(crate) fn preview(
         forecasts.insert(
             name,
             Forecast {
-                touched: change.is_some(),
+                touched,
                 baseline,
                 impact,
                 patch,

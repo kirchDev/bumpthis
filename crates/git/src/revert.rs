@@ -169,6 +169,12 @@ impl ReleaseState {
                     HistoryEffect::IgnoredMerge
                 }
                 _ => match &c.revert {
+                    Some(target) if self.corrections.replaces(&c.id) => {
+                        HistoryEffect::CorrectedRevert {
+                            target: target.clone(),
+                            dropped: c.kind == CommitKind::OverrideOnly,
+                        }
+                    }
                     Some(RevertTarget::Released(id)) if c.kind == CommitKind::OverrideOnly => {
                         HistoryEffect::ReleasedRevertOverrideOnly(id.clone())
                     }

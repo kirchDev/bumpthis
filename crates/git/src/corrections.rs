@@ -170,6 +170,10 @@ impl Corrections {
         Ok(result)
     }
 
+    pub(super) fn replaces(&self, id: &str) -> bool {
+        self.targets.contains_key(id)
+    }
+
     pub(super) fn named(&self, id: &str, component: &str) -> Option<bool> {
         let names = &self.replacements[self.targets.get(id)?].components;
         (!names.is_empty()).then(|| names.contains(component))
@@ -217,7 +221,6 @@ impl Corrections {
                 c.id, c.subject, replacement.header
             ));
             c.release_as = None;
-            c.revert = None;
             if belongs
                 && replacement.header != "drop"
                 && !self.cancelled.contains(&c.id)
