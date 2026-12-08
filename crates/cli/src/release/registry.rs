@@ -4,8 +4,8 @@ mod preview;
 mod trusted;
 
 use bumpthis_config::{Config, Registry, dependencies_at_revision, version_files::package_name};
-use bumpthis_core::Diagnostic;
-use bumpthis_core::ReleaseVersion;
+use bumpthis_core::{Diagnostic, ReleaseVersion};
+use bumpthis_forge::IntegratedRelease;
 
 use std::{
     collections::BTreeMap,
@@ -134,7 +134,15 @@ impl Package {
     }
 }
 
-pub(super) fn publish(root: &Path, packages: &[Package]) -> Result<(), Diagnostic> {
+pub(super) fn publish(repo: &IntegratedRelease, packages: &[Package]) -> Result<(), Diagnostic> {
+    if packages.is_empty() {
+        return Ok(());
+    }
+    repo.checkout().map_err(crate::release_pr::forge_error)?;
+    publish_checkout(repo.path(), packages)
+}
+
+pub(super) fn publish_checkout(root: &Path, packages: &[Package]) -> Result<(), Diagnostic> {
     if packages.is_empty() {
         return Ok(());
     }

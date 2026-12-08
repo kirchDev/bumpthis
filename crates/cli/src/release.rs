@@ -397,9 +397,8 @@ pub fn run(
     if !json {
         notifications.print();
     }
-    if release.resend.is_empty() && !release.packages.is_empty() {
-        release.repo.checkout().map_err(forge_error)?;
-        registry::publish(release.repo.path(), &release.packages).inspect_err(|_| {
+    if release.resend.is_empty() {
+        registry::publish(&release.repo, &release.packages).inspect_err(|_| {
             if json {
                 notifications.print();
             }
