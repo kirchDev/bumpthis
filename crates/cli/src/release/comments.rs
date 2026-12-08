@@ -21,6 +21,10 @@ impl Mode<'_> {
     }
 }
 
+pub(super) fn usable_link(url: Option<&str>) -> Option<&str> {
+    url.filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+}
+
 pub(super) fn run(
     release: &VerifiedRelease,
     client: &dyn ReleasePulls,
@@ -50,15 +54,12 @@ pub(super) fn run(
         let entry = match &mode {
             Mode::Preview(_) => label,
             Mode::Publish(urls) => {
-                let url = urls[index]
-                    .as_deref()
-                    .filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "Missing release link for {}.",
-                            publication.tag.as_str()
-                        ))
-                    })?;
+                let url = usable_link(urls[index].as_deref()).ok_or_else(|| {
+                    invalid(format!(
+                        "Missing release link for {}.",
+                        publication.tag.as_str()
+                    ))
+                })?;
                 format!("{label} — {url}")
             }
         };

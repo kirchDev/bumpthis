@@ -8,6 +8,11 @@ use bumpthis_core::Diagnostic;
 use bumpthis_forge::{Branch, IntegratedRelease, ReleasePulls};
 use std::path::PathBuf;
 
+pub(super) struct PublicRelease {
+    pending: bool,
+    missing_link: bool,
+}
+
 pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
@@ -41,6 +46,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
     }
     let mut last_public_pending = None;
     let mut public_releases = 0;
+    let mut missing_link = None;
     for item in &release.releases {
         let outcome = publication(
             client.as_ref(),
@@ -51,9 +57,12 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
             plan,
         );
         match outcome {
-            Ok(Some(pending)) => {
+            Ok(Some(public)) => {
                 public_releases += 1;
-                last_public_pending = Some(pending);
+                last_public_pending = Some(public.pending);
+                if public.missing_link {
+                    missing_link.get_or_insert(item.tag.as_str());
+                }
             }
             Ok(None) => (),
             Err(err) => plan.add(
@@ -91,17 +100,22 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         for package in &release.packages {
             package.preview(&release.repo, plan);
         }
-        if release.should_comment(public_releases)
-            && let Err(err) = super::comments::run(
+        if release.should_comment(public_releases) {
+            if let Some(tag) = missing_link {
+                plan.add(
+                    State::Done,
+                    format!("Skip release comments: Missing release link for {tag}."),
+                );
+            } else if let Err(err) = super::comments::run(
                 &release,
                 client.as_ref(),
                 super::comments::Mode::Preview(plan),
-            )
-        {
-            plan.add(
-                State::NotVerifiable,
-                format!("Release comments: {}", err.message),
-            );
+            ) {
+                plan.add(
+                    State::NotVerifiable,
+                    format!("Release comments: {}", err.message),
+                );
+            }
         }
         plan.add(State::NotVerifiable, "Forge write permissions");
     }
@@ -115,7 +129,7 @@ pub(super) fn publication(
     policy: &Verification,
     verify_only: bool,
     plan: &mut Plan,
-) -> Result<Option<bool>, Diagnostic> {
+) -> Result<Option<PublicRelease>, Diagnostic> {
     let tag = item.tag.as_str();
     let state = |exists: bool| {
         if !exists && verify_only {
@@ -184,7 +198,7 @@ pub(super) fn publication(
     let prerelease = item.section.version.candidate_base().is_some();
     let artifacts = policy.artifacts.get(&item.name);
     if !item.draft && artifacts.is_none() && (item.attachments.is_empty() || registry.is_some()) {
-        let exists = client
+        let record = client
             .inspect_release(&item.tag, &repo.commit, item.text(), prerelease)
             .map_err(forge_error)?;
         let mut action = format!("Forge release {tag}: {}", item.title);
@@ -194,8 +208,12 @@ pub(super) fn publication(
                 item.attachments.join(", ")
             ));
         }
-        plan.add(state(exists), action);
-        return Ok(Some(!exists));
+        plan.add(state(record.is_some()), action);
+        return Ok(Some(PublicRelease {
+            pending: record.is_none(),
+            missing_link: record
+                .is_some_and(|r| super::comments::usable_link(r.notes_url.as_deref()).is_none()),
+        }));
     }
     Plan::capabilities(
         client,
@@ -303,5 +321,9 @@ pub(super) fn publication(
             }
         ),
     );
-    Ok((!keep_draft).then_some(!public))
+    Ok((!keep_draft).then(|| PublicRelease {
+        pending: !public,
+        missing_link: record
+            .is_some_and(|r| super::comments::usable_link(r.html_url.as_deref()).is_none()),
+    }))
 }

@@ -263,7 +263,7 @@ pub trait ReleasePulls: Forge {
         _target: &ObjectId,
         _text: ReleaseText<'_>,
         _prerelease: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<Release>, Error> {
         Err(Error::Unsupported(Capability::ReleaseLookup))
     }
     fn release_comments(&self) -> Result<ReleaseComments<'_>, Error> {

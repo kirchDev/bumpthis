@@ -479,8 +479,8 @@ impl crate::ReleasePulls for GitLab {
         target: &ObjectId,
         text: crate::ReleaseText<'_>,
         prerelease: bool,
-    ) -> Result<bool, Error> {
-        crate::publication::inspect(self, tag, target, text, prerelease).map(|r| r.is_some())
+    ) -> Result<Option<Release>, Error> {
+        crate::publication::inspect(self, tag, target, text, prerelease)
     }
 
     fn reconcile_version(
