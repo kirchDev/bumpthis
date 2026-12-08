@@ -21,9 +21,14 @@ pub struct InitPlan {
 
 impl InitPlan {
     pub fn prepare(directory: &Path, source: Option<&str>) -> Result<Self, Diagnostic> {
-        let root = worktree_root(directory)?
-            .canonicalize()
-            .map_err(|e| write_error(directory, e))?;
+        let root = worktree_root(directory)?;
+        // On Windows, `canonicalize` returns a verbatim path that many programs cannot open.
+        let root = if cfg!(windows) {
+            std::path::absolute(root)
+        } else {
+            root.canonicalize()
+        }
+        .map_err(|e| write_error(directory, e))?;
         let original = working_files(&root, &NAMES)?;
         let name = match original.first_key_value() {
             None => NAMES[0],

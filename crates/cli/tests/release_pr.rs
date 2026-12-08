@@ -2558,16 +2558,12 @@ echo again >> '{0}'
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
         builder.create(&home).unwrap();
-        // Git for Windows ships an MSYS GnuPG that expects a POSIX GNUPGHOME.
+        // Git for Windows ships an MSYS GnuPG that expects a POSIX GNUPGHOME. Name the drive:
+        // cygpath returns /tmp, which MSYS processes can map to different directories.
         #[cfg(windows)]
         let home = {
-            let cygpath = std::env::split_paths(&path)
-                .map(|dir| dir.join("cygpath.exe"))
-                .find(|exe| exe.is_file())
-                .unwrap();
-            let out = Command::new(cygpath).arg("-u").arg(home).output().unwrap();
-            assert!(out.status.success(), "{out:?}");
-            String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+            let (drive, dir) = home.to_str().unwrap().split_once(':').unwrap();
+            format!("/{}{}", drive.to_lowercase(), dir.replace('\\', "/"))
         };
         #[cfg(not(windows))]
         let home = home.to_str().unwrap().to_owned();
