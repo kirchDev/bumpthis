@@ -128,3 +128,43 @@ fn moves_component_ownership_and_reports_released_or_unknown_targets() {
         "{text}"
     );
 }
+
+#[test]
+fn dropping_an_outer_merge_removes_its_nested_branch() {
+    let repo = base();
+    repo.git(&["switch", "-qc", "delivery"]);
+    repo.commit("feat: first");
+    repo.git(&["switch", "-qc", "nested"]);
+    repo.commit("feat!: nested thing");
+    repo.git(&["switch", "-q", "delivery"]);
+    repo.git(&["merge", "--no-ff", "-qm", "merge nested", "nested"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "--no-ff", "-qm", "merge delivery", "delivery"]);
+    let outer = repo.git(&["rev-parse", "HEAD"]);
+    correct(&repo, &format!("pr {outer}"), "drop");
+    assert_eq!(data(&repo, "next", &[])["pending"], false);
+}
+
+#[test]
+fn correcting_a_revert_replaces_its_bump() {
+    let repo = base();
+    std::fs::write(repo.0.join("feature"), "shipped").unwrap();
+    repo.git(&["add", "feature"]);
+    repo.commit("feat: shipped");
+    repo.git(&["tag", "v1.1.0"]);
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    let reverted = repo.git(&["rev-parse", "HEAD"]);
+    correct(&repo, &reverted, "feat: new capability");
+    assert_eq!(data(&repo, "next", &[])["nextVersion"], "1.2.0");
+}
+
+#[test]
+fn superseded_malformed_replacement_no_longer_blocks_release() {
+    let repo = base();
+    repo.commit("feat: wrong");
+    let target = repo.git(&["rev-parse", "HEAD"]);
+    correct(&repo, &target, "bad header");
+    assert!(!repo.run("next", &[]).status.success());
+    correct(&repo, &target, "fix: accurate");
+    assert_eq!(data(&repo, "next", &[])["nextVersion"], "1.0.1");
+}

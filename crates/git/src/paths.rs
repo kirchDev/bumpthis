@@ -73,7 +73,7 @@ impl<'a> ProposedChange<'a> {
         ordinary: bool,
     ) -> Option<Self> {
         let release_as = bumpthis_core::overrides::release_as_for(message, component, owns_path);
-        if !ordinary && release_as.is_none() {
+        if !ordinary && release_as.is_none() && crate::corrections::target(message).is_none() {
             return None;
         }
         let kind = if ordinary {
@@ -100,6 +100,7 @@ pub(super) fn attribute_root_footers(
                     .map(str::to_owned);
         }
         if commit.release_as.is_some()
+            || crate::corrections::target(&commit.message).is_some()
             || crate::revert::targets_footer(commit.revert.as_ref(), &state.footer_commits)
         {
             state.footer_commits.insert(commit.id.clone());
@@ -195,13 +196,43 @@ impl<'a> ComponentHistory<'a> {
         root: &Path,
         line: Option<&VersionLine>,
     ) -> Result<ReleaseState, Error> {
-        let mut state = read_range(self.directory, format, line, &self.history, &self.tags)?;
-        self.ownership.retain(
-            &mut state,
+        self.read_with_proposal(format, Some(root), line, None)
+    }
+
+    /// Resolve the complete range with the optional child of HEAD before applying
+    /// path ownership. The caller has already attributed the child's proposed paths.
+    pub fn read_with_proposal(
+        &mut self,
+        format: &TagFormat,
+        root: Option<&Path>,
+        line: Option<&VersionLine>,
+        proposal: Option<(&str, ProposedChange<'_>)>,
+    ) -> Result<ReleaseState, Error> {
+        let mut state = read_range(
             self.directory,
-            root,
-            format.component.as_deref(),
+            format,
+            line,
+            &self.history,
+            &self.tags,
+            proposal,
         )?;
+        let child = proposal.and_then(|_| state.commits.pop());
+        if let Some(root) = root {
+            self.ownership.retain(
+                &mut state,
+                self.directory,
+                root,
+                format.component.as_deref(),
+            )?;
+        } else {
+            crate::merges::classify(self.directory, &mut state.commits)?;
+            attribute_root_footers(
+                self.directory,
+                &mut state,
+                format.component.as_deref().unwrap_or("."),
+            )?;
+        }
+        state.commits.extend(child);
         state.corrections.apply(
             &mut state.commits,
             format.component.as_deref().unwrap_or("."),

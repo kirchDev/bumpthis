@@ -34,9 +34,9 @@ fn invalid(id: &str, message: String) -> Error {
         .at(bumpthis_core::Location::Commit(id.into()))
 }
 
-fn ancestors<'a>(commit: &'a Commit, history: &'a History) -> HashSet<&'a str> {
+fn reachable<'a>(roots: &'a [String], history: &'a History) -> HashSet<&'a str> {
     let mut seen = HashSet::new();
-    let mut stack = commit.parents.iter().collect::<Vec<_>>();
+    let mut stack = roots.iter().collect::<Vec<_>>();
     while let Some(id) = stack.pop() {
         if seen.insert(id.as_str())
             && let Some(parent) = history.graph.get(id)
@@ -71,7 +71,7 @@ impl Corrections {
             }
             let pr = reference.strip_prefix("pr ");
             let id = pr.unwrap_or(reference);
-            let ancestors = ancestors(c, history);
+            let ancestors = reachable(&c.parents, history);
             if !history.graph.contains_key(id) || !ancestors.contains(id) {
                 result.findings.push(invalid(
                     &c.id,
@@ -94,12 +94,6 @@ impl Corrections {
                 continue;
             }
             let header = trailer(&c.message, "Bumpthis-Replacement").unwrap_or("");
-            if header != "drop" && bumpthis_core::parse(header).is_err() {
-                return Err(invalid(
-                    &c.id,
-                    format!("Invalid replacement '{header}' in {}.", c.id),
-                ));
-            }
             let replacement = Replacement {
                 header: header.into(),
                 components: trailers(&c.message, "Release-Component")
@@ -120,9 +114,16 @@ impl Corrections {
                         ),
                     ));
                 }
+                let parents = &history.graph[id].parents;
+                let mut introduced = HashSet::new();
+                if parents.len() > 1 {
+                    introduced = reachable(&parents[1..], history);
+                    let base = reachable(&parents[..1], history);
+                    introduced.retain(|member| !base.contains(member));
+                }
                 for member in &state.commits {
                     if member.id != id
-                        && (state.pull_requests.introducing_merge(&member.id) == Some(id)
+                        && (introduced.contains(member.id.as_str())
                             || number.is_some()
                                 && state.pull_requests.entry(&member.id).map(|p| p.0) == number)
                     {
@@ -156,6 +157,13 @@ impl Corrections {
                         ),
                     ));
                 }
+            }
+            let header = &result.replacements[first].header;
+            if header != "drop" && bumpthis_core::parse(header).is_err() {
+                return Err(invalid(
+                    first,
+                    format!("Invalid replacement '{header}' in {first}."),
+                ));
             }
             result.targets.insert(id, first.clone());
         }
@@ -209,6 +217,7 @@ impl Corrections {
                 c.id, c.subject, replacement.header
             ));
             c.release_as = None;
+            c.revert = None;
             if belongs
                 && replacement.header != "drop"
                 && !self.cancelled.contains(&c.id)

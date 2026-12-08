@@ -753,3 +753,26 @@ fn merge_footer_applies_to_the_delivered_paths_and_named_components() {
         );
     }
 }
+
+#[test]
+fn forecasts_the_same_correction_and_rollback_as_committed_history() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.commit("feat: wrong");
+    let original = repo.git(&["rev-parse", "HEAD"]);
+    let correction = format!(
+        "chore: correct\n\nBumpthis-Corrects: {original}\nBumpthis-Replacement: fix: right"
+    );
+    for (message, expected) in [(Some(correction), "1.0.1"), (None, "1.1.0")] {
+        let message =
+            message.unwrap_or_else(|| format!("revert: {}", repo.git(&["rev-parse", "HEAD"])));
+        let projected = impact(&repo, &message, &["src/main.rs"]);
+        repo.commit(&message);
+        assert_eq!(projected[0]["afterNextVersion"], expected);
+        assert_eq!(
+            projected[0]["afterNextVersion"],
+            data(&repo, "next")["nextVersion"]
+        );
+    }
+}

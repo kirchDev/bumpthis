@@ -720,14 +720,7 @@ pub fn read_release_state_in_line(
     format: &TagFormat,
     line: Option<&VersionLine>,
 ) -> Result<ReleaseState, Error> {
-    let mut state = read_range(path, format, line, &history(path)?, &tag_refs(path)?)?;
-    merges::classify(path, &mut state.commits)?;
-    paths::attribute_root_footers(path, &mut state, format.component.as_deref().unwrap_or("."))?;
-    state.corrections.apply(
-        &mut state.commits,
-        format.component.as_deref().unwrap_or("."),
-    );
-    Ok(state)
+    ComponentHistory::new(path, [])?.read_with_proposal(format, None, line, None)
 }
 
 fn read_range(
@@ -736,6 +729,7 @@ fn read_range(
     line: Option<&VersionLine>,
     history: &History,
     tags: &[u8],
+    proposal: Option<(&str, ProposedChange<'_>)>,
 ) -> Result<ReleaseState, Error> {
     let graph = &history.graph;
     let (tags, released) = checked_baseline(path, format, line, graph, tags)?;
@@ -760,6 +754,9 @@ fn read_range(
         version_tags: tags.reachable,
         commits,
     };
+    if let Some((message, change)) = proposal {
+        state.propose_change(path, message, change)?;
+    }
     state.corrections = corrections::Corrections::resolve(&state, history, &released)?;
     Ok(state)
 }
