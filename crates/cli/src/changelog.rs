@@ -1,7 +1,7 @@
 use bumpthis_core::{
     Diagnostic,
     changelog::{
-        Changelog, EntryDetails, IssueLink, changelog_entries, default_markdown, render_template,
+        Changelog, ChangelogEntry, EntryDetails, IssueLink, changelog_entries, render_entries,
     },
 };
 use serde_json::{Value, json};
@@ -195,12 +195,16 @@ pub(super) fn notes<'a>(
     prediction: &'a Prediction,
     heading: Option<&str>,
 ) -> Result<Changelog<'a, String>, Diagnostic> {
-    let Some(heading) = heading else {
-        return Ok(Changelog {
-            markdown: "No release pending.\n".into(),
-            entries: Vec::new(),
-        });
-    };
+    render_entries(
+        heading,
+        &prediction.changelog,
+        &prediction.updated_dependencies,
+        &prediction.overrides.notes,
+        || entries(prediction),
+    )
+}
+
+fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
     let pulls = &prediction.state.pull_requests;
     let overrides = &prediction.overrides;
     let report = overrides.rendered.as_ref().unwrap_or(&prediction.report);
@@ -256,31 +260,7 @@ pub(super) fn notes<'a>(
             entry.pull_request = pulls.entry(entry.id).map(|(number, _)| number);
         }
     }
-    let markdown = if let Some(source) = &options.changelog_template {
-        render_template(
-            source,
-            heading,
-            &entries,
-            &prediction.updated_dependencies,
-            &overrides.notes,
-        )?
-    } else {
-        let mut markdown = default_markdown(heading, &entries);
-        // Without changes of its own, the component releases for its dependencies.
-        if entries.is_empty() && !prediction.updated_dependencies.is_empty() {
-            markdown.push_str("\n## Dependencies\n\n");
-            for (name, version) in &prediction.updated_dependencies {
-                markdown.push_str(&format!("- update {name} to {version}\n"));
-            }
-        }
-        for note in &overrides.notes {
-            markdown.push('\n');
-            markdown.push_str(note);
-            markdown.push('\n');
-        }
-        markdown
-    };
-    Ok(Changelog { markdown, entries })
+    entries
 }
 
 fn preview(prediction: &Prediction) -> Result<Changelog<'_, String>, Diagnostic> {
