@@ -60,6 +60,8 @@ mod discussion;
 mod release_comments;
 pub use discussion::{Comment, Discussion};
 pub use release_comments::{ReleaseComments, ReleasedItem};
+mod transfer;
+pub use transfer::artifact_sha256;
 mod drafts;
 pub use drafts::{DraftRelease, Drafts};
 mod gitea;
@@ -255,6 +257,9 @@ pub trait ReleasePulls: Forge {
     }
     fn discussion(&self, _number: u64) -> Result<Discussion<'_>, Error> {
         Err(Error::Unsupported(Capability::PullRequestMetadata))
+    }
+    fn package_registry(&self) -> Option<&GitLab> {
+        None
     }
     fn drafts(&self) -> Result<Drafts<'_>, Error> {
         Err(Error::Unsupported(Capability::DraftAssets))

@@ -6,6 +6,8 @@ use crate::{
 use serde::Deserialize;
 use serde_json::json;
 
+mod attachments;
+
 #[cfg(test)]
 mod tests;
 
@@ -400,6 +402,8 @@ struct ReleaseLinks {
 
 #[derive(Deserialize)]
 struct GitLabRelease {
+    #[serde(default)]
+    assets: attachments::Assets,
     #[serde(rename = "_links")]
     links: Option<ReleaseLinks>,
     tag_name: String,
@@ -433,6 +437,9 @@ struct RepositoryBranch {
 impl crate::ReleasePulls for GitLab {
     fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
         Ok(crate::ReleaseComments::GitLab(self, self.project()?.id))
+    }
+    fn package_registry(&self) -> Option<&GitLab> {
+        Some(self)
     }
     fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
         Ok(crate::Discussion {
