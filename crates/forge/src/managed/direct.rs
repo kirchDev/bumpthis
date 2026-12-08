@@ -5,6 +5,12 @@ pub(super) fn pending_ref(base: &Branch) -> String {
     format!("refs/heads/bumpthis/pending/{}", base.as_str())
 }
 
+pub enum PendingDirect {
+    Prepared(IntegratedRelease),
+    Landed(IntegratedRelease),
+    Stale(ObjectId),
+}
+
 impl GitRemote<'_> {
     /// Recover the complete frozen plan from a landed commit on the target's first-parent line.
     pub fn pending_direct(
@@ -18,7 +24,38 @@ impl GitRemote<'_> {
             .transpose()
     }
 
-    /// Keep a recovery pointer until every publisher succeeds. Both refs move or neither does.
+    pub fn pending_state(
+        &self,
+        snapshot: &ReleaseSnapshot,
+    ) -> Result<Option<PendingDirect>, Error> {
+        let Some(oid) = snapshot.refs.get(&pending_ref(&snapshot.base)) else {
+            return Ok(None);
+        };
+        if self.sequential_direct {
+            let (parent, _, instructions) =
+                super::managed_parent(self, snapshot.path(), &snapshot.base, oid)?;
+            if !instructions.direct {
+                return Err(Error::Invalid("Unexpected release commit kind"));
+            }
+            if parent == snapshot.target {
+                return Ok(Some(PendingDirect::Prepared(
+                    snapshot.direct_plan(oid.clone())?,
+                )));
+            }
+            let history = checked(super::git(snapshot.path()).args([
+                "rev-list",
+                "--first-parent",
+                snapshot.target.as_str(),
+                &format!("^{}", parent.as_str()),
+            ]))?;
+            if !history.lines().any(|id| id == oid.as_str()) {
+                return Ok(Some(PendingDirect::Stale(oid.clone())));
+            }
+        }
+        Ok(self.pending_direct(snapshot)?.map(PendingDirect::Landed))
+    }
+
+    /// Keep a recovery pointer until every publisher succeeds.
     pub fn land_direct(
         &self,
         snapshot: &ReleaseSnapshot,
@@ -37,6 +74,25 @@ impl GitRemote<'_> {
         }
         let base = branch_ref(&snapshot.base);
         let pending = pending_ref(&snapshot.base);
+        if self.sequential_direct {
+            if !snapshot.refs.contains_key(&pending) {
+                checked(self.git(snapshot.path()).args([
+                    "push",
+                    &format!("--force-with-lease={pending}:"),
+                    &self.url,
+                    &format!("{}:{pending}", commit.as_str()),
+                ]))?;
+            } else if snapshot.refs.get(&pending) != Some(commit) {
+                return Err(Error::Invalid("Pending release changed"));
+            }
+            return checked(self.git(snapshot.path()).args([
+                "push",
+                &format!("--force-with-lease={base}:{}", snapshot.target.as_str()),
+                &self.url,
+                &format!("{}:{base}", commit.as_str()),
+            ]))
+            .map(|_| ());
+        }
         checked(self.git(snapshot.path()).args([
             "push",
             "--atomic",
@@ -56,11 +112,20 @@ impl GitRemote<'_> {
     }
 
     pub fn finish_direct(&self, base: &Branch, release: &IntegratedRelease) -> Result<(), Error> {
+        self.remove_pending(base, release.path(), &release.commit)
+    }
+
+    pub fn remove_pending(
+        &self,
+        base: &Branch,
+        dir: &std::path::Path,
+        expected: &ObjectId,
+    ) -> Result<(), Error> {
         let pending = pending_ref(base);
-        checked(self.git(release.path()).args([
+        checked(self.git(dir).args([
             "push",
             "--porcelain",
-            &format!("--force-with-lease={pending}:{}", release.commit.as_str()),
+            &format!("--force-with-lease={pending}:{}", expected.as_str()),
             &self.url,
             &format!(":{pending}"),
         ]))?;

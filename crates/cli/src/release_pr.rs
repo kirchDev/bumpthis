@@ -281,12 +281,14 @@ pub(crate) fn reconcile(
     }
     let head = Branch::new(&format!("bumpthis/release/{}", base.as_str())).map_err(forge_error)?;
     let client = connection.client().map_err(forge_error)?;
-    let required = if direct {
-        if matches!(connection.forge, Provider::Bitbucket) {
-            return Err(forge_error(Error::Invalid(
-                "Direct release needs a target branch on a forge with native releases",
-            )));
-        }
+    let cloud = client.bitbucket_cloud().is_some();
+    let required = if direct && cloud {
+        &[
+            Capability::ManagedBranch,
+            Capability::PullRequestMetadata,
+            Capability::TagCreate,
+        ][..]
+    } else if direct {
         &[
             Capability::ManagedBranch,
             Capability::PullRequestMetadata,
@@ -301,11 +303,6 @@ pub(crate) fn reconcile(
         ][..]
     };
     crate::dry_run::Plan::capabilities(client.as_ref(), required, preview.as_deref_mut())?;
-    if promote.is_some() && client.bitbucket_cloud().is_some() {
-        return Err(forge_error(Error::Invalid(
-            "Bitbucket Cloud releases do not support promotion.",
-        )));
-    }
     let remote = client.git_remote().map_err(forge_error)?;
     let date = match args.date {
         Some(date) => date,
@@ -339,8 +336,46 @@ pub(crate) fn reconcile(
         };
         let pull = if direct {
             require_no_pull(client.as_ref(), &base, &head)?;
-            if let Some(repo) = remote.pending_direct(&snapshot).map_err(forge_error)? {
-                return crate::release::direct::resume(client.as_ref(), &base, repo, json, preview);
+            use bumpthis_forge::PendingDirect;
+            match remote.pending_state(&snapshot).map_err(forge_error)? {
+                Some(PendingDirect::Landed(repo)) => {
+                    return crate::release::direct::resume(
+                        client.as_ref(),
+                        &base,
+                        repo,
+                        json,
+                        preview,
+                    );
+                }
+                Some(PendingDirect::Prepared(repo)) => {
+                    let release = crate::release::direct::load(client.as_ref(), &base, repo)?;
+                    if let Some(plan) = preview {
+                        plan.add(
+                            crate::dry_run::State::Planned,
+                            "Push pending release commit to the target branch",
+                        );
+                        return release.preview_new_commit(client.as_ref(), plan);
+                    }
+                    release.check_direct_publication(client.as_ref())?;
+                    remote
+                        .land_direct(&snapshot, &release.repo)
+                        .map_err(forge_error)?;
+                    return release.publish_direct(client.as_ref(), json);
+                }
+                Some(PendingDirect::Stale(oid)) => {
+                    if let Some(plan) = preview.as_deref_mut() {
+                        plan.add(
+                            crate::dry_run::State::Planned,
+                            "Remove stale pending branch and recalculate the release",
+                        );
+                    } else {
+                        remote
+                            .remove_pending(&base, snapshot.path(), &oid)
+                            .map_err(forge_error)?;
+                        continue;
+                    }
+                }
+                None => {}
             }
             None
         } else {
@@ -498,10 +533,17 @@ pub(crate) fn reconcile(
                 }
                 plan.add(
                     crate::dry_run::State::Planned,
-                    format!(
-                        "Push release commit to {0} and create bumpthis/pending/{0} atomically",
-                        base.as_str()
-                    ),
+                    if cloud {
+                        format!(
+                            "Create bumpthis/pending/{0}, then push release commit to {0}",
+                            base.as_str()
+                        )
+                    } else {
+                        format!(
+                            "Push release commit to {0} and create bumpthis/pending/{0} atomically",
+                            base.as_str()
+                        )
+                    },
                 );
                 return release.preview_new_commit(client.as_ref(), plan);
             }

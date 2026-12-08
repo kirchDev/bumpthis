@@ -188,6 +188,42 @@ paths = ["release record.txt"]
     }
 
     #[test]
+    fn bitbucket_direct_recovers_a_pending_push_before_tagging() {
+        for advance in [false, true] {
+            let (repo, path) = direct_fixture();
+            let args = ["--direct", "--forge", "bitbucket"];
+            repo.git(&["config", "receive.advertiseAtomic", "false"]);
+            repo.git(&["config", "receive.denyCurrentBranch", "refuse"]);
+            assert!(!release_with(&repo, &path, &args).status.success());
+            let pending = repo.git(&["rev-parse", "bumpthis/pending/main"]);
+            assert!(repo.git(&["tag", "--list"]).is_empty());
+            if advance {
+                repo.commit("fix: additional change");
+            }
+            let before = repo.git(&["show-ref"]);
+            let preview = release_with(
+                &repo,
+                &path,
+                &["--direct", "--forge", "bitbucket", "--dry-run"],
+            );
+            assert!(preview.status.success(), "{preview:?}");
+            assert_eq!(repo.git(&["show-ref"]), before);
+            repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
+            let out = release_with(&repo, &path, &args);
+            assert!(out.status.success(), "{out:?}");
+            let released = repo.git(&["rev-parse", "v0.1.0^{}"]);
+            assert_eq!(released == pending, !advance);
+            assert_eq!(repo.git(&["rev-parse", "main"]), released);
+            assert!(
+                repo.git(&["branch", "--list", "bumpthis/pending/main"])
+                    .is_empty()
+            );
+            assert!(release_with(&repo, &path, &args).status.success());
+            assert_eq!(repo.git(&["rev-parse", "main"]), released);
+        }
+    }
+
+    #[test]
     fn direct_dry_run_previews_change_file_and_recovery_branch_writes() {
         let (repo, path) = direct_fixture();
         let change = repo.0.join(".changeset/widget.md");
@@ -1374,6 +1410,7 @@ changelog-template = """
             .env_remove("BUMPTHIS_NOTIFY_TEAM_URL")
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
+            .env("BITBUCKET_TOKEN", "fixture")
             .env("GITLAB_TOKEN", "fixture")
             .output()
             .unwrap()
@@ -3386,7 +3423,11 @@ fi
         let (repo, path, _) = merged_packages(MergeMethod::Squash, "components.lib.draft = true");
         let out = publish_with(&repo, &path, "17", &args);
         assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stdout).lines().any(|line| line.starts_with("[blocked]") && line.contains("drafts or attachments")));
+        assert!(
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.starts_with("[blocked]") && line.contains("drafts"))
+        );
     }
 
     #[test]
@@ -3415,6 +3456,13 @@ fi
                     pull["merge_commit_sha"].as_str().unwrap(),
                 ]);
             }
+            let plan = publish_with(&repo, &path, "17", &["--forge", "bitbucket", "--dry-run"]);
+            assert!(plan.status.success(), "{plan:?}");
+            assert!(
+                String::from_utf8_lossy(&plan.stdout)
+                    .contains("Release comment on pull request #23")
+            );
+            assert!(!repo.0.join("cloud-comments.json").exists());
             let log = repo.0.join("slack-messages");
             if interrupted {
                 fs::write(repo.0.join("fail-cli"), "").unwrap();
@@ -3425,11 +3473,15 @@ fi
             }
             let out = run(false);
             assert!(out.status.success(), "{out:?}");
-            assert!(
-                String::from_utf8_lossy(&out.stderr)
-                    .contains("Release comments require GitHub or GitLab"),
-                "{out:?}"
-            );
+            let comments_file = repo.0.join("cloud-comments.json");
+            let comments: Vec<Value> =
+                serde_json::from_slice(&fs::read(&comments_file).unwrap()).unwrap();
+            assert_eq!(comments.len(), 1);
+            let body = comments[0]["content"]["raw"].as_str().unwrap();
+            assert!(body.contains(&format!(
+                "/src/{}/NEWS.md",
+                pull["merge_commit_sha"].as_str().unwrap()
+            )));
             let tags = repo.git(&["show-ref", "--tags"]);
             for tag in ["v0.1.0", "lib-v0.1.0"] {
                 assert_eq!(repo.git(&["cat-file", "-t", tag]), "tag");
@@ -3439,6 +3491,9 @@ fi
                 );
             }
             assert!(run(false).status.success());
+            let again: Vec<Value> =
+                serde_json::from_slice(&fs::read(comments_file).unwrap()).unwrap();
+            assert_eq!(again, comments);
             assert_eq!(repo.git(&["show-ref", "--tags"]), tags);
             assert_eq!(
                 fs::read_to_string(repo.0.join("uploads")).unwrap(),
@@ -3458,20 +3513,35 @@ fi
     }
 
     #[test]
-    fn bitbucket_rejects_drafts_and_attachments_before_tagging() {
-        for settings in [
-            "components.lib.draft = true",
-            "attachments = { lib = ['manual.txt'] }",
-        ] {
-            let (repo, path, _) = merged_packages(MergeMethod::MergeCommit, settings);
-            let out = publish_with(&repo, &path, "17", &["--forge", "bitbucket"]);
-            assert!(!out.status.success());
-            assert!(
-                String::from_utf8_lossy(&out.stderr).contains("drafts or attachments"),
-                "{out:?}"
-            );
-            assert!(repo.git(&["tag", "--list"]).is_empty());
-        }
+    fn bitbucket_downloads_are_checked_before_tagging_and_linked_in_announcements() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::MergeCommit,
+            "attachments = { cli = ['manual.txt'] }\nnotifications = { team = 'slack' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200)]);
+        let dir = repo.0.join("artifacts");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manual.txt"), b"guide").unwrap();
+        let stored = repo.0.join("v0.1.0+manual.txt");
+        let preview = publish_with(&repo, &path, "17", &["--forge", "bitbucket", "--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(String::from_utf8_lossy(&preview.stdout).contains("repository download"));
+        assert!(!stored.exists());
+        fs::write(&stored, b"conflict").unwrap();
+        let run = || publish_with(&repo, &path, "17", &["--forge", "bitbucket"]);
+        assert!(!run().status.success());
+        assert_eq!(fs::read(&stored).unwrap(), b"conflict");
+        assert!(repo.git(&["tag", "-l", "v0.1.0"]).is_empty());
+        fs::remove_file(&stored).unwrap();
+        let out = run();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read(&stored).unwrap(), b"guide");
+        assert!(run().status.success());
+        assert!(
+            fs::read_to_string(repo.0.join("slack-messages"))
+                .unwrap()
+                .contains("/downloads/v0.1.0%2Bmanual.txt")
+        );
     }
 
     #[test]
@@ -3852,6 +3922,38 @@ fi
             assert_eq!(repo.git(&["rev-parse", "v0.1.0-rc.1^{}"]), prepared);
         }
         (repo, path, pull)
+    }
+
+    #[test]
+    fn bitbucket_promotes_the_tagged_candidate_to_a_stable_release() {
+        let (repo, path, mut pull) = published_candidate();
+        let head = "bumpthis/release/main";
+        let flags = ["--forge", "bitbucket", "--promote", "17"];
+        repo.git(&["tag", "-d", "v0.1.0-rc.1"]);
+        assert!(!release_with(&repo, &path, &flags).status.success());
+        repo.git(&["tag", "-a", "v0.1.0-rc.1", "-m", "candidate"]);
+        let before = repo.git(&["show-ref"]);
+        let preview = release_with(
+            &repo,
+            &path,
+            &["--forge", "bitbucket", "--promote", "17", "--dry-run"],
+        );
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(
+            String::from_utf8_lossy(&preview.stdout).contains("[done] Annotated tag v0.1.0-rc.1")
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+        let prepared = release_with(&repo, &path, &flags);
+        assert!(prepared.status.success(), "{prepared:?}");
+        repo.git(&["merge", "--ff-only", head]);
+        let commit = repo.git(&["rev-parse", "HEAD"]);
+        pull["number"] = json!(18);
+        pull["head"]["sha"] = json!(commit);
+        pull["merge_commit_sha"] = json!(commit);
+        fs::write(repo.0.join("promotion.json"), pull.to_string()).unwrap();
+        let published = publish_with(&repo, &path, "18", &flags);
+        assert!(published.status.success(), "{published:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), commit);
     }
 
     #[test]

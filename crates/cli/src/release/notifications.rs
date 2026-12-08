@@ -55,7 +55,9 @@ pub(super) fn dispatch(
                 .notes_url
                 .as_deref()
                 .filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))?;
-            Some(format!("Released {} — {url}", tag.as_str()))
+            let mut lines = vec![format!("Released {} — {url}", tag.as_str())];
+            lines.extend(record.attachment_urls.iter().cloned());
+            Some(lines.join("\n"))
         })
         .collect();
     let message = lines.map(|lines| lines.join("\n"));
