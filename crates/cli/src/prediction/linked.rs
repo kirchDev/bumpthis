@@ -55,15 +55,6 @@ pub(super) fn apply(
     build: &BuildArgs,
     upstream: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<(), Diagnostic> {
-    for (group, members) in &config.linked_groups {
-        validate_baselines(group, members, |name| {
-            predictions[name]
-                .state
-                .last_release
-                .as_ref()
-                .map(|r| r.version.as_str())
-        })?;
-    }
     let groups = config
         .linked_groups
         .values()

@@ -158,6 +158,12 @@ mod lifecycle {
         );
         let check = |code: &str| {
             let before = repo.git(&["show-ref"]);
+            let write = release_with(&repo, &path, &["--json"]);
+            assert_eq!(write.status.code(), Some(2), "{write:?}");
+            assert!(
+                String::from_utf8_lossy(&write.stdout).contains(code),
+                "{write:?}"
+            );
             let out = release_with(&repo, &path, &["--dry-run", "--json"]);
             assert_eq!(out.status.code(), Some(2), "{out:?}");
             let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -175,6 +181,26 @@ mod lifecycle {
         };
         check("api.no_baseline");
         repo.git(&["tag", "v1.0.0"]);
+        fs::create_dir(repo.0.join(".changeset")).unwrap();
+        fs::write(
+            repo.0.join(".changeset/widget.md"),
+            "---\n'.': patc\n---\nFix widget.\n",
+        )
+        .unwrap();
+        repo.git(&["add", ".changeset"]);
+        repo.commit("fix: describe widget change");
+        check("changeset.invalid");
+        repo.git(&["rm", ".changeset/widget.md"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "api-minimum = true\nrelease-as = '1.0.0'",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure an obsolete version override");
+        check("release.invalid_override");
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum = true").unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
         repo.git(&["rm", "Cargo.toml"]);
         repo.commit("chore: remove manifest");
         check("api.missing_manifest");
@@ -1489,6 +1515,15 @@ suite = ["cli", "lib"]
         number: &str,
         extra: &[&str],
     ) -> std::process::Output {
+        publish_command(repo, path, number, extra).output().unwrap()
+    }
+
+    fn publish_command(
+        repo: &Repo,
+        path: &std::ffi::OsStr,
+        number: &str,
+        extra: &[&str],
+    ) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bumpthis"));
         cmd.env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
         if repo.0.join("fixture-identity").exists() {
@@ -1536,9 +1571,8 @@ suite = ["cli", "lib"]
                 "https://discord.invalid/fixture",
             )
             .env("PATH", path)
-            .env("GITHUB_TOKEN", "fixture")
-            .output()
-            .unwrap()
+            .env("GITHUB_TOKEN", "fixture");
+        cmd
     }
 
     #[test]
@@ -1928,7 +1962,7 @@ suite = ["cli", "lib"]
     }
 
     #[test]
-    fn interpolated_npm_registry_leaves_lookup_credentials_and_upload_unverified() {
+    fn unresolved_npm_registry_blocks_trusted_publication() {
         let (repo, path, _) = merged_packages_with(
             MergeMethod::Squash,
             "trusted-publishing = true\npublish.lib = 'npm'",
@@ -1942,23 +1976,7 @@ suite = ["cli", "lib"]
         );
         fs::write(repo.0.join("fixture-identity"), "").unwrap();
         let out = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
-        assert!(out.status.success(), "{out:?}");
-        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-        for action in [
-            "Look up",
-            "Request trusted publishing credentials",
-            "Publish lib@",
-        ] {
-            assert!(
-                doc["data"]["steps"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s["state"] == "not_verifiable"
-                        && s["action"].as_str().unwrap().starts_with(action)),
-                "{doc}"
-            );
-        }
+        assert_blocked(out, "Cannot resolve npm package registry.");
         assert!(!repo.0.join("token-requests").exists());
     }
 
@@ -2760,6 +2778,61 @@ fi
     }
 
     #[test]
+    fn trusted_npm_preflight_checks_user_and_global_scoped_registries() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish.lib = 'npm'",
+            |repo| {
+                fs::write(
+                    repo.0.join("lib/package.json"),
+                    r#"{"name":"@example/lib","version":"0.0.0"}"#,
+                )
+                .unwrap();
+            },
+        );
+        fs::write(repo.0.join("fixture-identity"), "").unwrap();
+        // The fixture delegates config reads to real npm and keeps publication offline.
+        fs::write(repo.0.join(".npmrc"), "").unwrap();
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        let registry = "@example:registry=https://packages.example.invalid/\n";
+        let run = |extra: &[&str]| {
+            publish_command(&repo, &path, "17", extra)
+                .env("NPM_CONFIG_USERCONFIG", repo.0.join("user.npmrc"))
+                .env("NPM_CONFIG_GLOBALCONFIG", repo.0.join("global.npmrc"))
+                .output()
+                .unwrap()
+        };
+        for (user, global) in [(registry, ""), ("", registry)] {
+            fs::write(repo.0.join("user.npmrc"), user).unwrap();
+            fs::write(repo.0.join("global.npmrc"), global).unwrap();
+            let why = "requires https://registry.npmjs.org/";
+            fs::write(repo.0.join("inspect-npm"), "").unwrap();
+            assert_blocked(run(&["--dry-run", "--json"]), why);
+            fs::remove_file(repo.0.join("inspect-npm")).unwrap();
+            let write = run(&[]);
+            assert_eq!(write.status.code(), Some(2), "{write:?}");
+            assert!(
+                String::from_utf8_lossy(&write.stderr).contains(why),
+                "{write:?}"
+            );
+        }
+        fs::write(repo.0.join("inspect-npm"), "").unwrap();
+        fs::write(
+            repo.0.join("global.npmrc"),
+            "@example:registry=https://registry.npmjs.org/",
+        )
+        .unwrap();
+        let preview = || run(&["--dry-run", "--json"]);
+        let allowed = preview();
+        assert!(allowed.status.success(), "{allowed:?}");
+        fs::write(repo.0.join("old-npm"), "").unwrap();
+        assert_blocked(preview(), "requires npm 11.5.1 or later");
+        assert!(!repo.0.join("unexpected-npm-action").exists());
+        assert!(!repo.0.join("token-requests").exists());
+        assert!(!repo.0.join("uploads").exists());
+    }
+
+    #[test]
     fn npm_uses_the_workspace_scoped_registry_for_token_and_trusted_publication() {
         for (pnpm, trusted) in [(false, true), (true, true), (true, false)] {
             let settings = format!("trusted-publishing = {trusted}\npublish = {{ lib = 'npm' }}");
@@ -2785,19 +2858,14 @@ fi
                 )
                 .unwrap();
             });
-            executable(
-                &repo,
-                "npm",
-                "#!/bin/sh\ntouch \"$(dirname \"$0\")/npm-invoked\"\nexit 99\n",
-            );
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
             let plan = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
             if trusted {
                 assert_blocked(plan, "requires https://registry.npmjs.org/");
             } else {
                 assert!(plan.status.success(), "{plan:?}");
             }
-            assert!(!repo.0.join("bin/npm-invoked").exists());
-            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            assert!(!repo.0.join("uploads").exists());
             let out = publish(&repo, &path);
             if trusted {
                 assert!(!out.status.success());

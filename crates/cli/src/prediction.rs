@@ -121,8 +121,8 @@ pub fn selected_prediction(
         config,
         state.target.as_ref().map(|t| t.id.as_str()),
     )?;
-    let mut prediction =
-        Prediction::checked(&args.path, state, config, component, build, None, &files)?;
+    let mut prediction = Prediction::from_state(state, config, component, build, None, &files)?;
+    prediction.check_api_minimum(&args.path, config, component, build)?;
     prediction.select_build(&args.path, build, None)?;
     Ok(prediction)
 }
@@ -160,25 +160,20 @@ pub fn component_predictions(
     explain: Option<&str>,
     build: &BuildArgs,
 ) -> Result<ComponentPredictions, Diagnostic> {
-    let mut predictions = BTreeMap::new();
-    let files = change_files(path, config, bumpthis_git::head_commit(path)?.as_deref())?;
-    let (states, unassigned) = release_states(path, config, line)?;
-    let baselines = linked::family_baselines(config, |name| {
-        states[name].last_release.as_ref().map(|r| &r.version)
-    });
-    for (name, state) in states {
-        predictions.insert(
-            name.to_owned(),
-            Prediction::checked(
-                path,
-                state,
-                config,
-                config.components.get(name),
-                build,
-                baselines.get(name),
-                &files,
-            )?,
-        );
+    let (mut predictions, unassigned) = component_inputs(path, config, line, build)?;
+    finish_predictions(path, config, explain, build, &mut predictions)?;
+    Ok((predictions, unassigned))
+}
+
+pub(crate) fn finish_predictions(
+    path: &Path,
+    config: &Config,
+    explain: Option<&str>,
+    build: &BuildArgs,
+    predictions: &mut BTreeMap<String, Prediction>,
+) -> Result<(), Diagnostic> {
+    for (name, prediction) in predictions.iter_mut() {
+        prediction.check_api_minimum(path, config, config.components.get(name), build)?;
     }
     if !config.dependencies.is_empty() {
         let mut direct = predictions
@@ -226,7 +221,7 @@ pub fn component_predictions(
                 .values()
                 .any(|prediction| prediction.overrides.channel.is_some()))
     {
-        for (input, prediction) in &predictions {
+        for (input, prediction) in predictions.iter() {
             if prediction.version.is_none() {
                 continue;
             }
@@ -243,7 +238,7 @@ pub fn component_predictions(
             }
         }
     }
-    linked::apply(path, config, &mut predictions, build, &upstream)?;
+    linked::apply(path, config, predictions, build, &upstream)?;
     for (name, prediction) in predictions
         .iter_mut()
         .filter(|(_, p)| p.deciding_member.is_none())
@@ -263,6 +258,43 @@ pub fn component_predictions(
         if let Some(prediction) = predictions.get_mut(name) {
             prediction.updated_dependencies = updated;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn component_inputs(
+    path: &Path,
+    config: &Config,
+    line: Option<&VersionLine>,
+    build: &BuildArgs,
+) -> Result<ComponentPredictions, Diagnostic> {
+    let mut predictions = BTreeMap::new();
+    let files = change_files(path, config, bumpthis_git::head_commit(path)?.as_deref())?;
+    let (states, unassigned) = release_states(path, config, line)?;
+    let baselines = linked::family_baselines(config, |name| {
+        states[name].last_release.as_ref().map(|r| &r.version)
+    });
+    for (name, state) in states {
+        predictions.insert(
+            name.to_owned(),
+            Prediction::from_state(
+                state,
+                config,
+                config.components.get(name),
+                build,
+                baselines.get(name),
+                &files,
+            )?,
+        );
+    }
+    for (group, members) in &config.linked_groups {
+        linked::validate_baselines(group, members, |name| {
+            predictions[name]
+                .state
+                .last_release
+                .as_ref()
+                .map(|r| r.version.as_str())
+        })?;
     }
     Ok((predictions, unassigned))
 }
@@ -380,32 +412,29 @@ pub(crate) fn change_files(
 }
 
 impl Prediction {
-    fn checked(
+    fn check_api_minimum(
+        &mut self,
         path: &Path,
-        state: ReleaseState,
         config: &Config,
         component: Option<&Component>,
         build: &BuildArgs,
-        family: Option<&StableVersion>,
-        files: &bumpthis_config::changesets::ChangeHistory,
-    ) -> Result<Self, Diagnostic> {
-        let mut prediction = Self::from_state(state, config, component, build, family, files)?;
+    ) -> Result<(), Diagnostic> {
         if build.check_api && component.map_or(config.api_minimum, |c| c.api_minimum) {
-            let evidence = crate::api_check::measure(path, &prediction, config, component)?;
-            if evidence.required > prediction.bump {
-                if prediction.overrides.forced.is_some() {
+            let evidence = crate::api_check::measure(path, self, config, component)?;
+            if evidence.required > self.bump {
+                if self.overrides.forced.is_some() {
                     return Err(evidence.invalid_override());
                 }
-                prediction.bump = evidence.required;
-                prediction.version = StableVersion::next_release(
-                    prediction.baseline.as_ref(),
+                self.bump = evidence.required;
+                self.version = StableVersion::next_release(
+                    self.baseline.as_ref(),
                     config.initial_version_for(component),
-                    prediction.bump,
+                    self.bump,
                 );
             }
-            prediction.api_evidence = Some(evidence);
+            self.api_evidence = Some(evidence);
         }
-        Ok(prediction)
+        Ok(())
     }
 
     pub fn from_state(

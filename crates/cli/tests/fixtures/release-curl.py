@@ -31,6 +31,9 @@ if url == "https://crates.io/api/v1/trusted_publishing/tokens":
             print("revoke", file=log)
             print("\n503", end="")
     sys.exit(0)
+if url == "https://registry.npmjs.org/@example%2Flib":
+    print('{"name":"@example/lib","versions":{"0.0.1":{}}}', end="\n200")
+    sys.exit(0)
 if url == "https://crates.io/api/v1/crates/fixture-crate":
     print("{}")
     print(404 if (root / "first-publication").exists() else 200, end="")
