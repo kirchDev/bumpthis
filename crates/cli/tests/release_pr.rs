@@ -121,6 +121,17 @@ mod lifecycle {
     #[test]
     fn direct_release_lands_the_plan_and_publishes_once() {
         let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"[release-commands.before-commit]
+argv = ["git", "log", "-1", "--format=release & revision %H", "--output=release record.txt"]
+paths = ["release record.txt"]
+"#,
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: record the release source");
+        let source = repo.git(&["rev-parse", "HEAD"]);
         let before = repo.git(&["show-ref"]);
         let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
         assert!(preview.status.success(), "{preview:?}");
@@ -128,6 +139,10 @@ mod lifecycle {
         let result = release_with(&repo, &path, &["--direct", "--json"]);
         assert!(result.status.success(), "{result:?}");
         let commit = repo.git(&["rev-parse", "main"]);
+        assert_eq!(
+            repo.git(&["show", "main:release record.txt"]),
+            format!("release & revision {source}")
+        );
         assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), commit);
         assert!(
             repo.git(&["show", "main:CHANGELOG.md"])
@@ -2354,9 +2369,9 @@ echo again >> '{0}'
         let (repo, path, pull) =
             merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
         let home = repo.0.join("gnupg");
-        let mut builder = fs::DirBuilder::new();
+        let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
         builder.create(&home).unwrap();
         let gpg = |args: &[&str]| {
             let out = Command::new("gpg")

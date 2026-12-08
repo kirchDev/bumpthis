@@ -66,12 +66,6 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        if std::thread::panicking()
-            && let Ok(errors) = fs::read_to_string(self.0.join("bin/fixture-errors"))
-        {
-            eprintln!("{errors}");
-        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }

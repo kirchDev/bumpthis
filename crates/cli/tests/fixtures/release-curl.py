@@ -19,7 +19,7 @@ if url == "https://actions.invalid/token?job=1&audience=crates.io":
 if url == "https://crates.io/api/v1/trusted_publishing/tokens":
     method = sys.argv[sys.argv.index("--request") + 1]
     config = sys.stdin.read()
-    with (root / "token-requests").open("a") as log:
+    with (root / "token-requests").open("a", newline="\n") as log:
         if method == "POST":
             assert (root / "verified-crate").exists()
             assert "fixture-jwt" in config

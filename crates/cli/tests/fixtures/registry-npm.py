@@ -37,7 +37,7 @@ if args[0] == "--version":
 if trusted:
     assert "NODE_AUTH_TOKEN" not in os.environ
     assert Path(os.environ["NPM_CONFIG_USERCONFIG"]).parent == Path.cwd()
-    assert f"--prefix={Path.cwd()}" in sys.argv
+    assert any(Path(arg.removeprefix("--prefix=")) == Path.cwd() for arg in sys.argv if arg.startswith("--prefix="))
     if args[0] == "publish":
         assert os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] == "fixture-identity"
         if (root / "reject-identity").exists():

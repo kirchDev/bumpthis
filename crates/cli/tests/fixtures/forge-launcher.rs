@@ -1,10 +1,5 @@
 // Forward Git to a file-only remote. Windows script fixtures also need a native entry point.
-use std::{
-    env, fs,
-    io::Write,
-    path::Path,
-    process::{self, Command},
-};
+use std::{env, fs, io::Write, path::Path, process::Command};
 
 fn git(script: &Path) -> Command {
     let bin = script.parent().unwrap();
@@ -62,39 +57,21 @@ fn git(script: &Path) -> Command {
     cmd
 }
 
-fn run(script: &Path, mut command: Command) -> ! {
-    use std::process::Stdio;
-    let out = command
-        .args(env::args_os().skip(1))
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .output()
-        .unwrap();
-    std::io::stderr().write_all(&out.stderr).unwrap();
-    if !out.status.success() && cfg!(windows) {
-        let log = script.with_file_name("fixture-errors");
-        let mut log = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(log)
-            .unwrap();
-        writeln!(
-            log,
-            "{}: {} ({}) {}",
-            script.display(),
-            out.status,
-            env::current_dir().unwrap().display(),
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .unwrap();
+fn run(mut command: Command) -> ! {
+    command.args(env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        panic!("cannot start fixture: {}", command.exec());
     }
-    process::exit(out.status.code().unwrap_or(1));
+    #[cfg(windows)]
+    std::process::exit(command.status().unwrap().code().unwrap_or(1));
 }
 
 fn main() {
     let script = env::current_exe().unwrap().with_extension("");
     if script.file_name().unwrap() == "git" {
-        run(&script, git(&script));
+        run(git(&script));
     }
     let body = fs::read(&script).unwrap();
     let mut command = if body.starts_with(b"#!/bin/sh") {
@@ -113,5 +90,5 @@ fn main() {
         Command::new("python")
     };
     command.arg(script.to_str().unwrap().replace('\\', "/"));
-    run(&script, command);
+    run(command);
 }

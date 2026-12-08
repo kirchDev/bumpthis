@@ -4,18 +4,18 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 pub fn executable(repo: &Repo, name: &str, body: &str) {
-    let path = repo.0.join("bin").join(name);
+    let bin = repo.0.join("bin");
+    #[cfg(windows)]
+    let name = if name == "npm" {
+        fs::write(bin.join("npm.cmd"), "@\"%~dp0npm-fixture.exe\" %*\r\n").unwrap();
+        "npm-fixture"
+    } else {
+        name
+    };
+    let path = bin.join(name);
     fs::write(&path, body).unwrap();
     #[cfg(windows)]
-    if name == "npm" {
-        fs::write(
-            path.with_extension("cmd"),
-            "@echo off\r\npython \"%~dp0npm\" %*\r\n",
-        )
-        .unwrap();
-    } else {
-        install_launcher(&path);
-    }
+    install_launcher(&path);
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
