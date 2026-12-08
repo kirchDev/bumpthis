@@ -39,6 +39,34 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "plugin" },
+          "data": {
+            "type": "object",
+            "required": ["plugins"],
+            "properties": {
+              "plugins": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "kind", "status"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "kind": {
+                      "enum": ["registry", "version-file", "commit-rules"]
+                    },
+                    "status": {
+                      "enum": ["verified", "missing", "changed", "invalid"]
+                    },
+                    "diagnostic": { "$ref": "#/definitions/diagnostic" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "enum": ["release-pr-plan", "release-plan"] },
           "data": {
             "type": "object",

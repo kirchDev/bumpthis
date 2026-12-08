@@ -6,6 +6,7 @@ mod discovery;
 pub use discovery::npm_project_dir;
 mod foreign;
 pub mod init;
+pub mod plugins;
 mod settings;
 pub mod version_files;
 
