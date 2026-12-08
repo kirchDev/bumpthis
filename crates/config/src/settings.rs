@@ -79,6 +79,7 @@ pub struct Config {
     pub changelog: ChangelogOptions,
     pub attachments: BTreeMap<String, Vec<String>>,
     pub verification: Verification,
+    pub release_comments: bool,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
     pub trusted_publishing: bool,
@@ -127,6 +128,7 @@ impl Default for Config {
             signoff: None,
             attachments: BTreeMap::new(),
             verification: Verification::default(),
+            release_comments: false,
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
             trusted_publishing: false,
@@ -275,6 +277,9 @@ pub(crate) struct Settings {
     #[cfg_attr(test, schemars(extend("propertyNames" = {"pattern": "^[a-z0-9_]+$"})))]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     notifications: BTreeMap<String, NotificationService>,
+    /// Comment on merged pull requests and their closed issues after publication.
+    #[serde(skip_serializing_if = "is_default")]
+    release_comments: bool,
     /// Package registry for each released component.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     publish: BTreeMap<String, Registry>,
@@ -451,6 +456,7 @@ impl Settings {
         Self {
             draft: config.draft,
             major_tag: config.major_tag,
+            release_comments: config.release_comments,
             signoff: config.signoff.clone(),
             comment_mention: (config.comment_mention != "/bumpthis")
                 .then(|| config.comment_mention.clone()),
@@ -569,6 +575,7 @@ impl Settings {
             attachments: self.attachments,
             verification: self.verification,
             notifications: self.notifications,
+            release_comments: self.release_comments,
             publish: self.publish,
             trusted_publishing: self.trusted_publishing,
             changelog_files: self.changelog_files,

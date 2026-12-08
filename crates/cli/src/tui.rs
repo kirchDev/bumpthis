@@ -146,7 +146,11 @@ fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> 
         }
         let current = read()?;
         if current.same_forge_release(&release) {
-            current.publish_forge(client.as_ref())?.print();
+            let (notifications, urls) = current.publish_forge(client.as_ref())?;
+            notifications.print();
+            if !current.has_packages() {
+                current.comment(client.as_ref(), &urls);
+            }
             let tags: Vec<_> = current.tags().map(|tag| tag.as_str()).collect();
             println!(
                 "Released {} at {}.",
