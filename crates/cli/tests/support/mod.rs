@@ -24,6 +24,8 @@ impl Repo {
         let mut args = vec!["init", "-q", "--template="];
         args.extend_from_slice(options);
         repo.git(&args);
+        // Git for Windows converts line endings by default, but the tests compare exact bytes.
+        repo.git(&["config", "core.autocrlf", "false"]);
         repo
     }
 
