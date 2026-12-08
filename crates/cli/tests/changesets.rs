@@ -231,3 +231,112 @@ fn deleting_one_of_two_notes_advances_the_component_candidate() {
         "{notes}"
     );
 }
+
+#[test]
+fn identical_note_reused_after_stable_replaces_the_new_feature() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    let path = ".changeset/dependencies.md";
+    let add_update = |message| {
+        fs::create_dir_all(repo.0.join(".changeset")).unwrap();
+        fs::write(
+            repo.0.join(path),
+            "---\n'.': patch\n---\nUpdate dependencies.\n",
+        )
+        .unwrap();
+        repo.git(&["add", path]);
+        repo.commit(message);
+    };
+    add_update("feat(deps): update client library");
+    repo.git(&["rm", path]);
+    repo.commit("chore: release 1.0.1");
+    repo.git(&["tag", "v1.0.1"]);
+    add_update("feat(deps): update SDK");
+    let report: serde_json::Value =
+        serde_json::from_str(&output(&repo, "changelog", &["--json"])).unwrap();
+    let data = &report["data"];
+    assert_eq!(data["nextVersion"], "1.0.2", "{data}");
+    assert_eq!(data["markdown"], "# 1.0.2\n\nUpdate dependencies.\n");
+    assert_eq!(data["entries"], serde_json::json!([]));
+}
+
+#[test]
+fn shared_note_restores_only_across_pending_withdrawals_for_each_component() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.api]\n[components.cli]\n",
+    )
+    .unwrap();
+    for name in ["api", "cli"] {
+        fs::create_dir(repo.0.join(name)).unwrap();
+        fs::write(repo.0.join(name).join("input"), "base").unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for name in ["api", "cli"] {
+        repo.git(&["tag", &format!("{name}-v1.0.0")]);
+    }
+    output(
+        &repo,
+        "changeset",
+        &[
+            "dependencies",
+            "--component",
+            "api:patch",
+            "--component",
+            "cli:patch",
+            "--text",
+            "Update dependencies.",
+        ],
+    );
+    for name in ["api", "cli"] {
+        fs::write(repo.0.join(name).join("input"), "feature").unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("feat(deps): update client library");
+    let original = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["tag", "cli-v1.0.1-rc.1"]);
+    let path = ".changeset/dependencies.md";
+    repo.git(&["rm", path]);
+    for name in ["api", "cli"] {
+        fs::write(repo.0.join(name).join("input"), "release").unwrap();
+    }
+    repo.git(&["add", "."]);
+    repo.commit("chore: release API");
+    repo.git(&["tag", "api-v1.0.1"]);
+    repo.git(&["tag", "cli-v1.1.0-rc.1"]);
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    let restored = repo.git(&["rev-parse", "HEAD"]);
+    // A second pending withdrawal and revert must keep each component's origin.
+    repo.git(&["rm", path]);
+    repo.commit("chore: withdraw again");
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    for (name, version, origin) in [("api", "1.0.2", &restored), ("cli", "1.0.1", &original)] {
+        let report: serde_json::Value =
+            serde_json::from_str(&output(&repo, "explain", &["--json", "--component", name]))
+                .unwrap();
+        let data = &report["data"];
+        assert_eq!(data["nextVersion"], version, "{data}");
+        let decision = data["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == origin.as_str())
+            .unwrap();
+        assert_eq!(decision["rule"], "replaced by change file", "{data}");
+        let notes = output(&repo, "changelog", &["--component", name]);
+        assert_eq!(notes, format!("# {version}\n\nUpdate dependencies.\n"));
+        let candidate = output(
+            &repo,
+            "changelog",
+            &["--component", name, "--prerelease", "rc"],
+        );
+        let counter = if name == "cli" { 2 } else { 1 };
+        assert_eq!(
+            candidate,
+            format!("# {version}-rc.{counter}\n\nUpdate dependencies.\n")
+        );
+    }
+}

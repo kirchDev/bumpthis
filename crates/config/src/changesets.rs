@@ -14,8 +14,15 @@ pub struct ChangeFile {
     pub path: String,
     pub components: BTreeMap<String, Bump>,
     pub text: String,
-    pub origin: String,
+    first_added: String,
+    readditions: Vec<Readdition>,
     pub updated: BTreeMap<String, String>,
+}
+
+#[derive(Clone)]
+struct Readdition {
+    removed: String,
+    added: String,
 }
 
 pub fn invalid(path: &str, why: impl std::fmt::Display) -> Diagnostic {
@@ -66,7 +73,8 @@ impl ChangeFile {
             path: path.into(),
             components,
             text: text.trim().into(),
-            origin: String::new(),
+            first_added: String::new(),
+            readditions: Vec::new(),
             updated: BTreeMap::new(),
         })
     }
@@ -88,18 +96,36 @@ impl ChangeFile {
             .is_none_or(|id| state.pull_requests.pending(id))
     }
 
+    /// Reusing a path after this component released the deletion starts a new contribution.
+    /// Pending withdrawals and candidate tags preserve the earlier attribution.
+    pub fn origin(&self, state: &bumpthis_git::ReleaseState) -> &str {
+        self.readditions
+            .iter()
+            .rev()
+            .find(|event| !state.pull_requests.pending(&event.removed))
+            .map_or(&self.first_added, |event| &event.added)
+    }
+
     /// Keep a component's instruction revision across edits to other recipients.
     pub fn inherit(
         &mut self,
         parents: &[&ChangeFile],
-        restored: Option<&ChangeFile>,
+        restored: Option<(&ChangeFile, &str)>,
         commit: &str,
     ) {
-        self.origin = parents
-            .first()
-            .copied()
-            .or(restored)
-            .map_or_else(|| commit.to_owned(), |p| p.origin.clone());
+        if let Some(parent) = parents.first() {
+            self.first_added.clone_from(&parent.first_added);
+            self.readditions.clone_from(&parent.readditions);
+        } else if let Some((prior, removed)) = restored {
+            self.first_added.clone_from(&prior.first_added);
+            self.readditions.clone_from(&prior.readditions);
+            self.readditions.push(Readdition {
+                removed: removed.to_owned(),
+                added: commit.to_owned(),
+            });
+        } else {
+            self.first_added = commit.to_owned();
+        }
         for (name, bump) in &self.components {
             let previous = parents
                 .iter()
@@ -116,7 +142,7 @@ impl ChangeFile {
 #[derive(Default)]
 struct Snapshot {
     active: BTreeMap<String, ChangeFile>,
-    removed: BTreeMap<String, ChangeFile>,
+    removed: BTreeMap<String, (ChangeFile, String)>,
 }
 
 fn read_tree(
@@ -183,7 +209,7 @@ pub fn read(root: &Path, revision: &str, config: &Config) -> Result<ChangeHistor
                 if active.contains_key(path) || renames.values().any(|old| old == path) {
                     continue;
                 }
-                removed.insert(path.clone(), file.clone());
+                removed.insert(path.clone(), (file.clone(), commit.clone()));
                 for name in file.components.keys() {
                     history
                         .removals
@@ -205,7 +231,8 @@ pub fn read(root: &Path, revision: &str, config: &Config) -> Result<ChangeHistor
                 prior,
                 restored
                     .as_ref()
-                    .filter(|old| old.components == file.components && old.text == file.text),
+                    .filter(|(old, _)| old.components == file.components && old.text == file.text)
+                    .map(|(old, removed)| (old, removed.as_str())),
                 &commit,
             );
             for name in prior

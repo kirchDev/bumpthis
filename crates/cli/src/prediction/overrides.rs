@@ -73,7 +73,7 @@ impl Overrides {
             .collect();
         let mut covered = BTreeSet::new();
         for (file, _) in &changes {
-            let origin = file.origin.as_str();
+            let origin = file.origin(state);
             covered.insert(origin);
             let members = state.pull_requests.proven_members(origin).or_else(|| {
                 state

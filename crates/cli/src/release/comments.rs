@@ -60,9 +60,12 @@ pub(super) fn run(
         };
         for file in &change_files.files {
             if file.components.contains_key(name) && file.pending(name, &state) {
-                for id in [&file.origin, &file.updated[name]] {
+                for id in [file.origin(&state), file.updated[name].as_str()] {
                     if state.pull_requests.pending(id) {
-                        commits.entry(id.clone()).or_default().insert(entry.clone());
+                        commits
+                            .entry(id.to_owned())
+                            .or_default()
+                            .insert(entry.clone());
                     }
                 }
             }
