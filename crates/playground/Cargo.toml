@@ -3,6 +3,7 @@ name = "bumpthis-playground"
 version = "0.0.0"
 license = "MIT"
 description = "Browser playground adapter for the bumpthis release engine."
+publish = false
 edition.workspace = true
 repository.workspace = true
 

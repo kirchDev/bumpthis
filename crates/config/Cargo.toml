@@ -3,6 +3,7 @@ name = "bumpthis-config"
 version = "0.0.0"
 description = "Loads the bumpthis configuration."
 license = "MIT"
+publish = ["crates-io"]
 edition.workspace = true
 repository.workspace = true
 

@@ -3,7 +3,10 @@ name = "bumpthis"
 version = "0.0.0"
 description = "Predicts and explains the next release version from Conventional Commits."
 license = "MIT"
+publish = ["crates-io"]
 readme = "../../README.md"
+# Integration tests use fixtures from the repository checkout.
+exclude = ["/tests"]
 edition.workspace = true
 repository.workspace = true
 

@@ -34,6 +34,64 @@ The crates share one version line. A release contains the crates that changed an
 
 With the locked Cargo dependencies cached, run `cargo test --locked --offline -p bumpthis --test release_pr rehearses_the_first_workspace_release`. The rehearsal creates a tagless Git repository with this workspace's sources, manifests, Cargo.lock and native config. The GitHub API fixture supplies a signed commit object and records the managed PR and release notes. The test merges the PR locally, rebuilds with the generated lockfile, checks every annotated tag at the merge commit and repeats publication to check for duplicate writes.
 
+Run `pnpm check:distribution` to pack the six crates, install the CLI from those files, and exercise the npm launcher with local tarballs. The check makes no registry writes.
+
+### One-time registry setup
+
+An owner runs these live setup commands once. The distribution change can merge into `dev` before setup. Wait to merge its managed release PR on `main` until all twelve packages exist and their trusted publishers are configured. Check that the first registry release includes the CLI and its five internal crates. A `0.0.0` placeholder cannot satisfy a dependency on an internal crate version already released on GitHub.
+
+#### crates.io
+
+Use a checkout of `dev` with the distribution change and all six Cargo versions still at `0.0.0`. Sign in to crates.io with an owner credential via `cargo login`, then publish in dependency order.
+
+```bash
+set -e
+for crate in bumpthis-core bumpthis-git bumpthis-config bumpthis-forge bumpthis-mcp bumpthis; do
+  cargo publish --locked --registry crates-io --package "$crate"
+done
+```
+
+In each crate's **Settings → Trusted Publishing**, add a **GitHub Actions** publisher with these values. [crates.io trusted publishing](https://crates.io/docs/trusted-publishing)
+
+| Field             | Value         |
+| ----------------- | ------------- |
+| Repository owner  | `kirchDev`    |
+| Repository name   | `bumpthis`    |
+| Workflow filename | `release.yml` |
+| Environment       | `release`     |
+
+#### npm
+
+Use npm **11.15.0 or later** for `npm trust`, and sign in with an owner account that has 2FA enabled. The placeholder uses the `bootstrap` tag. The workflow assigns `latest` with the first stable release. [npm trust CLI](https://docs.npmjs.com/cli/v11/commands/npm-trust/)
+
+```bash
+npm --version
+# If your npm is older than 11.15.0:
+npm install -g 'npm@^11.15.0'
+npm login --registry https://registry.npmjs.org
+```
+
+```bash
+set -e
+registry=https://registry.npmjs.org
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+packages=(@kirchdev/bumpthis-{linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x64} bumpthis)
+for package in "${packages[@]}"; do
+  jq -n --arg name "$package" '{name: $name, version: "0.0.0", license: "MIT",
+    repository: {type: "git", url: "git+https://github.com/kirchDev/bumpthis.git"}}' > "$scratch/package.json"
+  npm publish "$scratch" --registry "$registry" --access public --tag bootstrap --ignore-scripts
+done
+
+for package in "${packages[@]}"; do
+  npm trust github "$package" --registry "$registry" --repo kirchDev/bumpthis \
+    --file release.yml --environment release --allow-publish
+  npm trust list "$package" --registry "$registry"
+done
+```
+
+Arrange the first successful npm workflow publish within two days of adding the trusted publishers so the registry can bind them to the repository. If a configuration expires, revoke its ID with `npm trust revoke --id <id> <package>` and add it again. [npm trusted publisher expiry](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
+
 ### Cut a release
 
 The publish job runs in the GitHub environment `release`, which accepts only `main` and has no required reviewers. Merging the managed PR is the approval to publish. The organisation's Release App opens the managed PR, signs its commit and creates the tags and releases. The workflow mints a token for this repository from the App key in Bitwarden, which needs the secret `BWS_ACCESS_TOKEN`. The CLI is compiled in a separate job without credentials. The maintainer owns the first live publication.
@@ -41,7 +99,8 @@ The publish job runs in the GitHub environment `release`, which accepts only `ma
 1. Promote `dev` into `main` with a merge commit. The push starts **Release**, which builds the CLI from that checkout with its committed lockfile. The repository's own Action runs `release-pr --github-app-signing` with that binary to open or refresh `bumpthis/release/main`. This works even before a CLI binary has been published.
 2. Review the versions, dependencies, Cargo.lock and dated changelogs in the managed PR. Check the Release App's **Verified** signature and the required checks for the current head, then use **Create a merge commit**. This merge starts the publication.
 3. The push for that merge builds the Linux, macOS and Windows CLI archives, `SHA256SUMS` and SPDX documents. Follow the run in **Actions → Release**. After the build, the local Action runs `bumpthis release` with the merged PR number. It verifies the managed commit, tags it and attaches the binaries, checksums and signed evidence before making the CLI release public.
-4. The image workflow receives the CLI tag from the successful release result. Verify the per-crate notes, CLI downloads and image for that tag. To resume an interrupted run, choose **Re-run failed jobs** on the original run. Publication reuses the staged build inputs, checks the existing tags, assets and signatures, and completes missing writes.
+4. The publish job sends the released crates to crates.io. The npm job packs the verified archives from that run and publishes the launcher last. The image workflow receives the CLI tag from the successful release result.
+5. To resume an interrupted run, choose **Re-run failed jobs** on the original run. Publication reuses the staged build inputs, checks the existing tags, assets, signatures and package checksums, and completes missing writes.
 
 Self-release is this repository's exception to the shared-workflow rule. CI, CodeQL and promotion still call `kirchDev/workflows`.
 

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scratch=$(mktemp -d "${TMPDIR:-${RUNNER_TEMP:-/tmp}}/bumpthis-distribution.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+
+cargo package --locked --workspace --exclude bumpthis-playground --allow-dirty \
+  --no-verify --target-dir "$scratch/cargo"
+for crate in "$scratch"/cargo/package/*.crate; do
+  test "$(wc -c < "$crate")" -lt 10000000
+  tar -xzf "$crate" -C "$scratch"
+done
+
+# Resolve the internal dependencies from the packed files. Third-party crates
+# still come from crates.io, as they do during an ordinary installation.
+patches="$scratch/patches.toml"
+printf '[patch.crates-io]\n' > "$patches"
+for name in bumpthis-{config,core,forge,git,mcp}; do
+  path=("$scratch/$name-"*)
+  printf '%s = { path = "%s" }\n' "$name" "${path[0]}" >> "$patches"
+done
+cli=("$scratch"/bumpthis-[0-9]*)
+version=${cli[0]##*/bumpthis-}
+CARGO_PROFILE_DEV_DEBUG=0 cargo install --debug --path "${cli[0]}" --config "$patches" \
+  --root "$scratch/install" --target-dir "$scratch/cargo"
+binary="$scratch/install/bin/bumpthis"
+test "$("$binary" --version)" = "bumpthis $version"
+
+# Use the CLI built from the crate for the Linux smoke test. The other archives
+# stand in for the native release builds, which run on their own runners.
+mkdir "$scratch/assets" "$scratch/windows" "$scratch/local"
+cp "$binary" "$scratch/windows/bumpthis.exe"
+for target in {x86_64,aarch64}-unknown-linux-musl {x86_64,aarch64}-apple-darwin; do
+  tar -czf "$scratch/assets/bumpthis-$target.tar.gz" -C "$(dirname "$binary")" bumpthis
+done
+tar -czf "$scratch/assets/bumpthis-x86_64-pc-windows-msvc.tar.gz" -C "$scratch/windows" bumpthis.exe
+(cd "$scratch/assets" && shasum -a 256 bumpthis-*.tar.gz > SHA256SUMS)
+
+node npm/pack.mjs "$version" "$scratch/assets" "$scratch/npm"
+platform=$(node -p 'process.platform + "-" + process.arch')
+launcher="$scratch/npm/bumpthis-$version.tgz"
+native="$scratch/npm/kirchdev-bumpthis-$platform-$version.tgz"
+tar -xOzf "$launcher" package/package.json | jq -e --arg version "$version" '
+  .optionalDependencies == (reduce
+    ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64") as $platform
+    ({}; .["@kirchdev/bumpthis-" + $platform] = $version))' >/dev/null
+export npm_config_cache="$scratch/npm-cache"
+npm install --global --prefix "$scratch/global" --offline --ignore-scripts "$launcher" "$native"
+test "$("$scratch/global/bin/bumpthis" --version)" = "bumpthis $version"
+(
+  cd "$scratch/local"
+  npm install --offline --ignore-scripts --no-audit "$launcher" "$native"
+  test "$(npx --offline --no -- bumpthis --version)" = "bumpthis $version"
+)
+
+# A corrupted archive must fail packaging before npm sees any tarballs.
+printf 'corrupt\n' >> "$scratch/assets/bumpthis-x86_64-pc-windows-msvc.tar.gz"
+if node npm/pack.mjs "$version" "$scratch/assets" "$scratch/corrupt" >"$scratch/corrupt.log" 2>&1; then
+  echo 'Packaging accepted a corrupt archive' >&2
+  exit 1
+fi
+grep -q 'Checksum verification failed for bumpthis-x86_64-pc-windows-msvc.tar.gz' "$scratch/corrupt.log"
+test ! -d "$scratch/corrupt"
