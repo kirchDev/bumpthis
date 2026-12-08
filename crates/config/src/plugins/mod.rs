@@ -1,17 +1,14 @@
 //! Verified plugin inputs shared by CLI commands and read-only previews.
+mod files;
 mod install;
 mod wasm;
 pub use wasm::WasmPlugin;
 
 use bumpthis_core::Diagnostic;
-use bumpthis_git::{RootFile, read_root_files};
+use bumpthis_git::{RootFile, read_root_files_bounded};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, io, path::Path};
 
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -173,9 +170,26 @@ impl Plugin {
                 "Restore the repository file or run `bumpthis plugin install` for downloads.",
             )
         };
+        let read_error = |e: io::Error| {
+            if e.kind() == io::ErrorKind::NotFound {
+                missing()
+            } else {
+                error(name, e)
+            }
+        };
+        let limit = self.kind.size_limit();
         let (pin, bytes) = if let Source::Local { path, sha256 } = &self.source {
             let bytes = if let Some(rev) = revision {
-                match read_root_files(root, rev, &[path])?.remove(path) {
+                match read_root_files_bounded(root, rev, &[path], limit)
+                    .map_err(|e| {
+                        if e.code == "git.file_too_large" {
+                            error(name, e.message)
+                        } else {
+                            e
+                        }
+                    })?
+                    .remove(path)
+                {
                     Some(RootFile::Regular(bytes)) => bytes,
                     Some(RootFile::NonRegular) => {
                         return Err(error(name, "expected a regular file"));
@@ -183,32 +197,12 @@ impl Plugin {
                     None => return Err(missing()),
                 }
             } else {
-                let mut file = root.to_path_buf();
-                for segment in path.split('/') {
-                    file.push(segment);
-                    let metadata = fs::symlink_metadata(&file).map_err(|e| {
-                        if e.kind() == std::io::ErrorKind::NotFound {
-                            missing()
-                        } else {
-                            error(name, e)
-                        }
-                    })?;
-                    if metadata.is_symlink() || !(metadata.is_dir() || metadata.is_file()) {
-                        return Err(error(name, "expected a regular repository file"));
-                    }
-                }
-                fs::read(file).map_err(|e| error(name, e))?
+                files::read_repository(root, path, limit).map_err(read_error)?
             };
             (sha256, bytes)
         } else {
             let d = self.download(name)?.expect("remote source");
-            let bytes = fs::read(cache_file(name, &d.sha256)?).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    missing()
-                } else {
-                    error(name, e)
-                }
-            })?;
+            let bytes = files::read_cached(&d.sha256, limit).map_err(read_error)?;
             (&d.sha256, bytes)
         };
         verify(name, pin, &bytes)?;
@@ -241,11 +235,15 @@ impl Plugin {
     }
 }
 
-fn cache_file(name: &str, pin: &str) -> Result<PathBuf, Diagnostic> {
-    Ok(dirs::cache_dir()
-        .ok_or_else(|| error(name, "cannot locate user cache"))?
-        .join("bumpthis/plugins")
-        .join(pin.to_ascii_lowercase()))
+const MIB: u64 = 1024 * 1024;
+
+impl PluginKind {
+    fn size_limit(self) -> u64 {
+        match self {
+            Self::Registry => 64 * MIB,
+            Self::VersionFile | Self::CommitRules => 8 * MIB,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -280,6 +278,7 @@ pub(crate) fn plugin_schema(schema: &mut schemars::Schema) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     const EXAMPLE: &str = include_str!("../../tests/fixtures/plugins/answer.wat");
 
@@ -312,6 +311,30 @@ mod tests {
                 .unwrap_err()
                 .message
                 .contains("SHA-256 mismatch")
+        );
+    }
+
+    #[test]
+    fn loading_names_the_plugin_and_the_compiler_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let module =
+            wat::parse_str(format!("(module (func (param {})))", "i32 ".repeat(33))).unwrap();
+        fs::write(dir.path().join("rules.wasm"), &module).unwrap();
+        let plugin = Plugin {
+            kind: PluginKind::CommitRules,
+            interpreter: None,
+            source: Source::Local {
+                path: "rules.wasm".into(),
+                sha256: hex::encode(Sha256::digest(&module)),
+            },
+        };
+        let err = plugin
+            .load_wasm("rules", dir.path(), None)
+            .err()
+            .expect("compiler limit");
+        assert!(
+            err.message.contains("rules") && err.message.contains("32 parameters"),
+            "{err}"
         );
     }
 

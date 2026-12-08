@@ -222,7 +222,23 @@ pub(super) fn publication(
         }
         matches!(tagged, Ok(false))
     };
-    if client.bitbucket_cloud().is_some() {
+    if let Some(cloud) = client.bitbucket_cloud() {
+        let tagged = repo.inspect_annotated_tag(&item.tag).map_err(forge_error)?;
+        for name in &item.attachments {
+            let action = format!(
+                "Stage repository download {}",
+                cloud.download_url(&item.tag, name)
+            );
+            match local_input(name).and_then(|local| {
+                cloud
+                    .reconcile_download(&item.tag, name, local.as_deref(), &readback, false)
+                    .map_err(forge_error)
+            }) {
+                Ok(false) if tagged => plan.add(State::Blocked, action),
+                Ok(exists) => plan.add(state(exists), action),
+                Err(err) => plan.add(State::Blocked, format!("{action}: {}", err.message)),
+            }
+        }
         return Ok(Some(PublicRelease {
             pending: inspect_tag(plan),
             missing_link: false,

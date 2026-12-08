@@ -49,15 +49,61 @@ if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("htt
 method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
 if url.startswith("https://api.bitbucket.org/"):
-    assert method == "GET" and url.endswith("/repositories/org/repo/pullrequests/17")
-    pr = json.loads((root / "pull.json").read_text())
+    if "/downloads" in url:
+        if method == "POST":
+            form = sys.argv[sys.argv.index("--form") + 1]
+            src, name = form.removeprefix("files=@").split(";filename=")
+            dest = root / json.loads(name)
+            dest.write_bytes(Path(json.loads(src)).read_bytes())
+            print("201", end="")
+        else:
+            stored = root / unquote(urlsplit(url).path.split("/")[-1])
+            if stored.exists():
+                Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(stored.read_bytes())
+            print("200" if stored.exists() else "404", end="")
+        sys.exit(0)
+    if url.endswith("/2.0/user"):
+        print('{"uuid":"runner"}', end="\n200")
+        sys.exit(0)
+    if "/pullrequests/23/comments" in url:
+        file = root / "cloud-comments.json"
+        comments = json.loads(file.read_text()) if file.exists() else []
+        if method == "POST":
+            payload = next(json.loads(json.loads(line.removeprefix("data-binary = ")))
+                           for line in sys.stdin if line.startswith("data-binary = "))
+            payload.update(id=len(comments)+1, user={"uuid":"runner"})
+            comments.append(payload)
+            file.write_text(json.dumps(comments))
+        print(json.dumps({"values":comments}), end="\n200")
+        sys.exit(0)
+    associated = "/commit/" in url and url.endswith("/pullrequests?pagelen=50")
+    open_pull = root / "cloud-open.json"
+    if url.endswith("/pullrequests?state=OPEN&pagelen=50"):
+        rows = [json.loads(open_pull.read_text())] if open_pull.exists() else []
+        print(json.dumps({"values": rows}), end="\n200")
+        sys.exit(0)
+    if method == "POST" and url.endswith("/pullrequests"):
+        payload = next(json.loads(json.loads(line.removeprefix("data-binary = ")))
+                       for line in sys.stdin if line.startswith("data-binary = "))
+        head = payload["source"]["branch"]["name"]
+        commit = subprocess.check_output(["git", "-C", root, "rev-parse", head]).decode().strip()
+        for side in ["source", "destination"]:
+            payload[side]["repository"] = {"full_name":"org/repo"}
+        payload["source"]["commit"] = {"hash":commit}
+        payload.update(id=18, state="OPEN")
+        open_pull.write_text(json.dumps(payload))
+        print(json.dumps(payload), end="\n201")
+        sys.exit(0)
+    assert method == "GET" and (associated or url.endswith(("/pullrequests/17","/pullrequests/18")))
+    pr = json.loads((root / ("promotion.json" if url.endswith("/18") else "pull.json")).read_text())
     def branch(side):
         return {"repository": pr[side]["repo"], "branch": {"name": pr[side]["ref"]}}
-    print(json.dumps({
-        "id": pr["number"], "state": "MERGED", "title": pr["title"], "description": pr["body"],
+    cloud_pr = {
+        "id": 23 if associated else pr["number"], "state": "MERGED", "title": pr["title"], "description": pr["body"],
         "source": {**branch("head"), "commit": {"hash": pr["head"]["sha"]}},
         "destination": branch("base"), "merge_commit": {"hash": pr["merge_commit_sha"]},
-    }), end="\n200")
+    }
+    print(json.dumps({"values":[cloud_pr]} if associated else cloud_pr), end="\n200")
     sys.exit(0)
 gitea = url.startswith("https://codeberg.org/")
 gitea_download = "https://codeberg.org/org/repo/releases/download/lib@0.1.0/"
