@@ -43,6 +43,21 @@ pub(super) struct Registry {
     overrides: BTreeMap<String, String>,
 }
 
+fn validate_url(url: &str) -> Result<(), &'static str> {
+    let invalid = "Invalid npm publish registry.";
+    let (scheme, address) = url.split_once("://").ok_or(invalid)?;
+    let authority = address.split('/').next().unwrap_or_default();
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || authority.is_empty()
+        || authority.contains('@')
+        || url.contains(['?', '#', '\\'])
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(invalid);
+    }
+    Ok(())
+}
+
 pub(super) fn registry(
     name: &str,
     source: &str,
@@ -72,6 +87,7 @@ pub(super) fn registry(
     for key in scope_key.as_deref().into_iter().chain(["registry"]) {
         if let Some(value) = config.get(key) {
             let url = value.as_str().ok_or("Invalid npm publish registry.")?;
+            validate_url(url)?;
             overrides.insert(key.to_owned(), url.to_owned());
         }
     }
@@ -343,6 +359,7 @@ impl Registry {
             if value.contains("${") {
                 return Err(pkg.error("Cannot resolve npm package registry."));
             }
+            validate_url(&value).map_err(|why| pkg.error(why))?;
             if pkg.oidc && value.trim_end_matches('/') != NPM_REGISTRY.trim_end_matches('/') {
                 return Err(
                     pkg.error("Trusted npm publishing requires https://registry.npmjs.org/.")

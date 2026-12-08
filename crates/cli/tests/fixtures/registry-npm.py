@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -23,6 +24,9 @@ if (preview and args[0] == "pack") or ((preview or workspace) and args[0] in ("p
     os.environ["npm_config_offline"] = "true"
     os.environ["npm_config_cache"] = str(root / "npm-cache")
     os.environ["PATH"] = os.environ["PATH"].split(os.pathsep, 1)[1]
+    if os.name == "nt":
+        npm = Path(shutil.which("npm.cmd")).parent / "node_modules/npm/bin/npm-cli.js"
+        sys.exit(subprocess.call(["node", npm, *args]))
     os.execvp("npm", ["npm", *args])
 if args == ["prefix"]:
     print(Path.cwd())

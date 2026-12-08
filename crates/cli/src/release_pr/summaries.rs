@@ -26,7 +26,10 @@ impl Summaries {
             let text = std::fs::read_to_string(path).map_err(|_| {
                 invalid(format!("Could not read the accepted summary at '{path}'."))
             })?;
-            if accepted.insert(component.into(), text).is_some() {
+            if accepted
+                .insert(component.into(), text.replace("\r\n", "\n"))
+                .is_some()
+            {
                 return Err(invalid(format!("Duplicate summary for '{component}'.")));
             }
         }

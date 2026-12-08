@@ -258,12 +258,17 @@ paths = ["release record.txt"]
 [publish]
 '.' = 'npm'
 [release-commands.before-commit]
-argv = ["sh", "generate.sh", "{0}"]
+argv = ["sh", "generate.sh", {0}]
 paths = ["generated.txt"]
 [release-commands.after-publication]
-argv = ["sh", "after.sh", "{0}"]
+argv = ["sh", "after.sh", {0}]
 "#,
-                repo.0.display()
+                json!(
+                    repo.0
+                        .to_str()
+                        .unwrap()
+                        .replace(std::path::MAIN_SEPARATOR, "/")
+                )
             ),
         )
         .unwrap();
@@ -565,10 +570,16 @@ test -e "$1/allow-after"
             format!(
                 r#"
 [release-commands.before-commit]
-argv = ["sh", "generate.sh", "{}"]
+argv = ["sh", "generate.sh", {}]
 paths = ["release.txt", "revision.txt", "stamp.txt"]
 "#,
-                repo.0.join("command-ran").display()
+                json!(
+                    repo.0
+                        .join("command-ran")
+                        .to_str()
+                        .unwrap()
+                        .replace(std::path::MAIN_SEPARATOR, "/")
+                )
             ),
         )
         .unwrap();
@@ -688,7 +699,7 @@ release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("bumpthis.toml"),
-            r#"release-commands.before-commit = { argv = ["touch", "ignored.log"] }"#,
+            r#"release-commands.before-commit = { argv = ["git", "log", "-1", "--output=ignored.log"] }"#,
         )
         .unwrap();
         fs::write(
@@ -1892,18 +1903,16 @@ suite = ["cli", "lib"]
             fs::copy(root.join(file), repo.0.join(file)).unwrap();
         }
         // Start a fresh history even when the real repository has released before.
-        for entry in fs::read_dir(root.join("crates")).unwrap() {
-            let member = entry.unwrap();
-            let dir = repo.0.join("crates").join(member.file_name());
-            fs::create_dir_all(&dir).unwrap();
-            let copied = Command::new("cp")
-                .arg("-R")
-                .arg(member.path().join("Cargo.toml"))
-                .arg(member.path().join("src"))
-                .arg(dir)
-                .status()
-                .unwrap();
-            assert!(copied.success());
+        let sources = Command::new("git")
+            .current_dir(&root)
+            .args(["ls-files", "crates/*/Cargo.toml", "crates/*/src/**"])
+            .output()
+            .unwrap();
+        assert!(sources.status.success(), "{sources:?}");
+        for file in std::str::from_utf8(&sources.stdout).unwrap().lines() {
+            let dest = repo.0.join(file);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::copy(root.join(file), dest).unwrap();
         }
         repo.git(&["add", "."]);
         repo.commit("chore: configure the workspace");
@@ -2095,7 +2104,11 @@ suite = ["cli", "lib"]
     fn local_action_binary_exports_the_verified_release_document() {
         let (repo, path, _) = merged_group(MergeMethod::Squash);
         let output = repo.0.join("outputs");
-        let run = Command::new("bash")
+        let bash = std::env::split_paths(&path)
+            .map(|dir| dir.join(format!("bash{}", std::env::consts::EXE_SUFFIX)))
+            .find(|file| file.is_file())
+            .unwrap();
+        let run = Command::new(bash)
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../integrations/github/action.sh"
@@ -2106,7 +2119,7 @@ suite = ["cli", "lib"]
             .env("GITHUB_PATH", repo.0.join("paths"))
             .env("GITHUB_OUTPUT", &output)
             .env_remove("BUMPTHIS_VERSION")
-            .env("BUMPTHIS_BINARY_PATH", env!("CARGO_BIN_EXE_bumpthis"))
+            .env("BUMPTHIS_BINARY_PATH", forge::cli(&repo).get_program())
             .env(
                 "BUMPTHIS_COMMAND",
                 "release --write --pr 17 --target main --project org/repo --json",
@@ -2222,7 +2235,10 @@ if ! test -f '{0}'; then
 fi
 echo again >> '{0}'
 "#,
-                        attempts.display()
+                        attempts
+                            .to_str()
+                            .unwrap()
+                            .replace(std::path::MAIN_SEPARATOR, "/")
                     ),
                 )
                 .unwrap();
@@ -2334,20 +2350,27 @@ echo again >> '{0}'
 
     #[test]
     fn npm_preflight_rejects_private_url_parts_without_echoing_them() {
-        for registry in [
-            "https://marker@registry.invalid/",
-            "https://registry.invalid/?marker",
-            "https://registry.invalid/#marker",
+        for (registry, key) in [
+            ("https://marker@registry.invalid/", Some("registry")),
+            (
+                "https://registry.invalid/#marker",
+                Some("@example:registry"),
+            ),
+            ("https://registry.invalid/?marker", None),
         ] {
-            let (repo, path, _) = merged_packages_with(
-                MergeMethod::Squash,
-                "publish.lib = 'npm'",
-                |repo| {
-                    let package = json!({"name":"lib","version":"0.0.0","publishConfig":{"registry":registry}});
+            let (repo, path, _) =
+                merged_packages_with(MergeMethod::Squash, "publish.lib = 'npm'", |repo| {
+                    let mut package = json!({"name":"@example/lib","version":"0.0.0"});
+                    if let Some(key) = key {
+                        package["publishConfig"] = json!({key: registry});
+                    }
                     fs::write(repo.0.join("lib/package.json"), package.to_string()).unwrap();
-                },
-            );
-            let out = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+                });
+            let mut cmd = publish_command(&repo, &path, "17", &["--dry-run", "--json"]);
+            if key.is_none() {
+                cmd.env("npm_config_registry", registry);
+            }
+            let out = cmd.output().unwrap();
             for stream in [&out.stdout, &out.stderr] {
                 assert!(!String::from_utf8_lossy(stream).contains("marker"));
             }

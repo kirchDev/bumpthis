@@ -49,7 +49,16 @@ fn execute(dir: &Path, command: &ReleaseCommand, versions: &Versions) -> Result<
             "Windows batch files require an explicit command interpreter in argv.",
         ));
     }
-    let mut child = Command::new(program);
+    let executable = Path::new(program);
+    let executable = if executable
+        .parent()
+        .is_some_and(|p| !p.as_os_str().is_empty())
+    {
+        dir.join(executable)
+    } else {
+        executable.to_owned()
+    };
+    let mut child = Command::new(executable);
     child.current_dir(dir).args(args).env_clear();
     if cfg!(windows)
         && let Some(root) = env::var_os("SystemRoot")

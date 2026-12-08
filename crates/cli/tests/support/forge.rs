@@ -73,9 +73,18 @@ pub fn mock_forge(repo: &Repo) -> std::ffi::OsString {
     .unwrap();
     install_launcher(&repo.0.join("bin/git"));
     executable(repo, "curl", include_str!("../fixtures/release-pr-curl.sh"));
-    std::env::join_paths(
-        std::iter::once(repo.0.join("bin"))
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap()
+    let mut paths = vec![repo.0.join("bin")];
+    let path = std::env::var_os("PATH").unwrap();
+    #[cfg(windows)]
+    {
+        // Release hooks in these fixtures use the shell shipped with Git for Windows.
+        let shell_dir = std::env::split_paths(&path)
+            .filter(|dir| dir.join("git.exe").is_file())
+            .map(|dir| dir.join("../usr/bin"))
+            .find(|dir| dir.join("sh.exe").is_file())
+            .expect("Git for Windows shell");
+        paths.push(shell_dir);
+    }
+    paths.extend(std::env::split_paths(&path));
+    std::env::join_paths(paths).unwrap()
 }

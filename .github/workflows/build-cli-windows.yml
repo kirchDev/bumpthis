@@ -20,7 +20,6 @@ jobs:
       - name: Test nested Poetry lock updates
         run: cargo test --locked --release --target $env:TARGET -p bumpthis --test update_versions nested_poetry_lock
       - name: Test release workflows against local fixtures
-        if: ${{ !cancelled() }}
         run: cargo test --locked --release --target $env:TARGET -p bumpthis --test release_pr
       - name: Package the tested executable
         shell: bash
