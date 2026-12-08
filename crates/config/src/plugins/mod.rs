@@ -1,0 +1,282 @@
+//! Verified plugin inputs shared by CLI commands and read-only previews.
+mod wasm;
+
+use bumpthis_core::Diagnostic;
+use bumpthis_git::{RootFile, read_root_files};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PluginKind {
+    Registry,
+    VersionFile,
+    CommitRules,
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Download {
+    pub url: String,
+    #[cfg_attr(test, schemars(regex(pattern = "^[a-fA-F0-9]{64}$")))]
+    pub sha256: String,
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Source {
+    Local {
+        path: String,
+        #[cfg_attr(test, schemars(regex(pattern = "^[a-fA-F0-9]{64}$")))]
+        sha256: String,
+    },
+    Remote(Download),
+    Platforms {
+        platforms: BTreeMap<String, Download>,
+    },
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Plugin {
+    pub kind: PluginKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpreter: Option<String>,
+    #[serde(flatten)]
+    pub source: Source,
+}
+
+fn error(name: &str, message: impl std::fmt::Display) -> Diagnostic {
+    Diagnostic::new(
+        "plugin.invalid",
+        format!("Plugin {name}: {message}"),
+        "Check the plugin configuration, file and SHA-256.",
+    )
+}
+
+fn check_pin(name: &str, pin: &str) -> Result<(), Diagnostic> {
+    if pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(error(name, "expected a 64-digit hexadecimal SHA-256"))
+    }
+}
+
+fn verify(name: &str, pin: &str, bytes: &[u8]) -> Result<(), Diagnostic> {
+    if !hex::encode(Sha256::digest(bytes)).eq_ignore_ascii_case(pin) {
+        return Err(error(name, "SHA-256 mismatch"));
+    }
+    Ok(())
+}
+
+pub fn platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+impl Plugin {
+    pub(crate) fn validate(&self, name: &str) -> Result<(), Diagnostic> {
+        if name.trim().is_empty() {
+            return Err(error(name, "empty plugin name"));
+        }
+        if self.interpreter.as_ref().is_some_and(|s| {
+            self.kind != PluginKind::Registry || s.trim().is_empty() || s.contains('\0')
+        }) {
+            return Err(error(
+                name,
+                "only registry programs may specify an interpreter name",
+            ));
+        }
+        let downloads: Vec<_> = match &self.source {
+            Source::Local { path, sha256 } => {
+                if path.contains(['\\', ':', '\0'])
+                    || path
+                        .split('/')
+                        .any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"))
+                {
+                    return Err(error(name, "expected a repository-relative file"));
+                }
+                return check_pin(name, sha256);
+            }
+            Source::Remote(d) => vec![d],
+            Source::Platforms { platforms } => {
+                if self.kind != PluginKind::Registry || platforms.is_empty() {
+                    return Err(error(
+                        name,
+                        "platform downloads require a registry and at least one platform",
+                    ));
+                }
+                platforms.values().collect()
+            }
+        };
+        for d in downloads {
+            if !url::Url::parse(&d.url).is_ok_and(|url| url.scheme() == "https" && url.has_host()) {
+                return Err(error(name, "expected an HTTPS URL"));
+            }
+            check_pin(name, &d.sha256)?;
+        }
+        Ok(())
+    }
+
+    fn download(&self, name: &str) -> Result<Option<&Download>, Diagnostic> {
+        match &self.source {
+            Source::Local { .. } => Ok(None),
+            Source::Remote(d) => Ok(Some(d)),
+            Source::Platforms { platforms } => platforms
+                .get(&platform())
+                .map(Some)
+                .ok_or_else(|| error(name, format!("no download for {}", platform()))),
+        }
+    }
+
+    /// Return the exact bytes a registry caller may execute. Read local sources at
+    /// the configuration revision (None selects the working copy). Never download.
+    pub fn verified_bytes(
+        &self,
+        name: &str,
+        root: &Path,
+        revision: Option<&str>,
+    ) -> Result<Vec<u8>, Diagnostic> {
+        self.validate(name)?;
+        let missing = || {
+            Diagnostic::new(
+                "plugin.missing",
+                format!("Plugin {name} is missing."),
+                "Restore the repository file or run `bumpthis plugin install` for downloads.",
+            )
+        };
+        let (pin, bytes) = if let Source::Local { path, sha256 } = &self.source {
+            let bytes = if let Some(rev) = revision {
+                match read_root_files(root, rev, &[path])?.remove(path) {
+                    Some(RootFile::Regular(bytes)) => bytes,
+                    Some(RootFile::NonRegular) => {
+                        return Err(error(name, "expected a regular file"));
+                    }
+                    None => return Err(missing()),
+                }
+            } else {
+                let mut file = root.to_path_buf();
+                for segment in path.split('/') {
+                    file.push(segment);
+                    let metadata = fs::symlink_metadata(&file).map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::NotFound {
+                            missing()
+                        } else {
+                            error(name, e)
+                        }
+                    })?;
+                    if metadata.is_symlink() || !(metadata.is_dir() || metadata.is_file()) {
+                        return Err(error(name, "expected a regular repository file"));
+                    }
+                }
+                fs::read(file).map_err(|e| error(name, e))?
+            };
+            (sha256, bytes)
+        } else {
+            let d = self.download(name)?.expect("remote source");
+            let bytes = fs::read(cache_file(name, &d.sha256)?).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    missing()
+                } else {
+                    error(name, e)
+                }
+            })?;
+            (&d.sha256, bytes)
+        };
+        verify(name, pin, &bytes)?;
+        Ok(bytes)
+    }
+
+    /// Verify and run a WebAssembly plugin, wrapping input and decoding its typed answer.
+    pub fn run_wasm<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        root: &Path,
+        revision: Option<&str>,
+        input: &serde_json::Value,
+    ) -> Result<T, Diagnostic> {
+        if self.kind == PluginKind::Registry {
+            return Err(error(name, "expected a WebAssembly plugin"));
+        }
+        let bytes = self.verified_bytes(name, root, revision)?;
+        wasm::run(&bytes, input).map_err(|e| error(name, e))
+    }
+}
+
+fn cache_file(name: &str, pin: &str) -> Result<PathBuf, Diagnostic> {
+    Ok(dirs::cache_dir()
+        .ok_or_else(|| error(name, "cannot locate user cache"))?
+        .join("bumpthis/plugins")
+        .join(pin.to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const EXAMPLE: &str = include_str!("../../tests/fixtures/plugins/answer.wat");
+
+    #[test]
+    fn config_and_verified_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("example.wasm");
+        let bytes = wat::parse_str(EXAMPLE).unwrap();
+        fs::write(&file, &bytes).unwrap();
+        let config: crate::settings::Settings = toml::from_str(&format!(
+            "[plugins.example]\nkind='version-file'\npath='example.wasm'\nsha256='{}'",
+            hex::encode(Sha256::digest(&bytes))
+        ))
+        .unwrap();
+        let plugin = &config.resolve().unwrap().plugins["example"];
+        assert_eq!(
+            plugin
+                .run_wasm::<u32>("example", dir.path(), None, &json!({}))
+                .unwrap(),
+            42
+        );
+        fs::write(file, b"changed").unwrap();
+        assert!(
+            plugin
+                .run_wasm::<u32>("example", dir.path(), None, &json!({}))
+                .unwrap_err()
+                .message
+                .contains("SHA-256 mismatch")
+        );
+    }
+
+    #[test]
+    fn host_rejects_bad_modules_and_answers() {
+        for (src, reason) in [
+            (
+                EXAMPLE.replace("i64.const 4503599627370522", "(loop br 0) unreachable"),
+                "fuel",
+            ),
+            (EXAMPLE.replace("17)", "257)"), "memory"),
+            (EXAMPLE.replace("protocol", "corrupt!"), "protocol"),
+            (
+                EXAMPLE.replace("4503599627370522", "1048577"),
+                "output exceeds",
+            ),
+            (
+                EXAMPLE.replace("(module", "(module (import \"env\" \"clock\" (func))"),
+                "imports",
+            ),
+        ] {
+            let bytes = wat::parse_str(src).unwrap();
+            let e = wasm::run::<Value>(&bytes, &json!({}))
+                .unwrap_err()
+                .to_string();
+            assert!(e.to_lowercase().contains(reason), "{reason}: {e}");
+        }
+    }
+
+    use serde_json::Value;
+}

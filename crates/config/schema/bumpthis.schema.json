@@ -108,12 +108,72 @@
       },
       "type": "object"
     },
+    "Download": {
+      "additionalProperties": false,
+      "properties": {
+        "sha256": {
+          "pattern": "^[a-fA-F0-9]{64}$",
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": ["url", "sha256"],
+      "type": "object"
+    },
     "LintTypePolicy": {
       "enum": ["warn", "error"],
       "type": "string"
     },
     "NotificationService": {
       "enum": ["slack", "matrix", "discord"],
+      "type": "string"
+    },
+    "Plugin": {
+      "anyOf": [
+        {
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "sha256": {
+              "pattern": "^[a-fA-F0-9]{64}$",
+              "type": "string"
+            }
+          },
+          "required": ["path", "sha256"],
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/Download"
+        },
+        {
+          "properties": {
+            "platforms": {
+              "additionalProperties": {
+                "$ref": "#/definitions/Download"
+              },
+              "type": "object"
+            }
+          },
+          "required": ["platforms"],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "interpreter": {
+          "type": ["string", "null"]
+        },
+        "kind": {
+          "$ref": "#/definitions/PluginKind"
+        }
+      },
+      "required": ["kind"],
+      "type": "object"
+    },
+    "PluginKind": {
+      "enum": ["registry", "version-file", "commit-rules"],
       "type": "string"
     },
     "Registry": {
@@ -507,6 +567,13 @@
       "propertyNames": {
         "pattern": "^[a-z0-9_]+$"
       },
+      "type": "object"
+    },
+    "plugins": {
+      "additionalProperties": {
+        "$ref": "#/definitions/Plugin"
+      },
+      "description": "Pinned registry programs and WebAssembly modules.",
       "type": "object"
     },
     "prerelease-labels": {
