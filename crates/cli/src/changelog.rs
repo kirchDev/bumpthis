@@ -208,7 +208,9 @@ pub(super) fn notes<'a>(
         report,
         options,
         |id| {
-            if overrides.replacements.contains_key(id) {
+            if overrides.replacements.contains_key(id)
+                || prediction.state.corrections.corrected.contains(id)
+            {
                 None
             } else {
                 pulls.entry(id)
@@ -245,7 +247,9 @@ pub(super) fn notes<'a>(
         },
     );
     for entry in &mut changelog.entries {
-        if overrides.replacements.contains_key(entry.id) {
+        if overrides.replacements.contains_key(entry.id)
+            || prediction.state.corrections.corrected.contains(entry.id)
+        {
             entry.pull_request = pulls.entry(entry.id).map(|(number, _)| number);
         }
     }

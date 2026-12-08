@@ -202,6 +202,10 @@ impl<'a> ComponentHistory<'a> {
             root,
             format.component.as_deref(),
         )?;
+        state.corrections.apply(
+            &mut state.commits,
+            format.component.as_deref().unwrap_or("."),
+        );
         Ok(state)
     }
 }
@@ -340,7 +344,12 @@ impl Ownership {
             let named = self.explicit_owner(&commit.message, component);
             let reverts_footer =
                 crate::revert::targets_footer(commit.revert.as_ref(), footer_commits);
-            if targeted || named == Some(true) || reverts_footer {
+            let correction = crate::corrections::target(&commit.message).is_some();
+            let corrected_owner = state
+                .corrections
+                .named(&commit.id, component.unwrap_or("."))
+                == Some(true);
+            if correction || corrected_owner || targeted || named == Some(true) || reverts_footer {
                 footer_commits.insert(commit.id.clone());
             }
             let owned = owns_change(named, path_owner, self.empty_commits.contains(&commit.id));
@@ -353,7 +362,7 @@ impl Ownership {
                 if !owned {
                     commit.kind = CommitKind::OverrideOnly;
                 }
-                owned || targeted || reverts_footer
+                owned || targeted || reverts_footer || correction || corrected_owner
             }
         });
         Ok(())
