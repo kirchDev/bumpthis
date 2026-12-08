@@ -330,3 +330,27 @@ fn command_permissions_use_the_commenter_effective_repository_access() {
     assert!(discussion.labels().unwrap().is_empty());
     discussion.reply("ack").unwrap();
 }
+
+#[test]
+fn merged_pull_requires_the_integration_commit_from_the_same_project() {
+    use crate::ReleasePulls;
+
+    let mut pr = pull("MERGED");
+    pr["title"] = json!("chore: release main");
+    pr["description"] = json!(crate::MANAGED_MARKER);
+    pr["source"]["branch"]["name"] = json!("bumpthis/release/main");
+    let base = Branch::new("main").unwrap();
+    let lookup = |pr| server(vec![get("/pullrequests/7", 200, pr)]).merged_pull(7, &base);
+    assert!(lookup(pr.clone()).is_err());
+    pr["merge_commit"] = json!({"hash": "abcdef1"});
+    let integrated = "abcdef1234567890123456789012345678901234";
+    let cloud = server(vec![
+        get("/pullrequests/7", 200, pr.clone()),
+        get("/commit/abcdef1", 200, json!({"hash": integrated})),
+    ]);
+    let merged = cloud.merged_pull(7, &base).unwrap();
+    assert_eq!(merged.integrated.as_str(), integrated);
+    assert_eq!(merged.head.as_str(), SHA);
+    pr["source"]["repository"]["full_name"] = json!("fork/repo");
+    assert!(lookup(pr).is_err());
+}

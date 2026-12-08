@@ -12,7 +12,12 @@ struct Pack {
     integrity: String,
 }
 
-pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+pub(super) fn publish(
+    pkg: &Package,
+    dir: &Path,
+    artifacts: &Path,
+    create: bool,
+) -> Result<(), Diagnostic> {
     let mut parts = pkg.name.split('/');
     let valid = |s: &str| {
         !s.is_empty()
@@ -154,7 +159,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
             .map(|v| Some(v.to_owned()))
             .ok_or_else(|| pkg.error("Missing npm registry integrity."))
     };
-    pkg.reconcile(&pack.integrity, lookup, || {
+    pkg.reconcile(&pack.integrity, create, lookup, || {
         if pkg.oidc {
             let version = pkg.checked(&mut registry_command("--version"))?;
             let minimum = StableVersion::parse("11.5.1").unwrap();

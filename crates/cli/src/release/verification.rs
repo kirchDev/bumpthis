@@ -86,6 +86,18 @@ pub(super) fn reconcile(
         .sign_tags
         .then(|| setting("BUMPTHIS_OPENPGP_FINGERPRINT"))
         .transpose()?;
+    if let Some(cloud) = client.bitbucket_cloud() {
+        let created = client
+            .git_remote()
+            .map_err(forge_error)?
+            .annotated_tag(repo, tag, key.as_deref(), mode == PublicationMode::Publish)
+            .map_err(forge_error)?;
+        return Ok(ConfirmedRelease {
+            draft: false,
+            notes_url: Some(cloud.changelog_url(&repo.commit, &section.path)),
+            created,
+        });
+    }
     let verify_tag = |create| {
         if let Some(key) = &key {
             client

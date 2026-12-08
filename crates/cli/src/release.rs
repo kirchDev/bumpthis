@@ -56,6 +56,7 @@ fn changelog(root: &Path, rev: &str, path: &str) -> Result<String, Diagnostic> {
 
 #[derive(Eq, PartialEq)]
 struct Section {
+    path: String,
     date: String,
     version: ReleaseVersion,
     markdown: String,
@@ -160,6 +161,7 @@ fn sections(
                 .insert(
                     name.to_owned(),
                     Section {
+                        path: path.clone(),
                         date,
                         version,
                         markdown: section.to_owned(),
@@ -223,6 +225,16 @@ fn publications(
     let root = snapshot.path();
     // Discovery and tag formats come from the release PR's original base.
     let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
+    if client.bitbucket_cloud().is_some()
+        && (config.draft
+            || config.components.values().any(|c| c.draft)
+            || config.attachments.values().any(|files| !files.is_empty())
+            || !config.verification.artifacts.is_empty())
+    {
+        return Err(invalid(
+            "Bitbucket Cloud releases do not support drafts or attachments.",
+        ));
+    }
     if config.api_minimum || config.components.values().any(|c| c.api_minimum) {
         snapshot.require_checked_base().map_err(forge_error)?;
     }
@@ -399,12 +411,14 @@ pub fn run(
     if !json {
         notifications.print();
     }
-    if release.resend.is_empty() {
-        registry::publish(&release.repo, &release.packages).inspect_err(|_| {
+    if client.bitbucket_cloud().is_none() && release.resend.is_empty() {
+        registry::publish(&release.repo, &release.packages, true).inspect_err(|_| {
             if json {
                 notifications.print();
             }
         })?;
+    }
+    if release.resend.is_empty() {
         release.comment(client.as_ref(), &urls);
     }
     let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
@@ -449,7 +463,14 @@ impl VerifiedRelease {
         resend: Vec<String>,
     ) -> Result<Self, Diagnostic> {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
-        let required: &[_] = if resend.is_empty() {
+        let required: &[_] = if client.bitbucket_cloud().is_some() {
+            if promote.is_some() {
+                return Err(invalid(
+                    "Bitbucket Cloud releases do not support promotion.",
+                ));
+            }
+            &[PullRequestMetadata, Capability::TagCreate]
+        } else if resend.is_empty() {
             &[PullRequestMetadata, ReleaseLookup, ReleaseCreate]
         } else {
             &[PullRequestMetadata, ReleaseLookup]
@@ -461,6 +482,11 @@ impl VerifiedRelease {
             .map_err(forge_error)?
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
+        if client.bitbucket_cloud().is_some() && repo.promotion.is_some() {
+            return Err(invalid(
+                "Bitbucket Cloud releases do not support promotion.",
+            ));
+        }
         let Publications {
             release_comments,
             verification,
@@ -543,6 +569,18 @@ impl VerifiedRelease {
         if mode == PublicationMode::Publish {
             verification::snapshot_inputs(&self.repo, &self.releases, &self.verification)?;
         }
+        // Each publisher visits the tags in the same order. Only the creator of the
+        // last tag missing from its initial snapshot can complete the batch.
+        let existing_tags = if client.bitbucket_cloud().is_some()
+            && mode == PublicationMode::Publish
+            && !self.notifications.is_empty()
+        {
+            bumpthis_git::reachable_tags_at(self.repo.path(), self.repo.commit.as_str())?
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        } else {
+            Default::default()
+        };
         let mut records = Vec::new();
         for publication in &self.releases {
             let record =
@@ -560,9 +598,16 @@ impl VerifiedRelease {
                 records.push((&publication.tag, record));
             }
         }
+        if client.bitbucket_cloud().is_some() {
+            registry::publish(&self.repo, &self.packages, mode == PublicationMode::Publish)?;
+        }
+        let completed = records
+            .iter()
+            .rfind(|(tag, _)| !existing_tags.contains(tag.as_str()))
+            .is_some_and(|(_, record)| record.created);
         let urls = records.iter().map(|(_, r)| r.notes_url.clone()).collect();
         Ok((
-            notifications::dispatch(&self.notifications, &records, &self.resend),
+            notifications::dispatch(&self.notifications, &records, completed, &self.resend),
             urls,
         ))
     }
