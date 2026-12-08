@@ -273,15 +273,21 @@ pub(super) fn edits(
         } else {
             format!("{version} ({date})")
         };
-        let mut section = crate::changelog::notes(&prediction, Some(&heading)).markdown;
-        summaries.apply(
-            snapshot,
-            path,
-            accepted.get(&name).copied(),
-            version.as_str(),
-            prediction.changelog.changelog_date_format.as_deref(),
-            &mut section,
-        )?;
+        let mut section = crate::changelog::notes(&prediction, Some(&heading))?.markdown;
+        if prediction.changelog.changelog_template.is_some() {
+            if accepted.contains_key(&name) {
+                return Err(crate::changelog::template_summary_error());
+            }
+        } else {
+            summaries.apply(
+                snapshot,
+                path,
+                accepted.get(&name).copied(),
+                version.as_str(),
+                prediction.changelog.changelog_date_format.as_deref(),
+                &mut section,
+            )?;
+        }
         pull_notes.push(pull_section(&config, &name, &section));
         notes.entry(path).or_default().push(section);
     }
