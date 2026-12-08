@@ -753,3 +753,57 @@ fn merge_footer_applies_to_the_delivered_paths_and_named_components() {
         );
     }
 }
+
+#[test]
+fn forecasts_the_same_correction_and_rollback_as_committed_history() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.commit("feat: wrong");
+    let original = repo.git(&["rev-parse", "HEAD"]);
+    let correction = format!(
+        "chore: correct\n\nBumpthis-Corrects: {original}\nBumpthis-Replacement: fix: right"
+    );
+    for (message, expected) in [(Some(correction), "1.0.1"), (None, "1.1.0")] {
+        let message =
+            message.unwrap_or_else(|| format!("revert: {}", repo.git(&["rev-parse", "HEAD"])));
+        let projected = impact(&repo, &message, &["src/main.rs"]);
+        repo.commit(&message);
+        assert_eq!(projected[0]["afterNextVersion"], expected);
+        assert_eq!(
+            projected[0]["afterNextVersion"],
+            data(&repo, "next")["nextVersion"]
+        );
+    }
+}
+
+#[test]
+fn correction_forecast_lists_the_target_owner_and_owners_of_proposed_paths() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[components.api]\n[components.cli]\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for tag in ["api-v1.0.0", "cli-v1.0.0"] {
+        repo.git(&["tag", tag]);
+    }
+    std::fs::create_dir(repo.0.join("api")).unwrap();
+    std::fs::write(repo.0.join("api/file"), "feature").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("feat: wrong");
+    let id = repo.git(&["rev-parse", "HEAD"]);
+    let message =
+        format!("chore: correct\n\nBumpthis-Corrects: {id}\nBumpthis-Replacement: fix: right");
+    let rows = impact(&repo, &message, &[]);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "api");
+    assert_eq!(rows[0]["beforeNextVersion"], "1.1.0");
+    assert_eq!(rows[0]["afterNextVersion"], "1.0.1");
+
+    let rows = impact(&repo, &message, &["cli/file"]);
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[1]["name"], "cli");
+}

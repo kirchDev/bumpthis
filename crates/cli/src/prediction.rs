@@ -467,6 +467,9 @@ impl Prediction {
             .commits
             .iter()
             .filter(|c| {
+                if bumpthis_core::overrides::trailer(&c.message, "Bumpthis-Corrects").is_some() {
+                    return self.state.corrections.contributing_sources.contains(&c.id);
+                }
                 self.overrides.replacements.contains_key(&c.id)
                     || bumpthis_core::overrides::trailer(&c.message, "Release-As").is_some()
                     || !matches!(

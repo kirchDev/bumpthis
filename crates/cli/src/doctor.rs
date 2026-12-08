@@ -135,7 +135,12 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
             }
             report.check_range(prediction);
         }
-        Err(finding) if finding.code == "release.invalid_override" => {
+        Err(finding)
+            if matches!(
+                finding.code,
+                "release.invalid_override" | "release.invalid_correction"
+            ) =>
+        {
             report.findings.push(finding);
         }
         Err(mut finding)
@@ -181,6 +186,7 @@ impl Report {
             ));
         }
         let state = prediction.state;
+        self.findings.extend(state.corrections.findings);
         if state.last_release.is_none() {
             self.information
                 .push("No matching release tag. The next release is a first release.".into());
