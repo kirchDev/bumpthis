@@ -15,6 +15,9 @@ use crate::repository::{RepositoryArgs, component_history, report_import};
 
 #[derive(clap::Args, Default, Clone)]
 pub struct BuildArgs {
+    /// Compare committed Rust APIs and apply configured minimum bumps.
+    #[arg(long)]
+    pub check_api: bool,
     /// Generate a pre-release build for the predicted base version.
     #[arg(long, value_name = "CHANNEL")]
     pub prerelease: Option<BuildChannel>,
@@ -36,6 +39,7 @@ impl From<bumpthis_mcp::BuildRequest> for ForecastArgs {
         Self {
             repository: request.repository.into(),
             build: BuildArgs {
+                check_api: false,
                 date: request.date,
                 prerelease: request.prerelease,
             },
@@ -112,7 +116,7 @@ pub fn selected_prediction(
         return Ok(predictions.remove(name).expect("configured component"));
     }
     let state = args.selected_history(config, format, component, line)?;
-    let mut prediction = Prediction::from_state(state, config, component, build, None)?;
+    let mut prediction = Prediction::checked(&args.path, state, config, component, build, None)?;
     prediction.select_build(&args.path, build, None)?;
     Ok(prediction)
 }
@@ -130,7 +134,7 @@ pub fn component_predictions(
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
         let state = read_release_state_in_line(path, &format, line)?;
-        let mut prediction = Prediction::from_state(state, config, None, build, None)?;
+        let mut prediction = Prediction::checked(path, state, config, None, build, None)?;
         prediction.select_build(path, build, None)?;
         predictions.insert(".".into(), prediction);
         return Ok((predictions, BTreeSet::new()));
@@ -150,7 +154,8 @@ pub fn component_predictions(
     for (name, state) in states {
         predictions.insert(
             name.to_owned(),
-            Prediction::from_state(
+            Prediction::checked(
+                path,
                 state,
                 config,
                 config.components.get(name),
@@ -247,6 +252,7 @@ pub fn component_predictions(
 }
 
 pub struct Prediction {
+    pub api_evidence: Option<crate::api_check::Evidence>,
     pub overrides: overrides::Overrides,
     pub note_date: Option<String>,
     pub note_links: Option<crate::changelog::LinkBase>,
@@ -347,6 +353,33 @@ fn build_candidate<'a>(
 }
 
 impl Prediction {
+    fn checked(
+        path: &Path,
+        state: ReleaseState,
+        config: &Config,
+        component: Option<&Component>,
+        build: &BuildArgs,
+        family: Option<&StableVersion>,
+    ) -> Result<Self, Diagnostic> {
+        let mut prediction = Self::from_state(state, config, component, build, family)?;
+        if build.check_api && component.map_or(config.api_minimum, |c| c.api_minimum) {
+            let evidence = crate::api_check::measure(path, &prediction, config, component)?;
+            if evidence.required > prediction.bump {
+                if prediction.overrides.forced.is_some() {
+                    return Err(evidence.invalid_override());
+                }
+                prediction.bump = evidence.required;
+                prediction.version = StableVersion::next_release(
+                    prediction.baseline.as_ref(),
+                    config.initial_version_for(component),
+                    prediction.bump,
+                );
+            }
+            prediction.api_evidence = Some(evidence);
+        }
+        Ok(prediction)
+    }
+
     pub fn from_state(
         state: ReleaseState,
         config: &Config,
@@ -408,6 +441,7 @@ impl Prediction {
             })
             .transpose()?;
         Ok(Self {
+            api_evidence: None,
             overrides,
             note_date,
             note_links: None,
@@ -446,11 +480,15 @@ impl Prediction {
                     )
             })
             .map(|c| c.id.as_str())
+            // The checker builds the whole snapshot. Its inputs may live outside
+            // this component, for example a shared file loaded with include!().
+            .chain(self.api_evidence.iter().map(|api| api.checked.as_str()))
             .chain(upstream.into_iter().flatten().map(String::as_str))
     }
 
     fn effective_build(&self, requested: &BuildArgs) -> BuildArgs {
         BuildArgs {
+            check_api: requested.check_api,
             prerelease: requested
                 .prerelease
                 .clone()
@@ -520,6 +558,9 @@ impl Prediction {
             "pending": self.version.is_some(),
             "bump": self.bump.to_string(),
         });
+        if let Some(api) = &self.api_evidence {
+            summary["apiCheck"] = api.json();
+        }
         if !self.overrides.evidence.is_empty() {
             summary["overrides"] = serde_json::json!(self.overrides.evidence);
         }
@@ -530,6 +571,9 @@ impl Prediction {
         match self.version_text() {
             Some(version) => println!("{version} ({})", self.bump),
             None => println!("No release pending."),
+        }
+        if let Some(api) = &self.api_evidence {
+            println!("{api}");
         }
         for entry in &self.overrides.evidence {
             println!("{entry}");
