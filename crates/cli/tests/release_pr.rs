@@ -2167,7 +2167,14 @@ suite = ["cli", "lib"]
                 "https://discord.invalid/fixture",
             )
             .env("PATH", path)
-            .env("GITHUB_TOKEN", "fixture");
+            .env(
+                if cfg!(windows) {
+                    "GITHUB_Token"
+                } else {
+                    "GITHUB_TOKEN"
+                },
+                "fixture",
+            );
         cmd
     }
 

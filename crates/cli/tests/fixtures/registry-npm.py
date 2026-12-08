@@ -36,6 +36,7 @@ if args[0] == "--version":
     sys.exit(0)
 if trusted:
     assert "NODE_AUTH_TOKEN" not in os.environ
+    assert "GITHUB_TOKEN" not in os.environ
     assert Path(os.environ["NPM_CONFIG_USERCONFIG"]).parent == Path.cwd()
     assert any(Path(arg.removeprefix("--prefix=")) == Path.cwd() for arg in sys.argv if arg.startswith("--prefix="))
     if args[0] == "publish":

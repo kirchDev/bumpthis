@@ -247,13 +247,10 @@ fn trusted_command(action: &str, artifacts: &Path) -> Command {
         .env("NPM_CONFIG_CACHE", artifacts.join("npm-cache"));
     for (key, value) in env::vars_os() {
         let name = key.to_string_lossy();
-        if name.eq_ignore_ascii_case("PATH")
-            || cfg!(windows)
-                && ["SystemRoot", "TEMP", "TMP"]
-                    .iter()
-                    .any(|key| name.eq_ignore_ascii_case(key))
-            || name == "CI"
-            || name == "TMPDIR"
+        #[cfg(windows)]
+        let name = name.to_ascii_uppercase();
+        if matches!(name.as_ref(), "PATH" | "CI" | "TMPDIR")
+            || cfg!(windows) && matches!(name.as_ref(), "SYSTEMROOT" | "TEMP" | "TMP")
             || (action == "publish"
                 && (name.starts_with("GITHUB_") && name != "GITHUB_TOKEN"
                     || name.starts_with("RUNNER_")
