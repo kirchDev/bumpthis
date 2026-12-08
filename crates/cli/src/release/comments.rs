@@ -91,13 +91,10 @@ pub(super) fn run(
                 }
             }
         }
-        let stage = StableVersion::parse(state.current_version())
-            .expect("validated version")
-            .stage();
-        for change in state
-            .bump(stage, config.rules_for(component))
-            .release_commits()
-        {
+        let current = StableVersion::parse(state.current_version()).expect("validated version");
+        let (report, _) =
+            crate::prediction::score_range(&state, &config, component, &current, &change_files)?;
+        for change in report.release_commits() {
             commits
                 .entry(change.id.clone())
                 .or_default()

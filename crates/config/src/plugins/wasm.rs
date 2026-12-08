@@ -42,6 +42,7 @@ fn encode_request(input: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> 
 }
 
 /// A verified module compiled once for one operation at one configuration revision.
+#[derive(Debug)]
 pub struct WasmPlugin {
     name: String,
     module: Module,

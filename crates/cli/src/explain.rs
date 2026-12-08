@@ -35,7 +35,7 @@ fn json_data(prediction: &Prediction) -> Value {
         .zip(&prediction.report.commits)
         .map(|(commit, decision)| {
             let (number, strategy, evidence) = prediction.state.pull_requests.attribution(commit);
-            json!({
+            let mut item = json!({
                 "pullRequest": number,
                 "strategy": strategy.as_str(),
                 "evidence": evidence,
@@ -45,7 +45,11 @@ fn json_data(prediction: &Prediction) -> Value {
                 "bump": decision.bump.to_string(),
                 "rule": decision.rule.as_str(),
                 "conventional": decision.commit.is_ok(),
-            })
+            });
+            if let Some(plugin) = &decision.plugin {
+                item["plugin"] = json!(plugin);
+            }
+            item
         })
         .collect();
     let mut data = prediction.json_summary();
@@ -89,13 +93,21 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
     {
         let bump = decision.bump;
         let rule = decision.rule.as_str();
-        let classification = if decision.commit.is_err() && decision.rule != Rule::NonConventional {
+        let classification = if decision.plugin.is_none()
+            && decision.commit.is_err()
+            && decision.rule != Rule::NonConventional
+        {
             ", non-conventional"
         } else {
             ""
         };
+        let plugin = decision
+            .plugin
+            .as_ref()
+            .map(|name| format!(", plugin {name}"))
+            .unwrap_or_default();
         println!(
-            "{}  {}  {bump} ({rule}{classification})",
+            "{}  {}  {bump} ({rule}{classification}{plugin})",
             commit.short_id, commit.subject
         );
     }

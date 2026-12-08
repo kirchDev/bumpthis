@@ -95,6 +95,7 @@ pub enum Rule {
     Type,
     UnmappedType,
     NonConventional,
+    PluginIgnored,
     IgnoredMerge,
     OverrideOnly,
     CommitOverride,
@@ -115,6 +116,7 @@ impl Rule {
             Rule::FeatureBeforeOne => "feature before 1.0.0",
             Rule::Type => "type mapping",
             Rule::UnmappedType => "unmapped type",
+            Rule::PluginIgnored => "ignored by commit rule plugin",
             Rule::NonConventional => "non-conventional",
             Rule::CommitOverride => "commit override",
             Rule::ReplacedByChangeset => "replaced by change file",
@@ -133,6 +135,7 @@ impl Rule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitDecision<Id> {
     pub id: Id,
+    pub plugin: Option<String>,
     pub commit: Result<Commit, NonConventional>,
     pub bump: Bump,
     pub rule: Rule,
@@ -157,7 +160,8 @@ impl<Id> BumpReport<Id> {
         self.commits.iter().filter(|c| {
             !matches!(
                 c.rule,
-                Rule::IgnoredMerge
+                Rule::PluginIgnored
+                    | Rule::IgnoredMerge
                     | Rule::OverrideOnly
                     | Rule::ReplacedByChangeset
                     | Rule::ReplacedByOverride
@@ -188,6 +192,7 @@ pub fn bump<Id>(
         report.bump = report.bump.max(bump);
         report.commits.push(CommitDecision {
             id,
+            plugin: None,
             commit,
             bump,
             rule,

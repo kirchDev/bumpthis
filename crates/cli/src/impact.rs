@@ -99,22 +99,33 @@ pub(crate) fn preview(
     message: &str,
     paths: Option<&[PathBuf]>,
 ) -> Result<Vec<ComponentImpact>, Diagnostic> {
-    preview_changes(args, message, paths, &ChangeFileUpdates::new(), true)
+    let preview = bumpthis_config::load_preview_from(&args.path, args.config_source.as_deref())?;
+    let rows = preview_changes(
+        args,
+        &preview.config,
+        message,
+        paths,
+        &ChangeFileUpdates::new(),
+        true,
+    )?;
+    if let Some(notice) = preview.notice() {
+        eprintln!("{notice}");
+    }
+    Ok(rows)
 }
 
 pub type ChangeFileUpdates = BTreeMap<String, Option<Vec<u8>>>;
 
 pub(crate) fn preview_changes(
     args: &RepositoryArgs,
+    config: &Config,
     message: &str,
     paths: Option<&[PathBuf]>,
     updates: &ChangeFileUpdates,
     lint_title: bool,
 ) -> Result<Vec<ComponentImpact>, Diagnostic> {
-    let preview = bumpthis_config::load_preview(&args.path)?;
-    let config = &preview.config;
     if lint_title {
-        let (_, warning) = lint::checked_message(message)?;
+        let (_, warning) = lint::checked_message(config, message)?;
         lint::apply_type_policy(warning, config.lint_type_policy)?;
     }
     let line = args.maintenance.resolve(&args.path, config)?;
@@ -347,9 +358,6 @@ pub(crate) fn preview_changes(
             after_next_version: impact.after.map(|v| v.to_string()),
             bump: impact.bump.to_string(),
         });
-    }
-    if let Some(notice) = preview.notice() {
-        eprintln!("{notice}");
     }
     Ok(rows)
 }

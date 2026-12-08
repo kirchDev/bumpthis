@@ -4,8 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{
-    Bump, BumpReport, CommitDecision, Diagnostic, Location, Rule, StableVersion, bump,
-    overrides::Blocks, parse,
+    Bump, BumpReport, CommitDecision, Diagnostic, Location, Rule, StableVersion, overrides::Blocks,
 };
 use bumpthis_git::{Commit, CommitKind, ReleaseState};
 
@@ -142,15 +141,13 @@ impl Overrides {
                 continue;
             }
             if let Some(lines) = blocks.replacements {
-                let mut parsed = Vec::new();
-                for line in &lines {
-                    let replacement = parse(line).map_err(|_| Diagnostic::new(
-                        "release.invalid_override", format!("Invalid commit override line '{line}' in {}.", commit.short_id),
-                        "Put one Conventional Commit header per line between BEGIN_COMMIT_OVERRIDE and END_COMMIT_OVERRIDE.",
-                    ).at(Location::Commit(commit.id.clone())))?;
-                    parsed.push((commit.id.clone(), Ok(replacement)));
-                }
-                let changes = bump(parsed, current.stage(), config.rules_for(component));
+                let changes = crate::commit_rules::replacement_entries(
+                    &lines,
+                    &commit.id,
+                    current.stage(),
+                    config.rules_for(component),
+                )
+                .map_err(|e| e.at(Location::Commit(commit.id.clone())))?;
                 result.evidence.push(format!(
                     "Commit override from {} replaces the generated entries with [{}].",
                     commit.id,

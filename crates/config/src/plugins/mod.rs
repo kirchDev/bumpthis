@@ -331,8 +331,7 @@ mod tests {
         };
         let err = plugin
             .load_wasm("rules", dir.path(), None)
-            .err()
-            .expect("compiler limit");
+            .expect_err("compiler limit");
         assert!(
             err.message.contains("rules") && err.message.contains("32 parameters"),
             "{err}"

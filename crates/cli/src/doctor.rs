@@ -5,7 +5,7 @@ use crate::{
     lint::print_warning,
     repository::{RepositoryArgs, report_import},
 };
-use bumpthis_core::{Bump, Diagnostic, Location, Rule, lint_message};
+use bumpthis_core::{Bump, Diagnostic, Location, Rule};
 use bumpthis_git::{TagFormat, reachable_tags};
 
 pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
@@ -66,7 +66,12 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
     if !preview.config.plugins.is_empty() {
         let root = bumpthis_git::worktree_root(&args.path)?;
         for (name, plugin) in &preview.config.plugins {
-            match plugin.verified_bytes(name, &root, None) {
+            let verified = if plugin.kind == bumpthis_config::plugins::PluginKind::CommitRules {
+                preview.config.commit_rules().map(drop)
+            } else {
+                plugin.verified_bytes(name, &root, None).map(drop)
+            };
+            match verified {
                 Ok(_) => report.information.push(format!("Plugin {name} verified.")),
                 Err(error) => report.findings.push(error),
             }
@@ -152,6 +157,14 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         {
             report.findings.push(finding);
         }
+        Err(finding) if finding.code.starts_with("plugin.") => {
+            if !report.findings.contains(&finding) {
+                report.findings.push(finding);
+            }
+            report
+                .unavailable
+                .push("Version prediction requires a working commit rule plugin.");
+        }
         Err(mut finding)
             if matches!(
                 finding.code,
@@ -217,9 +230,13 @@ impl Report {
                 );
                 continue;
             }
-            let mut diagnostic = match lint_message(&commit.message) {
-                Ok((_, None)) => continue,
-                Ok((_, Some(warning))) => warning,
+            let mut diagnostic = match crate::lint::classification_warning(
+                &commit.message,
+                decision.commit.as_ref().ok(),
+                decision.plugin.is_some(),
+            ) {
+                Ok(None) => continue,
+                Ok(Some(warning)) => warning,
                 Err(error) if decision.rule == Rule::NonConventional => error,
                 Err(_) => continue,
             };

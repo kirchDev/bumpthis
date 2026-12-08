@@ -91,9 +91,49 @@ impl LintReport {
 }
 
 pub fn checked_message(
+    config: &bumpthis_config::Config,
     message: &str,
-) -> Result<(bumpthis_core::Commit, Option<Diagnostic>), Diagnostic> {
-    lint_message(message).map_err(lint_finding)
+) -> Result<(Option<bumpthis_core::Commit>, Option<Diagnostic>), Diagnostic> {
+    let classified = crate::commit_rules::classify(message, config.commit_rules()?)?;
+    let warning = classification_warning(
+        message,
+        classified.parsed.as_ref().ok(),
+        classified.translated,
+    )
+    .map_err(lint_finding)?;
+    Ok((classified.parsed.ok(), warning))
+}
+
+pub fn classification_warning(
+    message: &str,
+    commit: Option<&bumpthis_core::Commit>,
+    translated: bool,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    let Some(commit) = commit else {
+        return if translated {
+            Ok(None)
+        } else {
+            lint_message(message).map(|(_, warning)| warning)
+        };
+    };
+    if translated {
+        let scope = commit
+            .scope
+            .as_ref()
+            .map(|s| format!("({s})"))
+            .unwrap_or_default();
+        let marker = if commit.breaking { "!" } else { "" };
+        Ok(bumpthis_core::type_warning(
+            &commit.kind,
+            &format!("{scope}{marker}: {}", commit.description),
+        ))
+    } else {
+        let header = message.lines().next().unwrap_or_default();
+        Ok(bumpthis_core::type_warning(
+            &commit.kind,
+            &header[commit.kind.len()..],
+        ))
+    }
 }
 
 fn lint_finding(error: Diagnostic) -> Diagnostic {
@@ -111,15 +151,18 @@ pub fn apply_type_policy(
 }
 
 fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic> {
-    let (commit, warning) = match checked_message(message) {
-        Ok(result) => result,
-        Err(error) => return Ok(LintReport::Invalid(error)),
-    };
     let preview =
         bumpthis_config::discover_preview_from(&repo.path, repo.config_source.as_deref())?;
     let notice = preview.as_ref().and_then(|preview| preview.notice());
     let in_repository = preview.is_some();
     let config = preview.map(|preview| preview.config).unwrap_or_default();
+    let (commit, warning) = match checked_message(&config, message) {
+        Ok(result) => result,
+        Err(error) if error.code == "lint.invalid_message" => {
+            return Ok(LintReport::Invalid(error));
+        }
+        Err(error) => return Err(error),
+    };
     let blocker = report_import(&config, repo.component.as_deref()).err();
     if let Some(finding) = &blocker {
         eprintln!("{}", finding.message);
@@ -158,10 +201,22 @@ fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic>
         eprintln!("{notice}");
     }
     let rules = config.rules_for(component);
-    let (bump, _) = rules.classify(&commit, stage.unwrap_or(VersionStage::OneAndAbove));
+    let replacements = bumpthis_core::overrides::Blocks::parse(message).replacements;
+    let classify = |stage| {
+        if let Some(lines) = &replacements {
+            return crate::commit_rules::replacement_entries(lines, "", stage, rules)
+                .map(|report| report.bump)
+                .map_err(lint_finding);
+        }
+        Ok(commit
+            .as_ref()
+            .map_or(Bump::None, |c| rules.classify(c, stage).0))
+    };
+    let bump = classify(stage.unwrap_or(VersionStage::OneAndAbove))?;
     let early = stage
         .is_none()
-        .then(|| rules.classify(&commit, VersionStage::BelowOne).0);
+        .then(|| classify(VersionStage::BelowOne))
+        .transpose()?;
     Ok(LintReport::Valid {
         warning,
         bump,

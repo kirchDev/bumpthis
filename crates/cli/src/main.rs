@@ -4,6 +4,7 @@ mod api_check;
 mod changelog;
 mod changeset;
 mod ci_output;
+mod commit_rules;
 mod components;
 mod doctor;
 mod dry_run;

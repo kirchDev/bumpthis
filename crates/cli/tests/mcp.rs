@@ -1,3 +1,5 @@
+#[path = "support/commit_rules.rs"]
+mod commit_rules;
 mod support;
 
 use serde_json::{Value, json};
@@ -81,8 +83,9 @@ fn preview_changelog_matches_cli_for_pending_and_quiet_repositories() {
     launch.commit("chore: base");
     launch.git(&["tag", "v1.0.0"]);
     let target = Repo::new();
+    commit_rules::configure(&target);
     target.commit("fix(api): reject empty input");
-    target.commit("feat: add search");
+    target.commit("SEARCH+ enable");
 
     let mut client = Client::launch(&launch);
     client.initialize("2025-11-25");
