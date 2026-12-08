@@ -14,10 +14,12 @@ struct Pack {
 
 pub(super) fn publish(
     pkg: &Package,
-    dir: &Path,
+    root: &Path,
     artifacts: &Path,
     create: bool,
 ) -> Result<(), Diagnostic> {
+    let member = root.join(&pkg.dir);
+    let dir = member.as_path();
     let mut parts = pkg.name.split('/');
     let valid = |s: &str| {
         !s.is_empty()
@@ -92,18 +94,15 @@ pub(super) fn publish(
             registry_args.push(format!("--{key}={registry}"));
         }
     }
-    let mut registry_dir = dir.to_owned();
-    if pkg.oidc || pkg.version.preview_channel().is_some() {
-        let (root, url) = effective_registry(pkg, dir, scope_key.as_deref(), &registry_args)?;
-        if pkg.oidc {
-            check_trusted_registry(pkg, config, scope_key.as_deref(), &url)?;
-            registry_args = vec![format!("--registry={NPM_REGISTRY}")];
-        } else {
-            registry_dir = root;
-            registry_args = vec![format!("--registry={url}")];
-            if let Some(key) = &scope_key {
-                registry_args.push(format!("--{key}={url}"));
-            }
+    let (registry_dir, url) =
+        effective_registry(pkg, root, dir, scope_key.as_deref(), &registry_args)?;
+    if pkg.oidc {
+        check_trusted_registry(pkg, config, scope_key.as_deref(), &url)?;
+        registry_args = vec![format!("--registry={NPM_REGISTRY}")];
+    } else {
+        registry_args = vec![format!("--registry={url}")];
+        if let Some(key) = &scope_key {
+            registry_args.push(format!("--{key}={url}"));
         }
     }
     let registry_command = |action: &str| {
@@ -259,19 +258,30 @@ fn check_trusted_registry(
 
 fn effective_registry(
     pkg: &Package,
+    checkout: &Path,
     dir: &Path,
     scope_key: Option<&str>,
     overrides: &[String],
 ) -> Result<(std::path::PathBuf, String), Diagnostic> {
-    // A member's effective .npmrc belongs to its npm workspace root.
-    let prefix = pkg.checked(Command::new("npm").current_dir(dir).arg("prefix"))?;
-    let root = std::str::from_utf8(&prefix)
-        .map_err(|_| pkg.error("Invalid npm project prefix."))?
-        .trim_end_matches(['\r', '\n']);
+    // npm prefix recognizes npm workspaces, but stops at a member of a pnpm-only workspace.
+    let root = match dir
+        .ancestors()
+        .take_while(|dir| dir.starts_with(checkout))
+        .find(|dir| dir.join("pnpm-workspace.yaml").is_file())
+    {
+        Some(dir) => dir.to_owned(),
+        None => {
+            let prefix = pkg.checked(Command::new("npm").current_dir(dir).arg("prefix"))?;
+            std::str::from_utf8(&prefix)
+                .map_err(|_| pkg.error("Invalid npm project prefix."))?
+                .trim_end_matches(['\r', '\n'])
+                .into()
+        }
+    };
     for key in scope_key.into_iter().chain(["registry"]) {
         let out = pkg.checked(
             Command::new("npm")
-                .current_dir(root)
+                .current_dir(&root)
                 .args(["config", "get", key, "--workspaces=false"])
                 .args(overrides),
         )?;
@@ -279,7 +289,7 @@ fn effective_registry(
         if matches!(url, "undefined" | "null" | "") {
             continue;
         }
-        return Ok((root.into(), url.to_owned()));
+        return Ok((root, url.to_owned()));
     }
     Err(pkg.error("Cannot resolve npm package registry."))
 }

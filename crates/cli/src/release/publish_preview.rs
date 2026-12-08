@@ -102,7 +102,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         checkout.prepare(&edits).map_err(forge_error)?;
     }
     checkout.reserve(&source, &tags).map_err(forge_error)?;
-    registry::publish_checkout(root, &packages)?;
+    registry::publish_checkout(root, &packages, true)?;
     let versions: BTreeMap<_, _> = versions
         .iter()
         .map(|(name, version)| (name, version.as_str()))

@@ -144,10 +144,14 @@ pub(super) fn publish(
         return Ok(());
     }
     repo.checkout().map_err(crate::release_pr::forge_error)?;
-    publish_checkout(repo.path(), packages)
+    publish_checkout(repo.path(), packages, create)
 }
 
-pub(super) fn publish_checkout(root: &Path, packages: &[Package]) -> Result<(), Diagnostic> {
+pub(super) fn publish_checkout(
+    root: &Path,
+    packages: &[Package],
+    create: bool,
+) -> Result<(), Diagnostic> {
     if packages.is_empty() {
         return Ok(());
     }
@@ -157,7 +161,7 @@ pub(super) fn publish_checkout(root: &Path, packages: &[Package]) -> Result<(), 
         let dir = root.join(&pkg.dir);
         match pkg.registry {
             Registry::CratesIo => crates_io::publish(pkg, &dir, &artifacts, create)?,
-            Registry::Npm => npm::publish(pkg, &dir, &artifacts, create)?,
+            Registry::Npm => npm::publish(pkg, root, &artifacts, create)?,
         }
     }
     Ok(())

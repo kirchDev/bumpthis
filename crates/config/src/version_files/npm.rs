@@ -130,11 +130,11 @@ impl Package<'_> {
         let preview = versions
             .values()
             .any(|target| target.version.preview_channel().is_some());
-        for group in [
-            &self.dependencies,
-            &self.dev_dependencies,
-            &self.peer_dependencies,
-            &self.optional_dependencies,
+        for (group, development_only) in [
+            (&self.dependencies, false),
+            (&self.dev_dependencies, true),
+            (&self.peer_dependencies, false),
+            (&self.optional_dependencies, false),
         ] {
             for (key, raw) in group {
                 let (span, value) = text(raw, edit.source)?;
@@ -174,7 +174,7 @@ impl Package<'_> {
                             format!("npm:{package}@{}", target.version)
                         };
                         edit.replace(span, &value, 0..value.len(), &pinned)?;
-                    } else if new.is_some() && workspace.is_some() {
+                    } else if new.is_some() && workspace.is_some() && !development_only {
                         return Err(format!(
                             "No release version for workspace dependency '{key}'."
                         ));

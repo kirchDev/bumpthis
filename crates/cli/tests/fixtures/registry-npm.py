@@ -12,7 +12,9 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 args = [arg for arg in sys.argv[1:] if not arg.startswith("--prefix=")]
 trusted = "--registry=https://registry.npmjs.org/" in args
-if (root / "preview-source").exists() and args[0] in ("prefix", "config", "pack"):
+preview = (root / "preview-source").exists()
+workspace = (root / ".npmrc").exists()
+if (preview and args[0] == "pack") or ((preview or workspace) and args[0] in ("prefix", "config")):
     if args[0] == "pack":
         assert subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip() == (root / "preview-source").read_text()
     os.environ["npm_config_offline"] = "true"
@@ -24,7 +26,7 @@ if args == ["prefix"]:
     sys.exit(0)
 if args[0] == "config":
     assert args[1:3] == ["get", "registry"]
-    print("https://registry.npmjs.org/")
+    print(next((arg.split("=", 1)[1] for arg in args if arg.startswith("--registry=")), "https://registry.npmjs.org/"))
     sys.exit(0)
 if args[0] == "--version":
     print("11.5.1")
@@ -78,6 +80,7 @@ elif args[0] == "publish":
     archive = next(Path(arg) for arg in args if arg.endswith(".tgz"))
     blob = archive.read_bytes()
     if (root / "preview-source").exists():
+        (root / archive.name).write_bytes(blob)
         with tarfile.open(archive) as packed:
             pkg = json.load(packed.extractfile("package/package.json"))
     else:
