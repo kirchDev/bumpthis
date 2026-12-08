@@ -21,6 +21,7 @@ if url == "https://crates.io/api/v1/trusted_publishing/tokens":
     config = sys.stdin.read()
     with (root / "token-requests").open("a") as log:
         if method == "POST":
+            assert (root / "verified-crate").exists()
             assert "fixture-jwt" in config
             print("exchange", file=log)
             print('{"token":"temporary"}')

@@ -90,7 +90,15 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
                 "404" => return Err(pkg.error(super::trusted::FIRST_PUBLICATION)),
                 _ => return Err(pkg.error("crates.io package lookup failed.")),
             }
-            return super::trusted::publish_crate(pkg, &mut upload);
+            // Cargo verifies the archive by running package and dependency build scripts.
+            pkg.checked(
+                cargo("package")
+                    .env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+                    .env_remove("ACTIONS_ID_TOKEN_REQUEST_URL")
+                    .env_remove("BUMPTHIS_CRATES_IO_TOKEN")
+                    .env_remove("CARGO_REGISTRY_TOKEN"),
+            )?;
+            return super::trusted::publish_crate(pkg, upload.arg("--no-verify"));
         }
         pkg.checked(&mut upload)?;
         Ok(())

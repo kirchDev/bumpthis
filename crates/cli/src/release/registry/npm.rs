@@ -139,10 +139,10 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
         let record: serde_json::Value = serde_json::from_slice(&response.stdout)
             .map_err(|_| pkg.error("Cannot read npm registry metadata."))?;
         if !response.status.success() {
-            return if record.pointer("/error/code").and_then(|v| v.as_str()) == Some("E404") {
-                Ok(None)
-            } else {
-                Err(pkg.error("npm registry lookup failed."))
+            return match record.pointer("/error/code").and_then(|v| v.as_str()) {
+                Some("E404") => Ok(None),
+                Some("E401" | "E403") if pkg.trusted => Err(pkg.error(UNREADABLE_PACKAGE)),
+                _ => Err(pkg.error("npm registry lookup failed.")),
             };
         }
         if record["name"] != pkg.name || record["version"] != pkg.version.as_str() {
@@ -174,8 +174,11 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
             if !response.status.success() {
                 let record: serde_json::Value =
                     serde_json::from_slice(&response.stdout).unwrap_or_default();
-                if record.pointer("/error/code").and_then(|v| v.as_str()) == Some("E404") {
-                    return Err(pkg.error(super::trusted::FIRST_PUBLICATION));
+                if matches!(
+                    record.pointer("/error/code").and_then(|v| v.as_str()),
+                    Some("E404" | "E401" | "E403")
+                ) {
+                    return Err(pkg.error(UNREADABLE_PACKAGE));
                 }
                 return Err(pkg.error("npm package lookup failed."));
             }
@@ -200,6 +203,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
     })
 }
 
+const UNREADABLE_PACKAGE: &str = "Cannot read npm package metadata anonymously. If the package does not exist yet, publish its first version once with a registry credential and configure a trusted publisher. If it is private, use token-based publishing.";
 const NPM_REGISTRY: &str = "https://registry.npmjs.org/";
 
 fn check_registry(
@@ -220,11 +224,15 @@ fn check_registry(
     {
         return Err(pkg.error("Trusted npm publishing accepts only registry, access, tag and provenance in publishConfig."));
     }
-    // Read only registry selection from the original project and user configuration.
+    // A member's effective .npmrc belongs to its npm workspace root.
+    let prefix = pkg.checked(Command::new("npm").current_dir(dir).arg("prefix"))?;
+    let root = std::str::from_utf8(&prefix)
+        .map_err(|_| pkg.error("Invalid npm project prefix."))?
+        .trim_end_matches(['\r', '\n']);
     for key in scope_key.iter().map(String::as_str).chain(["registry"]) {
         let out = pkg.checked(
             Command::new("npm")
-                .current_dir(dir)
+                .current_dir(root)
                 .args(["config", "get", key, "--workspaces=false"])
                 .args(overrides),
         )?;

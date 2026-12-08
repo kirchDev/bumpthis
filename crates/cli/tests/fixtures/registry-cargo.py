@@ -16,6 +16,7 @@ if args[0] == "package":
     os.execvp("cargo", ["cargo", *args])
 assert args[0] == "publish"
 if (root / "fixture-identity").exists():
+    assert "--no-verify" in args
     assert os.environ["BUMPTHIS_CRATES_IO_TOKEN"] == "temporary"
     assert "CARGO_REGISTRY_TOKEN" not in os.environ
     assert "temporary" not in args

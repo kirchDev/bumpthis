@@ -11,6 +11,9 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 args = [arg for arg in sys.argv[1:] if not arg.startswith("--prefix=")]
 trusted = "--registry=https://registry.npmjs.org/" in args
+if args == ["prefix"]:
+    print(Path.cwd())
+    sys.exit(0)
 if args[0] == "config":
     assert args[1:3] == ["get", "registry"]
     print("https://registry.npmjs.org/")
@@ -27,6 +30,9 @@ if trusted:
         if (root / "reject-identity").exists():
             sys.exit(1)
     if args[:2] == ["view", "lib"]:
+        if (root / "unreadable-package").exists():
+            print('{"error":{"code":"E404"}}')
+            sys.exit(1)
         print('"lib"')
         sys.exit(0)
 def integrity(blob):
