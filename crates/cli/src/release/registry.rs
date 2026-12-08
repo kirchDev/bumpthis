@@ -175,7 +175,8 @@ impl Package {
             Destination::Npm(registry) => (|| {
                 npm::validate(self)?;
                 let registry = registry.as_ref().map_err(|why| self.error(why))?;
-                if registry.inspect(self, repo)?.is_some() && self.oidc {
+                registry.inspect(self, repo)?;
+                if self.oidc {
                     return npm::published_version(self).map(Some);
                 }
                 Ok(None)
@@ -202,24 +203,10 @@ impl Package {
             Destination::CratesIo => crates_io::lookup(self)?.is_some(),
             Destination::Npm(registry) => {
                 npm::validate(self)?;
-                if registry
+                registry
                     .as_ref()
                     .map_err(|why| self.error(why))?
-                    .inspect(self, repo)?
-                    .is_none()
-                {
-                    for action in [
-                        format!("Look up {name} in the npm registry"),
-                        format!("Request trusted publishing credentials for {name}"),
-                        format!("Publish {name} with trusted publishing"),
-                    ] {
-                        plan.add(
-                            State::NotVerifiable,
-                            format!("{action}: npm resolves the registry variable at publication"),
-                        );
-                    }
-                    return Ok(());
-                }
+                    .inspect(self, repo)?;
                 npm::published_version(self)?
             }
         };
@@ -238,10 +225,8 @@ impl Package {
                 format!("Verify the Cargo package for {name}"),
             );
         } else {
-            plan.add(
-                State::NotVerifiable,
-                format!("Check npm 11.5.1 or later for {name}"),
-            );
+            npm::check_version(self, &repo.path().join(".git"))?;
+            plan.add(State::Done, format!("Check npm 11.5.1 or later for {name}"));
         }
         match trusted::identity(self) {
             Ok(_) => plan.add(

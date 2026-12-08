@@ -125,19 +125,7 @@ pub(super) fn publish(
     }
     let spec = format!("{}@{}", pkg.name, pkg.version.as_str());
     let registry_dir = root.join(&registry.project);
-    let url = registry
-        .effective(pkg, |key| {
-            let out = pkg.checked(Command::new("npm").current_dir(&registry_dir).args([
-                "config",
-                "get",
-                key,
-                "--workspaces=false",
-            ]))?;
-            Ok(Some(
-                std::str::from_utf8(&out).unwrap_or("").trim().to_owned(),
-            ))
-        })?
-        .ok_or_else(|| pkg.error("Cannot resolve npm package registry."))?;
+    let url = registry.resolve(pkg, &registry_dir)?;
     let mut registry_args = vec![format!("--registry={url}")];
     if !pkg.oidc
         && let Some(key) = &registry.scope_key
@@ -145,36 +133,13 @@ pub(super) fn publish(
         registry_args.push(format!("--{key}={url}"));
     }
     let registry_command = |action: &str| {
-        let mut cmd = npm(action);
-        cmd.current_dir(&registry_dir);
         if pkg.oidc {
-            // npm can fall back to a configured token after an OIDC rejection.
-            // Use an empty project prefix and separate, absent config files.
-            cmd.current_dir(artifacts)
-                .env_clear()
-                .env("HOME", artifacts)
-                .arg(format!("--prefix={}", artifacts.display()))
-                .env("NPM_CONFIG_USERCONFIG", artifacts.join("user.npmrc"))
-                .env("NPM_CONFIG_GLOBALCONFIG", artifacts.join("global.npmrc"))
-                .env("NPM_CONFIG_CACHE", artifacts.join("npm-cache"));
-            for (key, value) in env::vars_os() {
-                let name = key.to_string_lossy();
-                if name == "PATH"
-                    || name == "CI"
-                    || name == "TMPDIR"
-                    || (action == "publish"
-                        && (name.starts_with("GITHUB_") && name != "GITHUB_TOKEN"
-                            || name.starts_with("RUNNER_")
-                            || matches!(
-                                name.as_ref(),
-                                "ACTIONS_ID_TOKEN_REQUEST_URL" | "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
-                            )))
-                {
-                    cmd.env(key, value);
-                }
-            }
+            trusted_command(action, artifacts)
+        } else {
+            let mut cmd = npm(action);
+            cmd.current_dir(&registry_dir);
+            cmd
         }
-        cmd
     };
     let lookup = || {
         let response = pkg.output(
@@ -210,15 +175,7 @@ pub(super) fn publish(
     };
     pkg.reconcile(&pack.integrity, create, lookup, || {
         if pkg.oidc {
-            let version = pkg.checked(&mut registry_command("--version"))?;
-            let minimum = StableVersion::parse("11.5.1").unwrap();
-            if !std::str::from_utf8(&version)
-                .ok()
-                .and_then(|v| StableVersion::parse(v.trim()))
-                .is_some_and(|v| v.precedence(&minimum).is_ge())
-            {
-                return Err(pkg.error("Trusted publishing requires npm 11.5.1 or later."));
-            }
+            check_version(pkg, artifacts)?;
             let response = pkg.output(
                 registry_command("view")
                     .arg(&pkg.name)
@@ -272,6 +229,50 @@ pub(super) fn publish(
     })
 }
 
+fn trusted_command(action: &str, artifacts: &Path) -> Command {
+    let mut cmd = Command::new("npm");
+    cmd.arg(action);
+    // npm can fall back to a configured token after an OIDC rejection.
+    // Use an empty project prefix and separate, absent config files.
+    cmd.current_dir(artifacts)
+        .env_clear()
+        .env("HOME", artifacts)
+        .arg(format!("--prefix={}", artifacts.display()))
+        .env("NPM_CONFIG_USERCONFIG", artifacts.join("user.npmrc"))
+        .env("NPM_CONFIG_GLOBALCONFIG", artifacts.join("global.npmrc"))
+        .env("NPM_CONFIG_CACHE", artifacts.join("npm-cache"));
+    for (key, value) in env::vars_os() {
+        let name = key.to_string_lossy();
+        if name == "PATH"
+            || name == "CI"
+            || name == "TMPDIR"
+            || (action == "publish"
+                && (name.starts_with("GITHUB_") && name != "GITHUB_TOKEN"
+                    || name.starts_with("RUNNER_")
+                    || matches!(
+                        name.as_ref(),
+                        "ACTIONS_ID_TOKEN_REQUEST_URL" | "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+                    )))
+        {
+            cmd.env(key, value);
+        }
+    }
+    cmd
+}
+
+pub(super) fn check_version(pkg: &Package, artifacts: &Path) -> Result<(), Diagnostic> {
+    let version = pkg.checked(&mut trusted_command("--version", artifacts))?;
+    let minimum = StableVersion::parse("11.5.1").unwrap();
+    if !std::str::from_utf8(&version)
+        .ok()
+        .and_then(|v| StableVersion::parse(v.trim()))
+        .is_some_and(|v| v.precedence(&minimum).is_ge())
+    {
+        return Err(pkg.error("Trusted publishing requires npm 11.5.1 or later."));
+    }
+    Ok(())
+}
+
 const UNREADABLE_PACKAGE: &str = "Cannot read npm package metadata anonymously. If the package does not exist yet, publish its first version once with a registry credential and configure a trusted publisher. If it is private, use token-based publishing.";
 const NPM_REGISTRY: &str = "https://registry.npmjs.org/";
 
@@ -300,64 +301,41 @@ impl Registry {
         &self,
         pkg: &Package,
         repo: &bumpthis_forge::IntegratedRelease,
-    ) -> Result<Option<String>, Diagnostic> {
-        let path = self
-            .project
-            .join(".npmrc")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let files = bumpthis_git::read_root_files(repo.path(), repo.commit.as_str(), &[&path])?;
-        let config = match files.get(&path) {
-            Some(bumpthis_git::RootFile::Regular(bytes)) => {
-                std::str::from_utf8(bytes).unwrap_or_default()
-            }
-            _ => "",
-        };
-        self.effective(pkg, |key| {
-            let env_value = ["npm_config_", "NPM_CONFIG_"].iter().find_map(|prefix| {
-                env::var(format!("{prefix}{key}"))
-                    .ok()
-                    .or_else(|| env::var(format!("{prefix}{}", key.to_ascii_uppercase())).ok())
-            });
-            let project_value = config
-                .lines()
-                .filter_map(|line| line.split_once('='))
-                .filter(|(k, _)| k.trim() == key)
-                .map(|(_, v)| v.trim().trim_matches(['\'', '"']))
-                .next_back();
-            Ok(env_value
-                .or_else(|| project_value.map(str::to_owned))
-                .or_else(|| (key == "registry").then(|| NPM_REGISTRY.to_owned())))
-        })
+    ) -> Result<String, Diagnostic> {
+        repo.checkout().map_err(crate::release_pr::forge_error)?;
+        self.resolve(pkg, &repo.path().join(&self.project))
     }
 
-    fn effective(
-        &self,
-        pkg: &Package,
-        mut setting: impl FnMut(&str) -> Result<Option<String>, Diagnostic>,
-    ) -> Result<Option<String>, Diagnostic> {
+    fn resolve(&self, pkg: &Package, project: &Path) -> Result<String, Diagnostic> {
         for key in self.scope_key.as_deref().into_iter().chain(["registry"]) {
             let value = match self.overrides.get(key) {
-                Some(url) => Some(url.clone()),
-                None => setting(key)?,
+                Some(url) => url.clone(),
+                None => {
+                    let out = pkg.checked(Command::new("npm").current_dir(project).args([
+                        "config",
+                        "get",
+                        key,
+                        "--workspaces=false",
+                    ]))?;
+                    String::from_utf8_lossy(&out).trim().to_owned()
+                }
             };
-            let Some(url) = value.filter(|v| !matches!(v.as_str(), "undefined" | "null" | ""))
-            else {
+            if matches!(value.as_str(), "undefined" | "null" | "") {
                 continue;
-            };
-            if url.contains("${") {
-                return Ok(None);
             }
-            if pkg.oidc && url.trim_end_matches('/') != NPM_REGISTRY.trim_end_matches('/') {
+            if value.contains("${") {
+                return Err(pkg.error("Cannot resolve npm package registry."));
+            }
+            if pkg.oidc && value.trim_end_matches('/') != NPM_REGISTRY.trim_end_matches('/') {
                 return Err(
                     pkg.error("Trusted npm publishing requires https://registry.npmjs.org/.")
                 );
             }
-            return Ok(Some(if pkg.oidc {
+            return Ok(if pkg.oidc {
                 NPM_REGISTRY.to_owned()
             } else {
-                url
-            }));
+                value
+            });
         }
         Err(pkg.error("Cannot resolve npm package registry."))
     }

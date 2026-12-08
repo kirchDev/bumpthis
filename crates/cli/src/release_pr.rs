@@ -325,56 +325,18 @@ pub(crate) fn reconcile(
                 promotion.signoff,
             )
         } else {
-            if let Some(plan) = preview.as_deref_mut() {
-                use crate::dry_run::State;
-                let mut checked: Vec<_> = config
-                    .components
-                    .iter()
-                    .filter(|(_, component)| component.api_minimum)
-                    .map(|(name, _)| name.as_str())
-                    .collect();
-                if config.components.is_empty() && config.api_minimum {
-                    checked.push(".");
-                }
-                if !checked.is_empty() {
-                    let (states, _) = crate::prediction::release_states(
-                        snapshot.path(),
-                        &config,
-                        config.branch_line(base.as_str())?,
-                    )?;
-                    for name in checked {
-                        crate::api_check::inputs(
-                            snapshot.path(),
-                            &states[name],
-                            &config,
-                            config.components.get(name),
-                        )?;
-                        plan.add(
-                            State::NotVerifiable,
-                            format!("Release version for {name} depends on cargo-semver-checks"),
-                        );
-                    }
-                    plan.add(State::NotVerifiable, "File edits, managed branch and pull request depend on the checked release version");
-                    if let Some(command) = &before_commit {
-                        crate::release_commands::preview(
-                            plan,
-                            State::NotVerifiable,
-                            "Before release commit (if a release is pending)",
-                            command,
-                        );
-                    }
-                    plan.add(State::NotVerifiable, "Forge write permissions");
-                    return Ok(());
-                }
-            }
-            let mut plan = plan::Plan::load(
+            let Some(mut plan) = plan::Plan::load(
                 &snapshot,
                 config,
                 base.as_str(),
                 &date,
                 args.prerelease.as_ref(),
                 &commands,
-            )?;
+                preview.as_deref_mut(),
+            )?
+            else {
+                return Ok(());
+            };
             let links = crate::changelog::LinkBase::new(&remote.repository, connection.forge);
             for prediction in plan.predictions.values_mut() {
                 prediction.note_links = Some(links.clone());
