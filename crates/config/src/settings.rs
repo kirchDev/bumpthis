@@ -391,7 +391,7 @@ pub(super) struct ComponentSettings {
     #[cfg_attr(
         test,
         schemars(regex(
-            pattern = r"^[^{}]*(?:\{component\}[^{}]*\{version\}|\{version\}(?:[^{}]*\{component\})?)$"
+            pattern = r"^[^{}]*(?:\{component\}[^{}]*\{version\}|\{version\}(?:[^{}]*\{component\})?)[^{}]*$"
         ))
     )]
     pub(super) tag_template: Option<String>,

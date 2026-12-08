@@ -83,7 +83,7 @@
         },
         "tag-template": {
           "description": "Release tag template containing exactly one {version} placeholder.",
-          "pattern": "^[^{}]*(?:\\{component\\}[^{}]*\\{version\\}|\\{version\\}(?:[^{}]*\\{component\\})?)$",
+          "pattern": "^[^{}]*(?:\\{component\\}[^{}]*\\{version\\}|\\{version\\}(?:[^{}]*\\{component\\})?)[^{}]*$",
           "type": ["string", "null"]
         },
         "version-scheme": {

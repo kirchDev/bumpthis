@@ -59,6 +59,10 @@ fn schema_and_loader_agree_on_configuration_structure() {
             true,
             json!({"signoff": "Release Bot <bot@example.com>", "components": {"api": {"tag-template": "{version}-{component}", "path": "./lib/api"}}}),
         ),
+        (
+            true,
+            json!({"components":{"api":{"tag-template":"v{version}-api"}}}),
+        ),
         (false, json!({"tag-template":"v{ver}"})),
         (
             false,
