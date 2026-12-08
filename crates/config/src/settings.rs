@@ -75,6 +75,7 @@ pub struct Config {
     pub release_comments: bool,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
+    pub trusted_publishing: bool,
     pub changelog_files: BTreeMap<String, String>,
     pub changelog_aggregation: Option<ChangelogAggregation>,
     pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
@@ -123,6 +124,7 @@ impl Default for Config {
             release_comments: false,
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
+            trusted_publishing: false,
             changelog_files: BTreeMap::new(),
             changelog_aggregation: None,
             unmapped: Vec::new(),
@@ -228,6 +230,8 @@ pub(crate) struct Settings {
     release_comments: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     publish: BTreeMap<String, Registry>,
+    #[serde(skip_serializing_if = "is_default")]
+    trusted_publishing: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     changelog_files: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -463,6 +467,7 @@ impl Settings {
             notifications: self.notifications,
             release_comments: self.release_comments,
             publish: self.publish,
+            trusted_publishing: self.trusted_publishing,
             changelog_files: self.changelog_files,
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,

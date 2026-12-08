@@ -79,6 +79,82 @@ mod lifecycle {
     }
 
     #[test]
+    fn custom_notes_survive_preparation_and_publication() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"changelog-date-format = "%Y-%m-%d"
+changelog-template = """
+
+{% for note in notes %}> {{ note }}
+{% endfor %}"""
+"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml", "package.json"]);
+        repo.commit(
+            "feat: introduce filters\n\nBEGIN_RELEASE_NOTES\nUse filters.\nEND_RELEASE_NOTES",
+        );
+        let preview = repo.run("changelog", &["--date", "2026-02-03"]);
+        assert!(preview.status.success(), "{preview:?}");
+        let preview = String::from_utf8(preview.stdout).unwrap();
+        let body = "\n> Use filters.\n";
+        assert_eq!(preview, format!("# 0.1.0 (2026-02-03)\n\n{body}"));
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        let pull: String =
+            serde_json::from_slice(&fs::read(repo.0.join("pull-body")).unwrap()).unwrap();
+        assert!(pull.contains(&preview), "{pull}");
+        merge_prepared(&repo, MergeMethod::Squash);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("CHANGELOG.md")).unwrap(),
+            preview
+        );
+        let result = publish(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let record: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0")).unwrap()).unwrap();
+        assert_eq!(record["body"], body);
+    }
+
+    #[test]
+    fn invalid_templates_stop_before_opening_a_release_pull() {
+        for (template, expected) in [
+            ("text\n{% if %}", "line 2"),
+            ("{{ missing }}", "line 1"),
+            ("# lib 9.9.9 (2026-02-03)", "output line 1"),
+        ] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::write(
+                repo.0.join("bumpthis.toml"),
+                format!("changelog-template = '''{template}'''"),
+            )
+            .unwrap();
+            fs::write(
+                repo.0.join("package.json"),
+                r#"{"name":"widget","version":"0.0.0"}"#,
+            )
+            .unwrap();
+            repo.git(&["add", "bumpthis.toml", "package.json"]);
+            repo.commit("feat: introduce filters");
+            let result = release(&repo, &mock_forge(&repo));
+            assert!(!result.status.success());
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                error.contains("changelog-template") && error.contains(expected),
+                "{error}"
+            );
+            assert!(!repo.0.join("pull-body").exists());
+        }
+    }
+
+    #[test]
     fn version_file_drift_warns_and_opens_the_release_pr() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
@@ -447,6 +523,14 @@ mod lifecycle {
     }
 
     fn merged_packages(method: MergeMethod, settings: &str) -> (Repo, std::ffi::OsString, Value) {
+        merged_packages_with(method, settings, |_| {})
+    }
+
+    fn merged_packages_with(
+        method: MergeMethod,
+        settings: &str,
+        configure: impl FnOnce(&Repo),
+    ) -> (Repo, std::ffi::OsString, Value) {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("bumpthis.toml"),
@@ -471,7 +555,7 @@ suite = ["cli", "lib"]
             if name == "cli" && !settings.is_empty() {
                 manifest["dependencies"] = json!({"lib":"0.0.0"});
             }
-            if settings.contains("npm") {
+            if settings.contains("npm") && !settings.contains("trusted-publishing") {
                 manifest["publishConfig"] = json!({"registry":"https://registry.invalid/"});
             }
             fs::write(repo.0.join(name).join("package.json"), manifest.to_string()).unwrap();
@@ -481,6 +565,7 @@ suite = ["cli", "lib"]
             fs::create_dir(repo.0.join("lib/src")).unwrap();
             fs::write(repo.0.join("lib/src/lib.rs"), "pub const VALUE: u8 = 44;\n").unwrap();
         }
+        configure(&repo);
         repo.git(&["add", "."]);
         repo.commit("chore: configure");
         fs::write(repo.0.join("lib/file"), "feature").unwrap();
@@ -936,8 +1021,19 @@ suite = ["cli", "lib"]
         number: &str,
         extra: &[&str],
     ) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
-            .current_dir(&repo.0)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bumpthis"));
+        cmd.env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+        if repo.0.join("fixture-identity").exists() {
+            cmd.env("GITHUB_ACTIONS", "true")
+                .env(
+                    "ACTIONS_ID_TOKEN_REQUEST_URL",
+                    "https://actions.invalid/token?job=1",
+                )
+                .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture-identity")
+                .env("NODE_AUTH_TOKEN", "stored")
+                .env("CARGO_REGISTRY_TOKEN", "stored");
+        }
+        cmd.current_dir(&repo.0)
             .args([
                 "release",
                 "--write",
@@ -1687,6 +1783,123 @@ notifications = { team = "slack" }"#,
                 "lib\ncli\n"
             );
         }
+    }
+
+    #[test]
+    fn trusted_npm_checks_the_workspace_scoped_registry() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish = { lib = 'npm' }",
+            |repo| {
+                fs::write(
+                    repo.0.join("package.json"),
+                    r#"{"private":true,"workspaces":["lib"]}"#,
+                )
+                .unwrap();
+                fs::write(
+                    repo.0.join("lib/package.json"),
+                    r#"{"name":"@scope/lib","version":"0.0.0"}"#,
+                )
+                .unwrap();
+                fs::write(
+                    repo.0.join(".npmrc"),
+                    "@scope:registry=https://registry.invalid/\n",
+                )
+                .unwrap();
+            },
+        );
+        // Run local npm operations; a registry request would be a test failure.
+        executable(
+            &repo,
+            "npm",
+            r#"#!/bin/sh
+export npm_config_cache="$(dirname "$0")/../npm-cache"
+case "$1" in
+    prefix|config|pack) PATH=${PATH#*:} exec npm "$@" ;;
+    *) exit 99 ;;
+esac
+"#,
+        );
+        let out = publish(&repo, &path);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("requires https://registry.npmjs.org/"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn trusted_npm_publishes_with_the_workflow_identity() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish = { lib = 'npm' }",
+        );
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(repo.0.join("fixture-identity"), "").unwrap();
+        fs::write(repo.0.join("unreadable-package"), "").unwrap();
+        let unreadable = publish(&repo, &path);
+        let diagnostic = String::from_utf8_lossy(&unreadable.stderr);
+        assert!(
+            diagnostic.contains("first version")
+                && diagnostic.contains("private")
+                && diagnostic.contains("token"),
+            "{unreadable:?}"
+        );
+        assert!(!repo.0.join("uploads").exists());
+        fs::remove_file(repo.0.join("unreadable-package")).unwrap();
+        fs::write(repo.0.join("reject-identity"), "").unwrap();
+        let rejected = publish(&repo, &path);
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("id-token: write"),
+            "{rejected:?}"
+        );
+        assert!(!repo.0.join("uploads").exists());
+        fs::remove_file(repo.0.join("reject-identity")).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        fs::remove_file(repo.0.join("fixture-identity")).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        assert_eq!(fs::read_to_string(repo.0.join("uploads")).unwrap(), "lib\n");
+    }
+
+    #[test]
+    fn trusted_crates_io_requests_credentials_only_for_missing_versions() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish = { lib = 'crates-io' }",
+            |repo| {
+                let script = format!(
+                    r#"fn main() {{
+                    for key in ["BUMPTHIS_CRATES_IO_TOKEN", "CARGO_REGISTRY_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"] {{
+                        assert!(std::env::var_os(key).is_none());
+                    }}
+                    std::fs::write({:?}, "verified").unwrap();
+                }}"#,
+                    repo.0.join("verified-crate")
+                );
+                fs::write(repo.0.join("lib/build.rs"), script).unwrap();
+            },
+        );
+        executable(&repo, "cargo", include_str!("fixtures/registry-cargo.py"));
+        let missing = publish(&repo, &path);
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("id-token: write"),
+            "{missing:?}"
+        );
+        fs::write(repo.0.join("fixture-identity"), "").unwrap();
+        fs::write(repo.0.join("first-publication"), "").unwrap();
+        let first = publish(&repo, &path);
+        assert!(String::from_utf8_lossy(&first.stderr).contains("first version"));
+        assert!(!repo.0.join("token-requests").exists());
+        fs::remove_file(repo.0.join("first-publication")).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("revoke"));
+        fs::remove_file(repo.0.join("fixture-identity")).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        assert_eq!(
+            fs::read_to_string(repo.0.join("token-requests")).unwrap(),
+            "exchange\nrevoke\n"
+        );
     }
 
     #[test]

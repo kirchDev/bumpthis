@@ -40,6 +40,9 @@ pub(super) fn validate_date_format(format: &str) -> Result<(), Diagnostic> {
 }
 
 pub(super) fn validate(options: &ChangelogOptions) -> Result<(), Diagnostic> {
+    if let Some(template) = &options.changelog_template {
+        bumpthis_core::changelog::validate_template(template)?;
+    }
     if let Some(format) = &options.changelog_date_format {
         validate_date_format(format)?;
     }

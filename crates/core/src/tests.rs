@@ -266,3 +266,30 @@ fn notes_are_opaque_to_footer_parsing() {
     );
     assert_eq!(crate::overrides::trailer(message, "Release-As"), None);
 }
+
+#[test]
+fn configured_changelog_renders_templates_and_returns_template_errors() {
+    use crate::changelog::{ChangelogOptions, EntryDetails, configured_changelog};
+    let report = bump(
+        [(1, parse("fix: retry"))],
+        VersionStage::OneAndAbove,
+        &BumpRules::default(),
+    );
+    let render = |source: &str| {
+        configured_changelog(
+            Some("0.1.0"),
+            &report,
+            &ChangelogOptions {
+                changelog_template: Some(source.into()),
+                ..Default::default()
+            },
+            |_| None,
+            |_| EntryDetails::default(),
+        )
+    };
+    assert_eq!(
+        render("Custom notes").unwrap().markdown,
+        "# 0.1.0\n\nCustom notes\n"
+    );
+    assert!(matches!(render("{{ missing }}"), Err(error) if error.message.contains("line 1")));
+}
