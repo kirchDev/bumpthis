@@ -1,3 +1,15 @@
+# 0.5.0 (2026-12-08)
+
+## Features
+
+- **git:** correct pending release entries from later commits ([c4dd3d4](https://github.com/kirchdev/bumpthis/commit/c4dd3d4600957e2c63d02a6cf52edbb1f4996fef))
+- **release:** support committed change files ([dcecbb0](https://github.com/kirchdev/bumpthis/commit/dcecbb0bcbac5e018043fb0a84ba06f0244446a3))
+- **release:** run commands before the release commit and after publication ([55744c0](https://github.com/kirchdev/bumpthis/commit/55744c09e45299e9984c1d2e0341262fa9ca6774))
+- **config:** add the plugin foundation ([d70a9d0](https://github.com/kirchdev/bumpthis/commit/d70a9d0e662c70facfae55e9ba12d34eef5c4d28))
+- **config:** update version files through plugins ([049bc99](https://github.com/kirchdev/bumpthis/commit/049bc99e13073048a7f21a944c5972187ce0fefb))
+- translate other commit formats through plugins ([2e9c635](https://github.com/kirchdev/bumpthis/commit/2e9c635d083b755d93bc34e59ac1df1daa5ad619))
+- **cli:** install bumpthis from npm and crates.io ([50c096e](https://github.com/kirchdev/bumpthis/commit/50c096eb037f08dc128e78da77d92032db480f38))
+
 # 0.4.0 (2026-12-08)
 
 ## Bug fixes
