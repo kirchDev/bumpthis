@@ -24,3 +24,7 @@ jobs:
   check:
     name: CI
     uses: kirchDev/workflows/.github/workflows/_ci-check.yml@ef5ac81fb15daa8306e1e18b3b791e5b59e926a6 # v0.21.0
+
+  windows:
+    name: Windows CLI
+    uses: ./.github/workflows/build-cli-windows.yml

@@ -5,7 +5,7 @@ use crate::{
     lint::print_warning,
     repository::{RepositoryArgs, report_import},
 };
-use bumpthis_core::{Bump, Diagnostic, Location, Rule, lint_message};
+use bumpthis_core::{Bump, Diagnostic, Location, Rule};
 use bumpthis_git::{TagFormat, reachable_tags};
 
 pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
@@ -63,6 +63,20 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
     report
         .information
         .extend(preview.config.detection.iter().cloned());
+    if !preview.config.plugins.is_empty() {
+        let root = bumpthis_git::worktree_root(&args.path)?;
+        for (name, plugin) in &preview.config.plugins {
+            let verified = if plugin.kind == bumpthis_config::plugins::PluginKind::CommitRules {
+                preview.config.commit_rules().map(drop)
+            } else {
+                plugin.verified_bytes(name, &root, None).map(drop)
+            };
+            match verified {
+                Ok(_) => report.information.push(format!("Plugin {name} verified.")),
+                Err(error) => report.findings.push(error),
+            }
+        }
+    }
     let (format, component) = args.select(&preview.config, "doctor")?;
     let mut formats = preview
         .config
@@ -135,8 +149,21 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
             }
             report.check_range(prediction);
         }
-        Err(finding) if finding.code == "release.invalid_override" => {
+        Err(finding)
+            if matches!(
+                finding.code,
+                "release.invalid_override" | "release.invalid_correction" | "changeset.invalid"
+            ) =>
+        {
             report.findings.push(finding);
+        }
+        Err(finding) if finding.code.starts_with("plugin.") => {
+            if !report.findings.contains(&finding) {
+                report.findings.push(finding);
+            }
+            report
+                .unavailable
+                .push("Version prediction requires a working commit rule plugin.");
         }
         Err(mut finding)
             if matches!(
@@ -181,6 +208,7 @@ impl Report {
             ));
         }
         let state = prediction.state;
+        self.findings.extend(state.corrections.findings);
         if state.last_release.is_none() {
             self.information
                 .push("No matching release tag. The next release is a first release.".into());
@@ -202,9 +230,13 @@ impl Report {
                 );
                 continue;
             }
-            let mut diagnostic = match lint_message(&commit.message) {
-                Ok((_, None)) => continue,
-                Ok((_, Some(warning))) => warning,
+            let mut diagnostic = match crate::lint::classification_warning(
+                &commit.message,
+                decision.commit.as_ref().ok(),
+                decision.plugin.is_some(),
+            ) {
+                Ok(None) => continue,
+                Ok(Some(warning)) => warning,
                 Err(error) if decision.rule == Rule::NonConventional => error,
                 Err(_) => continue,
             };

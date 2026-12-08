@@ -50,6 +50,16 @@ pub fn read_root_files(
     revision: &str,
     names: &[&str],
 ) -> Result<BTreeMap<String, RootFile>, Error> {
+    read_root_files_bounded(root, revision, names, u64::MAX)
+}
+
+/// Check immutable blob sizes before asking Git for their contents.
+pub fn read_root_files_bounded(
+    root: &Path,
+    revision: &str,
+    names: &[&str],
+    limit: u64,
+) -> Result<BTreeMap<String, RootFile>, Error> {
     let commit = resolve_commit(root, revision)?;
     let mut files = BTreeMap::new();
     if names.is_empty() {
@@ -73,10 +83,26 @@ pub fn read_root_files(
             .ok_or_else(|| invalid_object("missing Git tree entry name", revision))?;
         let fields: Vec<_> = header.split_whitespace().collect();
         let file = match fields.as_slice() {
-            ["100644" | "100755", "blob", id] => RootFile::Regular(
-                output_bytes(git(root, &["cat-file", "blob", id])?)
-                    .map_err(|e| e.at(Location::File(name.into())))?,
-            ),
+            ["100644" | "100755", "blob", id] => {
+                if limit != u64::MAX {
+                    let size = output_text(git(root, &["cat-file", "-s", id])?)?;
+                    let size: u64 = size
+                        .trim_end()
+                        .parse()
+                        .map_err(|_| invalid_object("invalid blob size", revision))?;
+                    if size > limit {
+                        return Err(Error::new(
+                            "git.file_too_large",
+                            format!("{name} exceeds the {limit}-byte size limit."),
+                            "Use a smaller file.",
+                        ));
+                    }
+                }
+                RootFile::Regular(
+                    output_bytes(git(root, &["cat-file", "blob", id])?)
+                        .map_err(|e| e.at(Location::File(name.into())))?,
+                )
+            }
             [_, _, _] => RootFile::NonRegular,
             _ => return Err(invalid_object("invalid Git tree entry", revision)),
         };
@@ -181,4 +207,103 @@ pub fn workspace_paths(
             })
         })
         .collect()
+}
+
+/// List direct children of the changeset directory in a pinned tree.
+pub fn changeset_paths(root: &Path, revision: &str, dir: &str) -> Result<Vec<String>, Error> {
+    let list = output_bytes(git(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "--full-tree",
+            "--name-only",
+            "-z",
+            revision,
+            "--",
+            &format!("{dir}/"),
+        ],
+    )?)?;
+    list.split(|b| *b == 0)
+        .filter(|p| p.ends_with(b".md"))
+        .map(|bytes| {
+            str::from_utf8(bytes)
+                .map(String::from)
+                .map_err(|e| invalid_object(e.to_string(), revision))
+        })
+        .filter(|p| !matches!(p, Ok(path) if path.ends_with("/README.md")))
+        .collect()
+}
+
+/// Walk only changes to this directory. Rewritten parents point at the previous
+/// relevant trees, including both sides when a merge combines different edits.
+pub fn directory_history(
+    root: &Path,
+    revision: &str,
+    dir: &str,
+) -> Result<Vec<(String, Vec<String>)>, Error> {
+    let root = worktree_root(root)?;
+    let rows = output_text(git(
+        &root,
+        &[
+            "--literal-pathspecs",
+            "rev-list",
+            "--parents",
+            "--reverse",
+            "--topo-order",
+            "--simplify-merges",
+            revision,
+            "--",
+            dir,
+        ],
+    )?)?;
+    Ok(rows
+        .lines()
+        .map(|line| {
+            let mut ids = line.split_whitespace();
+            (
+                ids.next().expect("rev-list commit").to_owned(),
+                ids.map(str::to_owned).collect(),
+            )
+        })
+        .collect())
+}
+
+/// Map renamed destinations to their old paths between two directory snapshots.
+pub fn directory_renames(
+    root: &Path,
+    parent: &str,
+    commit: &str,
+    dir: &str,
+) -> Result<BTreeMap<String, String>, Error> {
+    let root = worktree_root(root)?;
+    let bytes = output_bytes(git(
+        &root,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--name-status",
+            "--no-relative",
+            "--find-renames",
+            "--diff-filter=R",
+            "-z",
+            parent,
+            commit,
+            "--",
+            dir,
+        ],
+    )?)?;
+    let paths = str::from_utf8(&bytes).map_err(|e| invalid_object(e.to_string(), commit))?;
+    let mut fields = paths.split_terminator('\0');
+    let mut renames = BTreeMap::new();
+    while fields.next().is_some() {
+        let old = fields
+            .next()
+            .ok_or_else(|| invalid_object("missing rename source", commit))?;
+        let new = fields
+            .next()
+            .ok_or_else(|| invalid_object("missing rename destination", commit))?;
+        renames.insert(new.to_owned(), old.to_owned());
+    }
+    Ok(renames)
 }

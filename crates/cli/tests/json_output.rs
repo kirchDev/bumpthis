@@ -14,6 +14,26 @@ fn schema() -> jsonschema::Validator {
 }
 
 #[test]
+fn created_changeset_validates_against_schema_v1() {
+    let repo = Repo::new();
+    let out = repo.run(
+        "changeset",
+        &[
+            "first",
+            "--component",
+            ".:patch",
+            "--text",
+            "hello",
+            "--json",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["data"]["path"], ".changeset/first.md");
+    schema().validate(&doc).unwrap();
+}
+
+#[test]
 fn cli_output_validates_against_schema_v1() {
     let repo = Repo::new();
     fs::write(
@@ -59,6 +79,15 @@ fn cli_output_validates_against_schema_v1() {
     for command in ["changelog", "components", "explain", "doctor"] {
         run(&[command], 0, command, true, None);
     }
+    run(&["plugin", "list"], 0, "plugin", true, None);
+    let preview = run(
+        &["publish-preview", "snapshot"],
+        0,
+        "publish-preview",
+        true,
+        None,
+    );
+    assert_eq!(preview["versions"], json!({}));
     let next = run(&["next"], 0, "next", true, None);
     assert_eq!(next["currentVersion"], "2.1.0");
     assert_eq!(next["pending"], false);
@@ -68,6 +97,23 @@ fn cli_output_validates_against_schema_v1() {
     run(&["lint", "bad message"], 1, "lint", true, None);
     run(&["doctor", "--path", "missing"], 2, "doctor", false, None);
     run(&["next", "--component", "missing"], 2, "next", false, None);
+    let blocked = run(
+        &[
+            "release",
+            "--pr",
+            "1",
+            "--target",
+            "main",
+            "--project",
+            "invalid",
+            "--dry-run",
+        ],
+        2,
+        "release-plan",
+        true,
+        None,
+    );
+    assert_eq!(blocked["steps"][0]["state"], "blocked");
     run(&["--unknown"], 2, "bumpthis", false, None);
     for (message, path, status, expected) in [
         (

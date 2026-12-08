@@ -9,9 +9,12 @@ use bumpthis_forge::{Branch, IntegratedRelease, ObjectId, ReleasePulls};
 use std::collections::BTreeMap;
 
 pub(crate) struct Promotion {
+    command_paths: Vec<String>,
+    pub versions: crate::release_commands::Versions,
+    pub api_checks: BTreeMap<String, String>,
     pub signoff: Option<String>,
     pub candidate: ObjectId,
-    pub edits: BTreeMap<String, String>,
+    pub edits: bumpthis_forge::ReleaseEdits,
     pub pull_notes: Vec<String>,
 }
 
@@ -22,6 +25,7 @@ pub(crate) fn plan(
     parent: &ObjectId,
     date: &str,
     owners: Option<&[String]>,
+    mut preview: Option<&mut crate::dry_run::Plan>,
 ) -> Result<Promotion, Diagnostic> {
     date.parse::<UtcDate>().map_err(invalid)?;
     let pull = client.merged_pull(number, branch).map_err(forge_error)?;
@@ -42,19 +46,33 @@ pub(crate) fn plan(
     let mut pull_notes = Vec::new();
     let candidate = publications(client, &repo)?;
     for publication in candidate.releases {
-        if candidate.verification.sign_tags
+        if client.bitbucket_cloud().is_some()
+            || !publication.attachments.is_empty()
+            || candidate.verification.sign_tags
             || candidate
                 .verification
                 .artifacts
                 .contains_key(&publication.name)
         {
-            super::verification::reconcile(
-                client,
-                &repo,
-                &publication,
-                &candidate.verification,
-                bumpthis_forge::PublicationMode::VerifyOnly,
-            )?;
+            if let Some(plan) = preview.as_deref_mut() {
+                super::preview::publication(
+                    client,
+                    &repo,
+                    repo.commit.as_str(),
+                    &publication,
+                    &candidate.verification,
+                    true,
+                    plan,
+                )?;
+            } else {
+                super::verification::reconcile(
+                    client,
+                    &repo,
+                    &publication,
+                    &candidate.verification,
+                    bumpthis_forge::PublicationMode::VerifyOnly,
+                )?;
+            }
         } else {
             client
                 .verify_candidate(&publication.tag, parent, publication.text())
@@ -85,6 +103,15 @@ pub(crate) fn plan(
         notes.entry(path).or_default().push(section);
         versions.insert(publication.name, stable.into());
     }
+    if client.bitbucket_cloud().is_some() {
+        if let Some(plan) = preview {
+            for package in &candidate.packages {
+                package.preview_verification(&repo, plan);
+            }
+        } else {
+            super::registry::publish(&repo, &candidate.packages, false)?;
+        }
+    }
     let edits = release_edits(
         repo.path(),
         parent.as_str(),
@@ -94,6 +121,16 @@ pub(crate) fn plan(
         owners,
     )?;
     Ok(Promotion {
+        command_paths: config
+            .release_commands
+            .before_commit
+            .map(|c| c.paths)
+            .unwrap_or_default(),
+        versions: versions
+            .into_iter()
+            .map(|(name, version)| (name, version.to_string()))
+            .collect(),
+        api_checks: repo.api_checks,
         signoff: config.signoff,
         candidate: repo.commit,
         edits,
@@ -107,6 +144,7 @@ pub(super) fn verify(
     repo: &IntegratedRelease,
     requested: Option<u64>,
     date: &str,
+    preview: Option<&mut crate::dry_run::Plan>,
 ) -> Result<(), Diagnostic> {
     if repo.promotion != requested {
         return Err(invalid(
@@ -114,7 +152,26 @@ pub(super) fn verify(
         ));
     }
     if let Some(number) = requested {
-        let promotion = plan(client, branch, number, &repo.parent, date, None)?;
+        let mut promotion = plan(client, branch, number, &repo.parent, date, None, preview)?;
+        // integrated_release verified that these blobs match the reviewed PR.
+        let paths = promotion
+            .command_paths
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let generated = bumpthis_git::read_root_files(repo.path(), repo.commit.as_str(), &paths)?;
+        for (path, file) in generated {
+            let bumpthis_git::RootFile::Regular(bytes) = file else {
+                return Err(invalid(format!(
+                    "Expected a regular generated file at {path}."
+                )));
+            };
+            let text = String::from_utf8(bytes)
+                .map_err(|_| invalid(format!("Expected UTF-8 at {path}.")))?;
+            if promotion.edits.insert(path, Some(text)).is_some() {
+                return Err(invalid("Generated file overlaps a planned promotion edit."));
+            }
+        }
         repo.verify_promotion(&promotion.candidate, &promotion.edits)
             .map_err(forge_error)?;
     }

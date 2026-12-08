@@ -1,7 +1,8 @@
 use super::{Diagnostic, Package, Path};
+use bumpthis_core::StableVersion;
 use serde::Deserialize;
-use std::fs;
 use std::process::Command;
+use std::{collections::BTreeMap, env, path::PathBuf};
 
 #[derive(Deserialize)]
 struct Pack {
@@ -11,7 +12,11 @@ struct Pack {
     integrity: String,
 }
 
-pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+fn npm_command() -> Command {
+    Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+}
+
+pub(super) fn validate(pkg: &Package) -> Result<(), Diagnostic> {
     let mut parts = pkg.name.split('/');
     let valid = |s: &str| {
         !s.is_empty()
@@ -29,9 +34,82 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
     if !valid_name {
         return Err(pkg.error("Invalid npm registry package name."));
     }
+    Ok(())
+}
+
+pub(super) struct Registry {
+    project: PathBuf,
+    scope_key: Option<String>,
+    overrides: BTreeMap<String, String>,
+}
+
+fn validate_url(url: &str) -> Result<(), &'static str> {
+    let invalid = "Invalid npm publish registry.";
+    let (scheme, address) = url.split_once("://").ok_or(invalid)?;
+    let authority = address.split('/').next().unwrap_or_default();
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || authority.is_empty()
+        || authority.contains('@')
+        || url.contains(['?', '#', '\\'])
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(invalid);
+    }
+    Ok(())
+}
+
+pub(super) fn registry(
+    name: &str,
+    source: &str,
+    trusted: bool,
+    project: PathBuf,
+) -> Result<Registry, &'static str> {
+    // npm applies publishConfig only to publication. Give the metadata read the
+    // same registry override, including a scoped package's registry selection.
+    let manifest: serde_json::Value =
+        serde_json::from_str(source).map_err(|_| "Invalid npm manifest.")?;
+    let config = &manifest["publishConfig"];
+    let scope_key = name
+        .split_once('/')
+        .map(|(scope, _)| format!("{scope}:registry"));
+    if trusted
+        && let Some(keys) = config.as_object()
+        && keys.keys().any(|key| {
+            !matches!(key.as_str(), "registry" | "access" | "tag" | "provenance")
+                && Some(key) != scope_key.as_ref()
+        })
+    {
+        return Err(
+            "Trusted npm publishing accepts only registry, access, tag and provenance in publishConfig.",
+        );
+    }
+    let mut overrides = BTreeMap::new();
+    for key in scope_key.as_deref().into_iter().chain(["registry"]) {
+        if let Some(value) = config.get(key) {
+            let url = value.as_str().ok_or("Invalid npm publish registry.")?;
+            validate_url(url)?;
+            overrides.insert(key.to_owned(), url.to_owned());
+        }
+    }
+    Ok(Registry {
+        project,
+        scope_key,
+        overrides,
+    })
+}
+
+pub(super) fn publish(
+    pkg: &Package,
+    root: &Path,
+    artifacts: &Path,
+    registry: &Registry,
+    create: bool,
+) -> Result<(), Diagnostic> {
+    validate(pkg)?;
+    let dir = root.join(&pkg.dir);
     let npm = |action: &str| {
-        let mut cmd = Command::new("npm");
-        cmd.current_dir(dir).arg(action);
+        let mut cmd = npm_command();
+        cmd.current_dir(&dir).arg(action);
         cmd
     };
     let packed = pkg.checked(
@@ -65,69 +143,266 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
     {
         return Err(pkg.error("Cannot verify npm pack identity or SHA-512 integrity."));
     }
-    let spec = format!("{}@{}", pkg.name, pkg.version.as_str());
-    // npm applies publishConfig only to publication. Give the metadata read the
-    // same registry override, including a scoped package's registry selection.
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &fs::read(dir.join("package.json")).map_err(|e| pkg.error(&e.to_string()))?,
-    )
-    .map_err(|_| pkg.error("Invalid npm manifest."))?;
-    let config = &manifest["publishConfig"];
-    let mut registry_args = Vec::new();
-    let mut keys = vec!["registry".to_owned()];
-    if let Some((scope, _)) = pkg.name.split_once('/') {
-        keys.push(format!("{scope}:registry"));
-    }
-    for key in keys {
-        if let Some(value) = config.get(&key) {
-            let registry = value
-                .as_str()
-                .ok_or_else(|| pkg.error("Invalid npm publish registry."))?;
-            registry_args.push(format!("--{key}={registry}"));
+    let registry_args = registry.arguments(pkg, root, artifacts)?;
+    let registry_dir = root.join(&registry.project);
+    let registry_command = |action: &str| {
+        if pkg.oidc {
+            trusted_command(action, artifacts)
+        } else {
+            let mut cmd = npm(action);
+            cmd.current_dir(&registry_dir);
+            cmd
         }
-    }
-    let lookup = || {
-        let response = pkg.output(
-            npm("view")
-                .arg(&spec)
-                .args(&registry_args)
-                .args([
-                    "--json",
-                    "--prefer-online",
-                    "--offline=false",
-                    "--workspaces=false",
-                    "--cache",
-                ])
-                .arg(artifacts.join("npm-cache")),
-        )?;
-        let record: serde_json::Value = serde_json::from_slice(&response.stdout)
-            .map_err(|_| pkg.error("Cannot read npm registry metadata."))?;
-        if !response.status.success() {
-            return if record.pointer("/error/code").and_then(|v| v.as_str()) == Some("E404") {
-                Ok(None)
-            } else {
-                Err(pkg.error("npm registry lookup failed."))
-            };
-        }
-        if record["name"] != pkg.name || record["version"] != pkg.version.as_str() {
-            return Err(pkg.error("Unexpected npm registry package identity."));
-        }
-        record
-            .pointer("/dist/integrity")
-            .and_then(|v| v.as_str())
-            .map(|v| Some(v.to_owned()))
-            .ok_or_else(|| pkg.error("Missing npm registry integrity."))
     };
-    pkg.reconcile(&pack.integrity, lookup, || {
-        let mut upload = npm("publish");
+    let lookup = || lookup_integrity(pkg, registry_command("view"), &registry_args, artifacts);
+    pkg.reconcile(&pack.integrity, create, lookup, || {
+        if pkg.oidc {
+            check_version(pkg, artifacts)?;
+            let response = pkg.output(
+                registry_command("view")
+                    .arg(&pkg.name)
+                    .args(&registry_args)
+                    .args(["name", "--json", "--prefer-online"]),
+            )?;
+            if !response.status.success() {
+                let record: serde_json::Value =
+                    serde_json::from_slice(&response.stdout).unwrap_or_default();
+                if matches!(
+                    record.pointer("/error/code").and_then(|v| v.as_str()),
+                    Some("E404" | "E401" | "E403")
+                ) {
+                    return Err(pkg.error(UNREADABLE_PACKAGE));
+                }
+                return Err(pkg.error("npm package lookup failed."));
+            }
+            super::trusted::identity(pkg)?;
+        }
+        let mut upload = registry_command("publish");
         upload
             .arg(artifacts.join(filename))
             .args(&registry_args)
             .args(["--ignore-scripts", "--workspaces=false"]);
-        if let Some(channel) = pkg.version.candidate_channel() {
+        if let Some(channel) = pkg.version.preview_channel() {
+            let response = pkg.output(
+                registry_command("view")
+                    .arg(format!("{}@{channel}", pkg.name))
+                    .args(registry_args.iter())
+                    .args([
+                        "version",
+                        "--json",
+                        "--prefer-online",
+                        "--offline=false",
+                        "--workspaces=false",
+                    ]),
+            )?;
+            super::preview::check_dist_tag(pkg, &dir, channel, response)?;
+            upload.arg(format!("--tag={channel}"));
+        } else if let Some(channel) = pkg.version.candidate_channel() {
             upload.arg(format!("--tag={}", channel.as_str()));
         }
-        pkg.checked(&mut upload)?;
+        pkg.checked(&mut upload).map_err(|err| {
+            if pkg.oidc {
+                pkg.error(&format!("npm publish failed. {}", super::trusted::SETUP))
+            } else {
+                err
+            }
+        })?;
         Ok(())
     })
+}
+
+fn lookup_integrity(
+    pkg: &Package,
+    mut command: Command,
+    registry_args: &[String],
+    artifacts: &Path,
+) -> Result<Option<String>, Diagnostic> {
+    let response = pkg.output(
+        command
+            .arg(format!("{}@{}", pkg.name, pkg.version.as_str()))
+            .args(registry_args)
+            .args([
+                "--json",
+                "--prefer-online",
+                "--offline=false",
+                "--workspaces=false",
+                "--cache",
+            ])
+            .arg(artifacts.join("npm-cache")),
+    )?;
+    let record: serde_json::Value = serde_json::from_slice(&response.stdout)
+        .map_err(|_| pkg.error("Cannot read npm registry metadata."))?;
+    if !response.status.success() {
+        return match record.pointer("/error/code").and_then(|v| v.as_str()) {
+            Some("E404") => Ok(None),
+            Some("E401" | "E403") if pkg.oidc => Err(pkg.error(UNREADABLE_PACKAGE)),
+            _ => Err(pkg.error("npm registry lookup failed.")),
+        };
+    }
+    if record["name"] != pkg.name || record["version"] != pkg.version.as_str() {
+        return Err(pkg.error("Unexpected npm registry package identity."));
+    }
+    record
+        .pointer("/dist/integrity")
+        .and_then(|v| v.as_str())
+        .map(|v| Some(v.to_owned()))
+        .ok_or_else(|| pkg.error("Missing npm registry integrity."))
+}
+
+fn trusted_command(action: &str, artifacts: &Path) -> Command {
+    let mut cmd = npm_command();
+    cmd.arg(action);
+    // npm can fall back to a configured token after an OIDC rejection.
+    // Use an empty project prefix and separate, absent config files.
+    cmd.current_dir(artifacts)
+        .env_clear()
+        .env("HOME", artifacts)
+        .arg(format!("--prefix={}", artifacts.display()))
+        .env("NPM_CONFIG_USERCONFIG", artifacts.join("user.npmrc"))
+        .env("NPM_CONFIG_GLOBALCONFIG", artifacts.join("global.npmrc"))
+        .env("NPM_CONFIG_CACHE", artifacts.join("npm-cache"));
+    for (key, value) in env::vars_os() {
+        let name = key.to_string_lossy();
+        #[cfg(windows)]
+        let name = name.to_ascii_uppercase();
+        if matches!(name.as_ref(), "PATH" | "CI" | "TMPDIR")
+            || cfg!(windows) && matches!(name.as_ref(), "SYSTEMROOT" | "TEMP" | "TMP")
+            || (action == "publish"
+                && (name.starts_with("GITHUB_") && name != "GITHUB_TOKEN"
+                    || name.starts_with("RUNNER_")
+                    || matches!(
+                        name.as_ref(),
+                        "ACTIONS_ID_TOKEN_REQUEST_URL" | "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+                    )))
+        {
+            cmd.env(key, value);
+        }
+    }
+    cmd
+}
+
+pub(super) fn check_version(pkg: &Package, artifacts: &Path) -> Result<(), Diagnostic> {
+    let version = pkg.checked(&mut trusted_command("--version", artifacts))?;
+    let minimum = StableVersion::parse("11.5.1").unwrap();
+    if !std::str::from_utf8(&version)
+        .ok()
+        .and_then(|v| StableVersion::parse(v.trim()))
+        .is_some_and(|v| v.precedence(&minimum).is_ge())
+    {
+        return Err(pkg.error("Trusted publishing requires npm 11.5.1 or later."));
+    }
+    Ok(())
+}
+
+const UNREADABLE_PACKAGE: &str = "Cannot read npm package metadata anonymously. If the package does not exist yet, publish its first version once with a registry credential and configure a trusted publisher. If it is private, use token-based publishing.";
+const NPM_REGISTRY: &str = "https://registry.npmjs.org/";
+
+pub(super) fn published_version(pkg: &Package) -> Result<bool, Diagnostic> {
+    let endpoint = format!("{NPM_REGISTRY}{}", pkg.name.replace('/', "%2F"));
+    let (body, status) = pkg.registry_get(&endpoint)?;
+    match status.as_str() {
+        "200" => {
+            let metadata: serde_json::Value = serde_json::from_str(&body)
+                .map_err(|_| pkg.error("Cannot read npm registry metadata."))?;
+            if metadata["name"] != pkg.name {
+                return Err(pkg.error("Unexpected npm registry package identity."));
+            }
+            let versions = metadata["versions"]
+                .as_object()
+                .ok_or_else(|| pkg.error("Missing npm versions."))?;
+            Ok(versions.contains_key(pkg.version.as_str()))
+        }
+        "401" | "403" | "404" => Err(pkg.error(UNREADABLE_PACKAGE)),
+        _ => Err(pkg.error("npm package lookup failed.")),
+    }
+}
+
+impl Registry {
+    fn arguments(
+        &self,
+        pkg: &Package,
+        root: &Path,
+        artifacts: &Path,
+    ) -> Result<Vec<String>, Diagnostic> {
+        let registry_dir = root.join(&self.project);
+        let url = self.resolve(pkg, &registry_dir, artifacts)?;
+        let mut registry_args = vec![format!("--registry={url}")];
+        if !pkg.oidc
+            && let Some(key) = &self.scope_key
+        {
+            registry_args.push(format!("--{key}={url}"));
+        }
+        Ok(registry_args)
+    }
+
+    pub(super) fn contains_version(
+        &self,
+        pkg: &Package,
+        repo: &bumpthis_forge::IntegratedRelease,
+    ) -> Result<bool, Diagnostic> {
+        validate(pkg)?;
+        let checkout = bumpthis_git::ReleaseCheckout::new(repo.path(), repo.commit.as_str(), None)?;
+        let root = checkout.path();
+        let artifacts = root.join(".git");
+        let args = self.arguments(pkg, root, &artifacts)?;
+        let mut view = npm_command();
+        view.arg("view").current_dir(root.join(&self.project));
+        Ok(lookup_integrity(pkg, view, &args, &artifacts)?.is_some())
+    }
+
+    pub(super) fn inspect(
+        &self,
+        pkg: &Package,
+        repo: &bumpthis_forge::IntegratedRelease,
+    ) -> Result<String, Diagnostic> {
+        repo.checkout().map_err(crate::release_pr::forge_error)?;
+        self.resolve(
+            pkg,
+            &repo.path().join(&self.project),
+            &repo.path().join(".git"),
+        )
+    }
+
+    fn resolve(
+        &self,
+        pkg: &Package,
+        project: &Path,
+        artifacts: &Path,
+    ) -> Result<String, Diagnostic> {
+        // npm logs even config reads. A configured cache can lie in the caller's checkout.
+        let cache = artifacts.join("npm-cache");
+        for key in self.scope_key.as_deref().into_iter().chain(["registry"]) {
+            let value = match self.overrides.get(key) {
+                Some(url) => url.clone(),
+                None => {
+                    let out = pkg.checked(
+                        npm_command()
+                            .current_dir(project)
+                            .args(["config", "get", key, "--workspaces=false"])
+                            .arg(format!("--cache={}", cache.display()))
+                            .arg(format!("--logs-dir={}", cache.join("_logs").display())),
+                    )?;
+                    String::from_utf8_lossy(&out).trim().to_owned()
+                }
+            };
+            if matches!(value.as_str(), "undefined" | "null" | "") {
+                continue;
+            }
+            if value.contains("${") {
+                return Err(pkg.error("Cannot resolve npm package registry."));
+            }
+            validate_url(&value).map_err(|why| pkg.error(why))?;
+            if pkg.oidc && value.trim_end_matches('/') != NPM_REGISTRY.trim_end_matches('/') {
+                return Err(
+                    pkg.error("Trusted npm publishing requires https://registry.npmjs.org/.")
+                );
+            }
+            return Ok(if pkg.oidc {
+                NPM_REGISTRY.to_owned()
+            } else {
+                value
+            });
+        }
+        Err(pkg.error("Cannot resolve npm package registry."))
+    }
 }

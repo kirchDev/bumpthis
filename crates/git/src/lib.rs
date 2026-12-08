@@ -1,8 +1,9 @@
 //! Read release state from stable tags reachable from HEAD.
 
 mod command_config;
+mod corrections;
 mod edit;
-pub use edit::{has_edit_conflict, manifest_sources, stage_edits};
+pub use edit::{check_edits, has_edit_conflict, manifest_sources, stage_edits};
 mod files;
 mod merges;
 mod paths;
@@ -11,14 +12,15 @@ pub use pull_requests::{MergeStrategy, PullRequests};
 mod revert;
 mod scratch;
 mod snapshot;
-pub use snapshot::ApiSnapshots;
+pub use snapshot::{ApiSnapshots, ReleaseCheckout};
 mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;
 use bumpthis_core::Location;
 pub use bumpthis_core::{StableVersion, VersionLine};
 pub use files::{
-    RootFile, discover_worktree, line_origin, read_root_files, resolve_commit, workspace_paths,
+    RootFile, changeset_paths, directory_history, directory_renames, discover_worktree,
+    line_origin, read_root_files, read_root_files_bounded, resolve_commit, workspace_paths,
     worktree_root,
 };
 pub use paths::{ComponentHistory, ProposedChange};
@@ -174,6 +176,7 @@ pub struct Commit {
 pub struct ReleaseState {
     component: Option<String>,
     footer_commits: BTreeSet<String>,
+    pub corrections: corrections::Corrections,
     pub pull_requests: PullRequests,
     /// Target commit and its UTC committer date, before filtering by component.
     pub target: Option<BuildTarget>,
@@ -376,17 +379,27 @@ pub fn reachable_tags(path: &Path) -> Result<Vec<String>, Error> {
 
 /// List tags reachable from this commit, independently of the current checkout.
 pub fn reachable_tags_at(path: &Path, commit: &str) -> Result<Vec<String>, Error> {
-    let tags = output_bytes(git(
-        path,
-        &[
-            "for-each-ref",
-            "--sort=refname",
-            "--format=%(refname:strip=2)",
-            "--merged",
-            commit,
-            "refs/tags/",
-        ],
-    )?)?;
+    tags_in_range(path, commit, None)
+}
+
+/// Tags reachable at the revision and, optionally, containing an input commit.
+pub fn tags_in_range(
+    path: &Path,
+    revision: &str,
+    contains: Option<&str>,
+) -> Result<Vec<String>, Error> {
+    let mut args = vec![
+        "for-each-ref",
+        "--sort=refname",
+        "--format=%(refname:strip=2)",
+        "--merged",
+        revision,
+    ];
+    if let Some(id) = contains {
+        args.extend(["--contains", id]);
+    }
+    args.push("refs/tags/");
+    let tags = output_bytes(git(path, &args)?)?;
     Ok(tags
         .split(|&b| b == b'\n')
         .filter(|tag| !tag.is_empty())
@@ -718,10 +731,7 @@ pub fn read_release_state_in_line(
     format: &TagFormat,
     line: Option<&VersionLine>,
 ) -> Result<ReleaseState, Error> {
-    let mut state = read_range(path, format, line, &history(path)?, &tag_refs(path)?)?;
-    merges::classify(path, &mut state.commits)?;
-    paths::attribute_root_footers(path, &mut state, format.component.as_deref().unwrap_or("."))?;
-    Ok(state)
+    ComponentHistory::new(path, [])?.read_with_proposal(format, None, line, None)
 }
 
 fn read_range(
@@ -730,6 +740,7 @@ fn read_range(
     line: Option<&VersionLine>,
     history: &History,
     tags: &[u8],
+    proposal: Option<(&str, ProposedChange<'_>)>,
 ) -> Result<ReleaseState, Error> {
     let graph = &history.graph;
     let (tags, released) = checked_baseline(path, format, line, graph, tags)?;
@@ -744,7 +755,8 @@ fn read_range(
         &commits,
         history.target.as_ref().map(|head| head.id.as_str()),
     );
-    Ok(ReleaseState {
+    let mut state = ReleaseState {
+        corrections: Default::default(),
         component: format.component.clone(),
         footer_commits: BTreeSet::new(),
         pull_requests,
@@ -752,5 +764,10 @@ fn read_range(
         target: history.target.clone(),
         version_tags: tags.reachable,
         commits,
-    })
+    };
+    if let Some((message, change)) = proposal {
+        state.propose_change(path, message, change)?;
+    }
+    state.corrections = corrections::Corrections::resolve(&state, history, &released)?;
+    Ok(state)
 }

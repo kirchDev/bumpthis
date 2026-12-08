@@ -3,6 +3,7 @@ name = "bumpthis-core"
 version = "0.1.0"
 description = "Commit parsing, bump rules and changelog rendering for bumpthis, free of I/O."
 license = "MIT"
+publish = ["crates-io"]
 edition.workspace = true
 repository.workspace = true
 
@@ -10,9 +11,22 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+minijinja = { version = "2", default-features = false, features = [
+  "debug",
+  "serde"
+] }
 serde = { version = "1", default-features = false, features = [
   "alloc",
   "derive"
 ] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 strsim = "0.11"
+
+[features]
+config-schema = ["dep:schemars"]
+
+[dependencies.schemars]
+version = "1"
+optional = true
+default-features = false
+features = ["derive"]

@@ -8,6 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const SCHEMA_URL: &str =
+    "https://github.com/kirchDev/bumpthis/releases/latest/download/bumpthis.schema.json";
+
 pub struct InitPlan {
     root: PathBuf,
     destination: PathBuf,
@@ -18,9 +21,14 @@ pub struct InitPlan {
 
 impl InitPlan {
     pub fn prepare(directory: &Path, source: Option<&str>) -> Result<Self, Diagnostic> {
-        let root = worktree_root(directory)?
-            .canonicalize()
-            .map_err(|e| write_error(directory, e))?;
+        let root = worktree_root(directory)?;
+        // On Windows, `canonicalize` returns a verbatim path that many programs cannot open.
+        let root = if cfg!(windows) {
+            std::path::absolute(root)
+        } else {
+            root.canonicalize()
+        }
+        .map_err(|e| write_error(directory, e))?;
         let original = working_files(&root, &NAMES)?;
         let name = match original.first_key_value() {
             None => NAMES[0],
@@ -43,15 +51,20 @@ impl InitPlan {
             foreign::parse(&root, None, &files)?
         };
         let omissions = config.import_notice(None)?;
-        let settings = Settings::from_import(&config);
+        let mut settings = Settings::from_import(&config);
         let contents = match name {
             "bumpthis.toml" => {
-                toml::to_string_pretty(&settings).map_err(|e| write_error(&destination, e))?
+                let body =
+                    toml::to_string_pretty(&settings).map_err(|e| write_error(&destination, e))?;
+                format!("#:schema {SCHEMA_URL}\n{body}")
             }
             "bumpthis.yaml" => {
-                yaml_serde::to_string(&settings).map_err(|e| write_error(&destination, e))?
+                let body =
+                    yaml_serde::to_string(&settings).map_err(|e| write_error(&destination, e))?;
+                format!("# yaml-language-server: $schema={SCHEMA_URL}\n{body}")
             }
             "bumpthis.json" => {
+                settings.schema = SCHEMA_URL.into();
                 serde_json::to_string_pretty(&settings).map_err(|e| write_error(&destination, e))?
                     + "\n"
             }

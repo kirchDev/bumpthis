@@ -11,20 +11,28 @@ use bumpthis_git::{StableVersion, TagFormat, VersionLine};
 use serde::{Deserialize, Serialize};
 
 /// A repository-relative file and its version selector.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionFile {
+    /// Repository-relative path to the version file.
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub path: String,
+    /// Format or strategy used to update the version.
     pub updater: Updater,
+    /// Name of the component whose version is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<String>,
+    /// Selector used by the chosen updater to find the version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Updater {
+    Plugin,
     HelmAppVersion,
     Citation,
     Codemeta,
@@ -62,17 +70,99 @@ pub enum Updater {
     Podspec,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
+pub struct ReleaseCommands {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_commit: Option<ReleaseCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(extend("allOf" = [{"properties":{"paths":{"maxItems":0}}}])))]
+    pub after_publication: Option<ReleaseCommand>,
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseCommand {
+    /// Program name followed by its literal arguments.
+    #[cfg_attr(test, schemars(length(min = 1), extend("items" = {"type":"string","pattern":"^[^\u{0}]*$"}, "allOf" = [{"items":[{"minLength":1}]}])))]
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(extend("items" = {"type":"string","pattern":"^[^=\u{0}]+$"})))]
+    pub env: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(extend("items" = {"type":"string","pattern":r"^(?!(?:.*/)?(?:\.{1,2}|\.[gG][iI][tT])(?:/|$))[^/:\\\x00]+(?:/[^/:\\\x00]+)*$"})))]
+    pub paths: Vec<String>,
+}
+
+impl ReleaseCommands {
+    fn validate(&self) -> Result<(), Diagnostic> {
+        let invalid = |message| {
+            Diagnostic::new(
+                "config.invalid_setting",
+                message,
+                "Check the release-commands configuration.",
+            )
+        };
+        for command in self.before_commit.iter().chain(&self.after_publication) {
+            if command.argv.first().is_none_or(String::is_empty)
+                || command.argv.iter().any(|a| a.contains('\0'))
+            {
+                return Err(invalid(
+                    "Expected a nonempty release command with a program name.",
+                ));
+            }
+            if command
+                .env
+                .iter()
+                .any(|name| name.is_empty() || name.contains(['=', '\0']))
+            {
+                return Err(invalid(
+                    "Expected environment variable names for the release command.",
+                ));
+            }
+            for path in &command.paths {
+                if path.contains(['\\', ':', '\0'])
+                    || path
+                        .split('/')
+                        .any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"))
+                {
+                    return Err(invalid(
+                        "Expected repository-relative release command paths.",
+                    ));
+                }
+            }
+        }
+        if self
+            .after_publication
+            .as_ref()
+            .is_some_and(|c| !c.paths.is_empty())
+        {
+            return Err(invalid("Only before-commit commands can declare paths."));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub draft: bool,
     pub major_tag: bool,
     pub signoff: Option<String>,
+    pub(crate) commit_rules: Option<crate::commit_rules::CommitRules>,
+    pub plugins: BTreeMap<String, crate::plugins::Plugin>,
+    pub release_commands: ReleaseCommands,
+    pub changeset_dir: String,
     pub comment_mention: String,
     pub prerelease_labels: BTreeMap<String, String>,
     pub changelog: ChangelogOptions,
+    pub attachments: BTreeMap<String, Vec<String>>,
     pub verification: Verification,
+    pub release_comments: bool,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
+    pub trusted_publishing: bool,
     pub changelog_files: BTreeMap<String, String>,
     pub changelog_aggregation: Option<ChangelogAggregation>,
     pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
@@ -90,6 +180,7 @@ pub struct Config {
     /// Internal component names required by each dependent.
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
+    pub api_minimum: bool,
     pub version_scheme: VersionScheme,
     pub version_files: Vec<VersionFile>,
     pub version_drift_exclude: BTreeSet<String>,
@@ -107,6 +198,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            changeset_dir: ".changeset".into(),
             comment_mention: "/bumpthis".into(),
             prerelease_labels: ["alpha", "beta", "rc"]
                 .into_iter()
@@ -116,9 +208,15 @@ impl Default for Config {
             draft: false,
             major_tag: false,
             signoff: None,
+            commit_rules: None,
+            plugins: BTreeMap::new(),
+            release_commands: Default::default(),
+            attachments: BTreeMap::new(),
             verification: Verification::default(),
+            release_comments: false,
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
+            trusted_publishing: false,
             changelog_files: BTreeMap::new(),
             changelog_aggregation: None,
             unmapped: Vec::new(),
@@ -131,6 +229,7 @@ impl Default for Config {
             latest_release: None,
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
+            api_minimum: false,
             version_scheme: VersionScheme::default(),
             version_files: Vec::new(),
             version_drift_exclude: BTreeSet::new(),
@@ -145,13 +244,18 @@ impl Default for Config {
     }
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Verification {
+    /// Sign release tags with the configured OpenPGP key.
     pub sign_tags: bool,
+    /// Release asset filenames to verify and attach for each component.
+    #[cfg_attr(test, schemars(transform = schema::artifact_names))]
     pub artifacts: BTreeMap<String, Vec<String>>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NotificationService {
@@ -160,11 +264,14 @@ pub enum NotificationService {
     Discord,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Registry {
     CratesIo,
     Npm,
+    #[serde(untagged)]
+    Plugin(#[cfg_attr(test, schemars(regex(pattern = "^plugin:.+$")))] String),
 }
 
 #[derive(Clone, Debug)]
@@ -175,12 +282,14 @@ pub struct Component {
     pub name: String,
     pub release_as: Option<StableVersion>,
     pub changelog: ChangelogOptions,
+    pub api_minimum: bool,
     pub version_scheme: VersionScheme,
     pub path: PathBuf,
     pub rules: Option<BumpRules>,
     pub tag_template: String,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LintTypePolicy {
@@ -189,96 +298,222 @@ pub enum LintTypePolicy {
     Error,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ChangelogAggregation {
     ByComponent,
 }
 
+// YAML's string deserializer also accepts plain numbers and booleans.
+fn schema_reference<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    String::deserialize(value).map_err(serde::de::Error::custom)
+}
+
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    /// Editor schema URL. The loader never fetches it.
+    #[serde(
+        rename = "$schema",
+        deserialize_with = "schema_reference",
+        skip_serializing_if = "String::is_empty"
+    )]
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub(super) schema: String,
+    /// Create draft releases.
     #[serde(skip_serializing_if = "is_default")]
     pub(super) draft: bool,
+    /// Maintain a moving tag for the major version.
     #[serde(skip_serializing_if = "is_default")]
     major_tag: bool,
+    /// Identity for the Signed-off-by trailer on release commits.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        test,
+        schemars(regex(
+            pattern = r"^(?![\s\S]*[\x00-\x1f\x7f-\x9f])(?:\s*[^\s<>][^<>]* <[^\s<>@]+@[^\s<>]+>)?$"
+        ))
+    )]
     pub(super) signoff: Option<String>,
+    /// Pinned registry programs and WebAssembly modules.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    plugins: BTreeMap<String, crate::plugins::Plugin>,
+    #[serde(skip_serializing_if = "is_default")]
+    /// Custom commands for release preparation and publication.
+    release_commands: ReleaseCommands,
+    /// Repository-relative directory containing changeset Markdown files.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        test,
+        schemars(regex(
+            pattern = r"^(?!(?:[^/]+/)*(?:\.{1,2}|\.[gG][iI][tT])(?:/|$))[^/:\\\x00-\x1f\x7f-\x9f]+(?:/[^/:\\\x00-\x1f\x7f-\x9f]+)*$"
+        ))
+    )]
+    changeset_dir: Option<String>,
+    /// Command prefix recognized in pull request comments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(regex(pattern = r"^\S+$")))]
     comment_mention: Option<String>,
+    /// Pull request label that requests each prerelease channel.
+    #[cfg_attr(test, schemars(extend("propertyNames" = {
+        "pattern": "^[a-zA-Z0-9-]+$",
+        "not": {"anyOf": [{"enum": ["nightly", "snapshot"]}, {"pattern": "^0[0-9]+$"}]}
+    })))]
     #[serde(skip_serializing_if = "Option::is_none")]
     prerelease_labels: Option<BTreeMap<String, String>>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
+    /// Tag signing and release artifact settings.
     #[serde(skip_serializing_if = "is_default")]
     verification: Verification,
+    /// Files to attach to each component release without verification evidence.
+    #[cfg_attr(test, schemars(transform = schema::artifact_names))]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    attachments: BTreeMap<String, Vec<String>>,
+    /// Notification service for each named destination.
+    #[cfg_attr(test, schemars(extend("propertyNames" = {"pattern": "^[a-z0-9_]+$"})))]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     notifications: BTreeMap<String, NotificationService>,
+    /// Comment on merged pull requests and their closed issues after publication.
+    #[serde(skip_serializing_if = "is_default")]
+    release_comments: bool,
+    /// Package registry for each released component.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     publish: BTreeMap<String, Registry>,
+    /// Use trusted publishing for the configured package registries.
+    #[serde(skip_serializing_if = "is_default")]
+    trusted_publishing: bool,
+    /// Changelog destination for each component.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     changelog_files: BTreeMap<String, String>,
+    /// Layout for a changelog shared by multiple components.
     #[serde(skip_serializing_if = "Option::is_none")]
     changelog_aggregation: Option<ChangelogAggregation>,
+    /// Groups of components that always release together.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true}}]
+    )))]
     linked_groups: BTreeMap<String, Vec<String>>,
+    /// Groups whose releasing members take the next shared version.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true}}]
+    )))]
     version_families: BTreeMap<String, Vec<String>>,
+    /// Component whose GitHub releases receive the Latest label.
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_release: Option<String>,
+    /// Include commits that change no files in release calculations.
     #[serde(skip_serializing_if = "is_default")]
     include_empty_commits: bool,
+    /// Release dependent components when an internal dependency changes.
     #[serde(skip_serializing_if = "is_default")]
     bump_dependents: bool,
+    /// Include development dependencies when determining dependents.
     #[serde(skip_serializing_if = "is_default")]
     include_dev_dependencies: bool,
+    /// Map branch patterns to the version ranges they maintain.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "string", "pattern": schema::maintenance_range_pattern()}}]
+    )))]
     maintenance_branches: BTreeMap<String, String>,
+    /// Use the Rust API check to set the minimum release bump for a single SemVer library.
+    #[serde(skip_serializing_if = "is_default")]
+    api_minimum: bool,
+    /// Version numbering scheme for releases.
     #[serde(skip_serializing_if = "is_default")]
     version_scheme: VersionScheme,
+    /// Literal version markers to update in each repository-relative file.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend("propertyNames" = {"minLength": 1})))]
     version_markers: BTreeMap<String, Vec<String>>,
+    /// Files and selectors to update with the release version.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) version_files: Vec<VersionFile>,
+    /// Repository-relative paths to omit from version drift reports.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    #[cfg_attr(test, schemars(with = "Vec<String>"))]
     version_drift_exclude: BTreeSet<String>,
+    /// Explicit stable version for the next release.
+    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     release_as: Option<String>,
+    /// Stable version used for the first qualifying release.
+    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     initial_version: Option<String>,
+    /// Release tag template containing exactly one {version} placeholder.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[^{}]*\{version\}[^{}]*$")))]
     tag_template: Option<String>,
+    /// Use a minor bump for breaking changes below version 1.0.0.
     breaking_as_minor_before_one: Option<bool>,
+    /// Use a patch bump for nonbreaking features below version 1.0.0.
     feature_as_patch_before_one: Option<bool>,
+    /// Release impact assigned to each commit type.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "BTreeMap<String, Bump>"))]
     type_bumps: BTreeMap<String, String>,
+    /// Lint severity for commit types outside the conventional list.
     lint_type_policy: LintTypePolicy,
+    /// Release settings keyed by component name.
+    #[cfg_attr(test, schemars(extend("propertyNames" = {"pattern": r"\S"})))]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) components: BTreeMap<String, ComponentSettings>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct ComponentSettings {
+    /// Create draft releases.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) draft: Option<bool>,
+    /// Maintain a moving tag for the major version.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) major_tag: Option<bool>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
+    /// Stable version used for the first qualifying release.
+    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) initial_version: Option<String>,
+    /// Explicit stable version for the next release.
+    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) release_as: Option<String>,
+    /// Version numbering scheme for releases.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) version_scheme: Option<VersionScheme>,
+    /// Use the Rust API check to set the minimum release bump for this SemVer library.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub(super) api_minimum: bool,
+    /// Use a minor bump for breaking changes below version 1.0.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) breaking_as_minor_before_one: Option<bool>,
+    /// Use a patch bump for nonbreaking features below version 1.0.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) feature_as_patch_before_one: Option<bool>,
+    /// Repository-relative root directory of the component.
+    #[cfg_attr(test, schemars(length(min = 1), extend("not" = {"type": "string", "pattern": r"^/|(^|/)\.\.(/|$)"})))]
     pub(super) path: Option<PathBuf>,
+    /// Release tag template containing exactly one {version} placeholder.
+    #[cfg_attr(
+        test,
+        schemars(regex(
+            pattern = r"^[^{}]*(?:\{component\}[^{}]*\{version\}|\{version\}(?:[^{}]*\{component\})?)[^{}]*$"
+        ))
+    )]
     pub(super) tag_template: Option<String>,
 }
 
@@ -297,17 +532,14 @@ fn release_as(value: Option<&str>) -> Result<Option<StableVersion>, Diagnostic> 
 }
 
 fn bump(value: &str, key: &str) -> Result<Bump, Diagnostic> {
-    match value {
-        "none" => Ok(Bump::None),
-        "patch" => Ok(Bump::Patch),
-        "minor" => Ok(Bump::Minor),
-        "major" => Ok(Bump::Major),
-        _ => Err(Diagnostic::new(
-            "config.invalid_setting",
-            format!("{key}: unknown bump '{value}'"),
-            "Choose none, patch, minor or major for this type.",
-        )),
-    }
+    Bump::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
+        .map_err(|_| {
+            Diagnostic::new(
+                "config.invalid_setting",
+                format!("{key}: unknown bump '{value}'"),
+                "Choose none, patch, minor or major for this type.",
+            )
+        })
 }
 
 fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
@@ -334,7 +566,12 @@ impl Settings {
         Self {
             draft: config.draft,
             major_tag: config.major_tag,
+            release_comments: config.release_comments,
             signoff: config.signoff.clone(),
+            plugins: config.plugins.clone(),
+            release_commands: config.release_commands.clone(),
+            changeset_dir: (config.changeset_dir != ".changeset")
+                .then(|| config.changeset_dir.clone()),
             comment_mention: (config.comment_mention != "/bumpthis")
                 .then(|| config.comment_mention.clone()),
             prerelease_labels: (config.prerelease_labels != Config::default().prerelease_labels)
@@ -345,6 +582,7 @@ impl Settings {
             latest_release: config.latest_release.clone(),
             version_files: config.version_files.clone(),
             changelog: config.changelog.clone(),
+            api_minimum: config.api_minimum,
             version_scheme: config.version_scheme,
             release_as: config.release_as.as_ref().map(ToString::to_string),
             initial_version: Some(config.initial_version.to_string()),
@@ -363,6 +601,7 @@ impl Settings {
                             initial_version: c.initial_version.as_ref().map(ToString::to_string),
                             release_as: c.release_as.as_ref().map(ToString::to_string),
                             changelog: c.changelog.clone(),
+                            api_minimum: c.api_minimum,
                             version_scheme: (c.version_scheme != config.version_scheme)
                                 .then_some(c.version_scheme),
                             path: Some(c.path.clone()),
@@ -443,20 +682,30 @@ impl Settings {
                 ));
             }
         }
+        for (name, plugin) in &self.plugins {
+            plugin.validate(name)?;
+        }
+        self.release_commands.validate()?;
         let mut config = Config {
+            plugins: self.plugins,
+            release_commands: self.release_commands,
             signoff,
             draft: self.draft,
             major_tag: self.major_tag,
             release_as: release_as(self.release_as.as_deref())?,
             changelog: self.changelog,
+            attachments: self.attachments,
             verification: self.verification,
             notifications: self.notifications,
+            release_comments: self.release_comments,
             publish: self.publish,
+            trusted_publishing: self.trusted_publishing,
             changelog_files: self.changelog_files,
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,
             version_families: self.version_families,
             latest_release: self.latest_release,
+            api_minimum: self.api_minimum,
             version_scheme: self.version_scheme,
             version_drift_exclude: self.version_drift_exclude,
             version_markers: self.version_markers,
@@ -467,6 +716,21 @@ impl Settings {
             lint_type_policy: self.lint_type_policy,
             ..Config::default()
         };
+        if let Some(dir) = self.changeset_dir {
+            if dir.split('/').any(|p| {
+                matches!(p, "" | "." | "..")
+                    || p.eq_ignore_ascii_case(".git")
+                    || p.contains(['\\', ':'])
+                    || p.chars().any(char::is_control)
+            }) {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    "Invalid changeset-dir.",
+                    "Choose a directory relative to the repository root.",
+                ));
+            }
+            config.changeset_dir = dir;
+        }
         if let Some(mention) = self.comment_mention {
             if mention.is_empty() || mention.contains(char::is_whitespace) {
                 return Err(Diagnostic::new(
@@ -595,35 +859,71 @@ impl Settings {
                     changelog: component.changelog,
                     path,
                     tag_template,
+                    api_minimum: component.api_minimum,
                     version_scheme: component.version_scheme.unwrap_or(config.version_scheme),
                     rules,
                 },
             );
         }
-        for (component, names) in &config.verification.artifacts {
-            let mut assets = BTreeSet::new();
-            if !(config.components.contains_key(component)
-                || component == "." && config.components.is_empty())
-                || names.is_empty()
-                || names.iter().any(|name| {
-                    !name.starts_with(|c: char| c.is_ascii_alphanumeric())
-                        || name.ends_with('.')
-                        || !name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                        || ["", ".spdx.json", ".intoto.json", ".sigstore.json"]
-                            .iter()
-                            .any(|suffix| !assets.insert(format!("{name}{suffix}")))
-                })
+        if config.api_minimum
+            && (!config.components.is_empty() || config.version_scheme == VersionScheme::CalVer)
+            || config
+                .components
+                .values()
+                .any(|c| c.api_minimum && c.version_scheme == VersionScheme::CalVer)
+        {
+            return Err(Diagnostic::new(
+                "config.invalid_setting",
+                "api-minimum requires a SemVer library.",
+                "In a component repository, enable api-minimum on each selected SemVer library.",
+            ));
+        }
+        let mut asset_names = BTreeMap::<_, BTreeSet<_>>::new();
+        for (setting, entries, suffixes) in [
+            (
+                "verification.artifacts",
+                &config.verification.artifacts,
+                &["", ".spdx.json", ".intoto.json", ".sigstore.json"][..],
+            ),
+            ("attachments", &config.attachments, &[""][..]),
+        ] {
+            for (component, names) in entries {
+                let assets = asset_names.entry(component).or_default();
+                if !(config.components.contains_key(component)
+                    || component == "." && config.components.is_empty())
+                    || names.is_empty()
+                    || names.iter().any(|name| {
+                        !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                            || name.ends_with('.')
+                            || !name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                            || suffixes
+                                .iter()
+                                .any(|suffix| !assets.insert(format!("{name}{suffix}")))
+                    })
+                {
+                    return Err(Diagnostic::new(
+                        "config.invalid_setting",
+                        format!("Invalid {setting} entry for '{component}'."),
+                        "Choose a release component and distinct artifact filenames without paths or overlapping evidence names.",
+                    ));
+                }
+            }
+        }
+        for (name, registry) in &config.publish {
+            if let Registry::Plugin(target) = registry
+                && !target
+                    .strip_prefix("plugin:")
+                    .and_then(|id| config.plugins.get(id))
+                    .is_some_and(|p| p.kind == crate::plugins::PluginKind::Registry)
             {
                 return Err(Diagnostic::new(
                     "config.invalid_setting",
-                    format!("Invalid verification.artifacts entry for '{component}'."),
-                    "Choose a release component and distinct artifact filenames without paths or overlapping evidence names.",
+                    format!("Invalid registry target '{target}' for '{name}'."),
+                    "Choose crates-io, npm or plugin:<name> for a declared registry plugin.",
                 ));
             }
-        }
-        for name in config.publish.keys() {
             if !(config.components.contains_key(name)
                 || name == "." && config.components.is_empty())
             {
@@ -757,3 +1057,7 @@ impl Config {
         Ok(Some(line))
     }
 }
+
+#[cfg(test)]
+#[path = "schema.rs"]
+mod schema;

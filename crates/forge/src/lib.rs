@@ -57,7 +57,11 @@
 //! clone URL. The token must permit those operations.
 mod bitbucket;
 mod discussion;
+mod release_comments;
 pub use discussion::{Comment, Discussion};
+pub use release_comments::{ReleaseComments, ReleasedItem};
+mod transfer;
+pub use transfer::artifact_sha256;
 mod drafts;
 pub use drafts::{DraftRelease, Drafts};
 mod gitea;
@@ -67,7 +71,10 @@ mod gitlab;
 mod http;
 mod managed;
 mod push;
-pub use managed::{GitRemote, Instructions, IntegratedRelease, ReleaseSnapshot};
+pub use managed::{
+    GitRemote, Instructions, IntegratedRelease, PendingDirect, PreviewCheckout, ReleaseEdits,
+    ReleaseSnapshot,
+};
 mod publication;
 pub use publication::{
     ConfirmedRelease, MANAGED_MARKER, MergedPull, PublicationMode, ReleaseText, is_managed_body,
@@ -248,8 +255,33 @@ pub trait Forge {
 
 /// Operations needed to reconcile a release PR identified by same-project head and base.
 pub trait ReleasePulls: Forge {
+    /// Inspect an annotated version tag without creating it.
+    fn inspect_tag(&self, _tag: &Tag, _target: &ObjectId) -> Result<bool, Error> {
+        Err(Error::Unsupported(Capability::ReleaseLookup))
+    }
+    /// Check the persisted release metadata without creating a missing record.
+    fn inspect_release(
+        &self,
+        _tag: &Tag,
+        _target: &ObjectId,
+        _text: ReleaseText<'_>,
+        _prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
+        Err(Error::Unsupported(Capability::ReleaseLookup))
+    }
+    fn release_comments(&self) -> Result<ReleaseComments<'_>, Error> {
+        Err(Error::Invalid(
+            "Release comments require GitHub, GitLab or Bitbucket Cloud",
+        ))
+    }
     fn discussion(&self, _number: u64) -> Result<Discussion<'_>, Error> {
         Err(Error::Unsupported(Capability::PullRequestMetadata))
+    }
+    fn bitbucket_cloud(&self) -> Option<&BitbucketCloud> {
+        None
+    }
+    fn package_registry(&self) -> Option<&GitLab> {
+        None
     }
     fn drafts(&self) -> Result<Drafts<'_>, Error> {
         Err(Error::Unsupported(Capability::DraftAssets))

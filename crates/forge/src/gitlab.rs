@@ -6,6 +6,8 @@ use crate::{
 use serde::Deserialize;
 use serde_json::json;
 
+mod attachments;
+
 #[cfg(test)]
 mod tests;
 
@@ -400,6 +402,8 @@ struct ReleaseLinks {
 
 #[derive(Deserialize)]
 struct GitLabRelease {
+    #[serde(default)]
+    assets: attachments::Assets,
     #[serde(rename = "_links")]
     links: Option<ReleaseLinks>,
     tag_name: String,
@@ -431,6 +435,12 @@ struct RepositoryBranch {
 }
 
 impl crate::ReleasePulls for GitLab {
+    fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
+        Ok(crate::ReleaseComments::GitLab(self, self.project()?.id))
+    }
+    fn package_registry(&self) -> Option<&GitLab> {
+        Some(self)
+    }
     fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
         Ok(crate::Discussion {
             api: &self.api,
@@ -459,6 +469,20 @@ impl crate::ReleasePulls for GitLab {
             .unwrap_or_else(|| mr.sha.clone());
         crate::MergedPull::verified(mr.metadata()?, number, base, Some(integrated))
     }
+    fn inspect_tag(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
+        crate::publication::Publisher::tag_at(self, tag, target)
+    }
+
+    fn inspect_release(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        text: crate::ReleaseText<'_>,
+        prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
+        crate::publication::inspect(self, tag, target, text, prerelease)
+    }
+
     fn reconcile_version(
         &self,
         tag: &Tag,

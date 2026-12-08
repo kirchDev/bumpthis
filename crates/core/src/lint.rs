@@ -97,32 +97,32 @@ pub fn lint_message(message: &str) -> Result<(Commit, Option<Diagnostic>), Diagn
             format!("Example: {}", corrected_message(message, header)),
         )
     })?;
-    if TYPES
-        .iter()
-        .any(|kind| commit.kind.eq_ignore_ascii_case(kind))
-    {
-        return Ok((commit, None));
+    let warning = type_warning(&commit.kind, &header[commit.kind.len()..]);
+    Ok((commit, warning))
+}
+
+pub fn type_warning(kind: &str, header_suffix: &str) -> Option<Diagnostic> {
+    if TYPES.iter().any(|known| kind.eq_ignore_ascii_case(known)) {
+        return None;
     }
 
     // Only a one-edit match is close enough to suggest a likely spelling.
-    let kind = commit.kind.to_ascii_lowercase();
+    let lowercase = kind.to_ascii_lowercase();
     let correction = TYPES
         .iter()
         .find(|candidate| {
-            kind.len().abs_diff(candidate.len()) <= 1 && strsim::osa_distance(&kind, candidate) == 1
+            lowercase.len().abs_diff(candidate.len()) <= 1
+                && strsim::osa_distance(&lowercase, candidate) == 1
         })
         .unwrap_or(&"chore");
-    let corrected = format!("{correction}{}", &header[commit.kind.len()..]);
+    let corrected = format!("{correction}{header_suffix}");
     let warning = Diagnostic::new(
         "lint.unknown_type",
-        format!(
-            "Type '{}' is outside the conventional type list.",
-            commit.kind
-        ),
+        format!("Type '{kind}' is outside the conventional type list."),
         format!(
             "Choose a type from {}. Example: {corrected}",
             TYPES.join(", ")
         ),
     );
-    Ok((commit, Some(warning)))
+    Some(warning)
 }

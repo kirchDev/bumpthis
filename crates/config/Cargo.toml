@@ -3,6 +3,7 @@ name = "bumpthis-config"
 version = "0.4.0"
 description = "Loads the bumpthis configuration."
 license = "MIT"
+publish = ["crates-io"]
 edition.workspace = true
 repository.workspace = true
 
@@ -10,6 +11,19 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+cap-fs-ext = "4"
+cap-std = "4"
+cap-tempfile = "4"
+dirs = "6"
+hex = "0.4"
+url = "2"
+wasmi = { version = "2.0.5", default-features = false, features = [
+  "stable",
+  "std",
+  "validate",
+  "portable-dispatch",
+  "deterministic"
+] }
 globset = "0.4"
 bumpthis-core = { path = "../core", version = "0.1.0" }
 bumpthis-git = { path = "../git", version = "0.4.0" }
@@ -30,3 +44,12 @@ xml-adapters = { version = "0.2", default-features = false, features = [
 ] }
 xpath-eval = "0.4"
 yaml-edit = "0.3.6"
+
+[dev-dependencies]
+tempfile = "3"
+wat = "1"
+bumpthis-core = { path = "../core", version = "0.1.0", features = [
+  "config-schema"
+] }
+schemars = "1"
+jsonschema = { version = "0.64.1", default-features = false }

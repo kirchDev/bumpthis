@@ -273,6 +273,20 @@ impl crate::ReleasePulls for Gitea {
         self.api
             .merged_pull(number, self.repository.project(), base)
     }
+    fn inspect_tag(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
+        crate::publication::Publisher::tag_at(self, tag, target)
+    }
+
+    fn inspect_release(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        text: crate::ReleaseText<'_>,
+        prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
+        crate::publication::inspect(self, tag, target, text, prerelease)
+    }
+
     fn reconcile_version(
         &self,
         tag: &Tag,

@@ -119,34 +119,55 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     if let Some(number) = args.pr {
         return review_merge(&args.connection, number);
     }
-    release_pr::reconcile(args.connection, args.plan, false, None, Some(review_pull))
+    release_pr::reconcile(
+        args.connection,
+        args.plan,
+        false,
+        None,
+        Some(review_pull),
+        None,
+        false,
+    )
 }
 
 fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> {
     let base = Branch::new(&connection.target).map_err(forge_error)?;
     let client = connection.client().map_err(forge_error)?;
-    let read = || VerifiedRelease::load(client.as_ref(), &base, number, None, Vec::new());
+    let read = || VerifiedRelease::load(client.as_ref(), &base, number, None, Vec::new(), None);
     let mut release = read()?;
     loop {
         println!(
             "Merged release pull request #{number} at {}",
             release.repo.commit.as_str()
         );
+        let cloud = client.bitbucket_cloud().is_some();
+        let kind = if cloud {
+            "annotated tag"
+        } else {
+            "annotated tag and forge release"
+        };
         for tag in release.tags() {
-            println!(
-                "  {} (annotated tag and forge release)",
-                display(tag.as_str())
-            );
+            println!("  {} ({kind})", display(tag.as_str()));
         }
         for name in release.notifications.keys() {
             println!("  Notify {}", display(name));
         }
-        if answer("Publish these tags and releases?")? != "yes" {
+        let prompt = if cloud {
+            "Publish these tags and configured registry packages?"
+        } else {
+            "Publish these tags and releases?"
+        };
+        if answer(prompt)? != "yes" {
             return Ok(());
         }
         let current = read()?;
         if current.same_forge_release(&release) {
-            current.publish_forge(client.as_ref())?.print();
+            let (notifications, urls) = current.publish_forge(client.as_ref())?;
+            notifications.print(true);
+            if cloud || !current.has_packages() {
+                current.run_after_publication(urls.len())?;
+                current.comment(client.as_ref(), &urls);
+            }
             let tags: Vec<_> = current.tags().map(|tag| tag.as_str()).collect();
             println!(
                 "Released {} at {}.",

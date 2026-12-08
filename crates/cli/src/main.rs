@@ -2,9 +2,12 @@
 
 mod api_check;
 mod changelog;
+mod changeset;
 mod ci_output;
+mod commit_rules;
 mod components;
 mod doctor;
+mod dry_run;
 mod explain;
 mod impact;
 mod init;
@@ -12,9 +15,11 @@ mod lint;
 mod next;
 mod notes;
 mod output;
+mod plugin;
 mod pr_preview;
 mod prediction;
 mod release;
+mod release_commands;
 mod release_pr;
 mod repository;
 mod summary;
@@ -41,6 +46,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Install or inspect pinned plugins.
+    Plugin(plugin::PluginArgs),
+    /// Create a Markdown change file for one or more components.
+    Changeset(changeset::Args),
     /// Calculate or publish the current GitHub pull request preview.
     PrPreview { mode: pr_preview::Mode },
     /// Run a quoted command from a CI adapter.
@@ -51,6 +60,8 @@ enum Command {
     },
     /// Review pending releases and confirm the next release step interactively.
     Tui(tui::Args),
+    /// Publish snapshot or nightly packages from the checked-out source commit.
+    PublishPreview(release::publish_preview::Args),
     /// Tag and publish the verified merge of a managed release pull request.
     Release(release::Args),
     /// Open, refresh or close the managed release pull request.
@@ -135,6 +146,19 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
         }
     };
     match cli.command {
+        Some(Command::Plugin(args)) => {
+            plugin::run(args, cli.json).unwrap_or_else(|e| failure("plugin", e, cli.json))
+        }
+        Some(Command::Changeset(args)) => match changeset::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => failure("changeset", err, cli.json),
+        },
+        Some(Command::PublishPreview(args)) => {
+            match release::publish_preview::run(args, cli.json) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => failure("publish-preview", err, cli.json),
+            }
+        }
         Some(Command::PrPreview { mode }) => match pr_preview::run(mode, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => failure("pr-preview", err, cli.json),
@@ -152,10 +176,20 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("tui", error, cli.json),
         },
+        Some(Command::Release(args)) if args.dry_run => {
+            dry_run::Plan::run("release-plan", cli.json, |plan| {
+                release::preview(args, plan)
+            })
+        }
         Some(Command::Release(args)) => match release::run(args, cli.json, runner) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("release", error, cli.json),
         },
+        Some(Command::ReleasePr(args)) if args.dry_run => {
+            dry_run::Plan::run("release-pr-plan", cli.json, |plan| {
+                release_pr::preview(args, plan)
+            })
+        }
         Some(Command::ReleasePr(args)) => match release_pr::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("release-pr", error, cli.json),

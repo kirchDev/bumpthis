@@ -49,7 +49,11 @@ printf '%s\n200' '{"choices":[{"message":{"content":"Filter <results> by [catego
             String::from_utf8_lossy(&canonical.stderr)
         );
         assert!(!repo.0.join("calls").exists());
-        fs::write(repo.0.join("pending.md"), &canonical.stdout).unwrap();
+        fs::write(
+            repo.0.join("pending.md"),
+            String::from_utf8_lossy(&canonical.stdout).replace('\n', "\r\n"),
+        )
+        .unwrap();
         let generated = run(&["--summarize", "pending.md", "--json"]);
         assert!(
             generated.status.success(),

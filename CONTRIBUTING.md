@@ -34,14 +34,35 @@ The crates share one version line. A release contains the crates that changed an
 
 With the locked Cargo dependencies cached, run `cargo test --locked --offline -p bumpthis --test release_pr rehearses_the_first_workspace_release`. The rehearsal creates a tagless Git repository with this workspace's sources, manifests, Cargo.lock and native config. The GitHub API fixture supplies a signed commit object and records the managed PR and release notes. The test merges the PR locally, rebuilds with the generated lockfile, checks every annotated tag at the merge commit and repeats publication to check for duplicate writes.
 
+Run `pnpm check:distribution` to pack the six crates, install the CLI from those files, and exercise the npm launcher with local tarballs. The check makes no registry writes.
+
+### Registry access
+
+All six crates and six npm packages exist and trust `release.yml` in `kirchDev/bumpthis` with the environment `release`. The workflow publishes without a stored registry token.
+
+A new crate or npm platform package needs the same setup by an owner before its first release:
+
+1. Publish a `0.0.0` placeholder under the new name.
+2. For a crate, add the **GitHub Actions** publisher under **Settings → Trusted Publishing** with the values above. [crates.io trusted publishing](https://crates.io/docs/trusted-publishing)
+3. For an npm package, run this command with npm **11.15.0 or later** in an interactive terminal. [npm trust CLI](https://docs.npmjs.com/cli/v11/commands/npm-trust/)
+
+```bash
+npm trust github <package> --repo kirchDev/bumpthis --file release.yml --environment release --allow-publish
+```
+
+An npm trusted publisher expires unless the workflow publishes the package within two days. If it expires, find its ID with `npm trust list <package>`, revoke it with `npm trust revoke --id <id> <package>` if it is still listed, and add it again. [npm trusted publisher expiry](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
+
 ### Cut a release
 
 The publish job runs in the GitHub environment `release`, which accepts only `main` and has no required reviewers. Merging the managed PR is the approval to publish. The organisation's Release App opens the managed PR, signs its commit and creates the tags and releases. The workflow mints a token for this repository from the App key in Bitwarden, which needs the secret `BWS_ACCESS_TOKEN`. The CLI is compiled in a separate job without credentials. The maintainer owns the first live publication.
 
 1. Promote `dev` into `main` with a merge commit. The push starts **Release**, which builds the CLI from that checkout with its committed lockfile. The repository's own Action runs `release-pr --github-app-signing` with that binary to open or refresh `bumpthis/release/main`. This works even before a CLI binary has been published.
 2. Review the versions, dependencies, Cargo.lock and dated changelogs in the managed PR. Check the Release App's **Verified** signature and the required checks for the current head, then use **Create a merge commit**. This merge starts the publication.
-3. The push for that merge builds the x86-64 and Arm64 Linux archives, `SHA256SUMS` and SPDX documents. Follow the run in **Actions → Release**. After the build, the local Action runs `bumpthis release` with the merged PR number. It verifies the managed commit, tags it and attaches the binaries, checksums and signed evidence before making the CLI release public.
-4. The image workflow receives the CLI tag from the successful release result. Verify the per-crate notes, CLI downloads and image for that tag. To resume an interrupted run, choose **Re-run failed jobs** on the original run. Publication reuses the staged build inputs, checks the existing tags, assets and signatures, and completes missing writes.
+3. The push for that merge builds the Linux, macOS and Windows CLI archives, `SHA256SUMS` and SPDX documents. Follow the run in **Actions → Release**. After the build, the local Action runs `bumpthis release` with the merged PR number. It verifies the managed commit, tags it and attaches the binaries, checksums and signed evidence before making the CLI release public.
+4. The publish job sends the released crates to crates.io. The npm job packs the verified archives from that run and publishes the launcher last. The image workflow receives the CLI tag from the successful release result.
+5. To resume an interrupted run, choose **Re-run failed jobs** on the original run. Publication reuses the staged build inputs, checks the existing tags, assets, signatures and package checksums, and completes missing writes.
+
+Use `alpha`, `beta` or `rc` as the prerelease channel when releasing bumpthis. If the npm job reports that `latest` is behind, an owner runs the `npm dist-tag add` command printed by the job and reruns the failed job.
 
 Self-release is this repository's exception to the shared-workflow rule. CI, CodeQL and promotion still call `kirchDev/workflows`.
 

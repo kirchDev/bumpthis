@@ -37,10 +37,10 @@ pub mod revert_markers;
 pub use revert::{HistoryEffect, RevertTarget, bump_history};
 
 mod lint;
-pub use lint::lint_message;
+pub use lint::{lint_message, type_warning};
 
 mod parse;
-pub use parse::{Commit, Footer, FooterSeparator, NonConventional, parse};
+pub use parse::{Commit, Footer, FooterSeparator, NonConventional, parse, valid_type};
 
 #[cfg(test)]
 mod tests;

@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 #[path = "support/forge.rs"]
 mod forge;
 mod support;
@@ -8,7 +6,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{BufRead, BufReader, Write},
-    process::{Child, Command, Output, Stdio},
+    process::{Child, Output, Stdio},
 };
 use support::Repo;
 
@@ -31,7 +29,7 @@ fn pending() -> Repo {
 }
 
 fn start(repo: &Repo, path: &OsStr, args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+    forge::cli(repo)
         .current_dir(&repo.0)
         .env("PATH", path)
         .env("GITHUB_TOKEN", "fixture")

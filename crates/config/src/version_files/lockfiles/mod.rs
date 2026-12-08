@@ -44,6 +44,13 @@ fn candidates(manifest: &Path) -> &'static [&'static str] {
     }
 }
 
+pub(super) fn is_lockfile(name: &str) -> bool {
+    super::graph::MANIFESTS
+        .into_iter()
+        .chain(["composer.json"])
+        .any(|manifest| candidates(Path::new(manifest)).contains(&name))
+}
+
 // Read the format marker for diagnostics only. A binary or unversioned
 // format still blocks the edit and reports its version as unknown.
 fn unsupported_version(name: &str, source: &str) -> Option<String> {
@@ -187,7 +194,7 @@ pub fn plan_lockfiles(
                     .to_string_lossy()
                     .replace(std::path::MAIN_SEPARATOR, "/");
                 if files.contains_key(&key) {
-                    if Some(dir) != path.parent() {
+                    if Some(dir) != path.parent() || *name == "pnpm-lock.yaml" {
                         if !memberships.contains_key(&key) {
                             let filename = path.file_name().unwrap().to_str().unwrap();
                             let mut members =
@@ -198,6 +205,13 @@ pub fn plan_lockfiles(
                                 && source.lines().any(|line| line == "# yarn lockfile v1")
                             {
                                 members.extend(yarn::file_members(&key, source));
+                            }
+                            if *name == "pnpm-lock.yaml" {
+                                members.insert(
+                                    dir.join("package.json")
+                                        .to_string_lossy()
+                                        .replace(std::path::MAIN_SEPARATOR, "/"),
+                                );
                             }
                             memberships.insert(key.clone(), members);
                         }
@@ -242,12 +256,23 @@ pub fn plan_lockfiles(
         let mut version = "unknown".to_owned();
         let owner = |name| {
             let key = Path::new(&path).with_file_name(name);
-            let key = key.to_str()?;
-            Some((sources.get(key)?.as_str(), edits.get(key)?.as_str()))
+            let key = key.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+            Some((sources.get(&key)?.as_str(), edits.get(&key)?.as_str()))
         };
         let result = match Path::new(&path).file_name().and_then(|n| n.to_str()) {
-            Some("pnpm-lock.yaml") => node::projects(&path, &manifests, sources, edits)
-                .and_then(|projects| pnpm::update(&source, &mut version, &projects)),
+            Some("pnpm-lock.yaml") => {
+                // Unchanged workspace packages can be link targets for an edited importer.
+                let mut workspace = manifests.clone();
+                workspace.extend(
+                    memberships[&path]
+                        .difference(&components)
+                        .filter(|path| sources.contains_key(*path))
+                        .map(String::as_str),
+                );
+                node::projects(&path, &workspace, sources, edits).and_then(|projects| {
+                    pnpm::update(&source, &mut version, &projects, manifests.len())
+                })
+            }
             Some(name @ ("yarn.lock" | "bun.lock")) => {
                 node::projects(&path, &manifests, sources, edits)
                     .and_then(|projects| {

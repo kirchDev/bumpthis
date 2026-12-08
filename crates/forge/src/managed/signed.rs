@@ -100,7 +100,7 @@ impl GitRemote<'_> {
     ) -> Result<ObjectId, Error> {
         self.prepare_with_instructions(
             snapshot,
-            edits,
+            &super::write_edits(edits),
             promotion,
             signoff,
             &super::Instructions::default(),
@@ -110,7 +110,7 @@ impl GitRemote<'_> {
     pub fn prepare_with_instructions(
         &self,
         snapshot: &ReleaseSnapshot,
-        edits: &BTreeMap<String, String>,
+        edits: &super::ReleaseEdits,
         promotion: Option<u64>,
         signoff: Option<&str>,
         instructions: &super::Instructions,
@@ -122,18 +122,10 @@ impl GitRemote<'_> {
         }
         let dir = snapshot.path();
         let parent = snapshot.target.as_str();
-        let tree = edited_tree(dir, &snapshot.target, edits)?;
         let Some((api, signer)) = self.signing else {
-            return super::managed_commit(
-                dir,
-                &snapshot.base,
-                tree.as_str(),
-                parent,
-                promotion,
-                signoff,
-                instructions,
-            );
+            return snapshot.prepare_local(edits, promotion, signoff, instructions);
         };
+        let tree = edited_tree(dir, &snapshot.target, edits)?;
         let message = managed_message(
             &snapshot.base,
             tree.as_str(),
@@ -159,7 +151,11 @@ impl GitRemote<'_> {
             let entry = checked(git(dir).args([
                 "--literal-pathspecs",
                 "ls-tree",
-                tree.as_str(),
+                if content.is_some() {
+                    tree.as_str()
+                } else {
+                    parent
+                },
                 "--",
                 path,
             ]))?;
@@ -167,7 +163,10 @@ impl GitRemote<'_> {
                 .split_whitespace()
                 .next()
                 .ok_or(Error::InvalidResponse)?;
-            entries.push(json!({"path": path, "mode": mode, "type": "blob", "content": content}));
+            entries.push(match content {
+                Some(text) => json!({"path": path, "mode": mode, "type": "blob", "content": text}),
+                None => json!({"path": path, "mode": mode, "type": "blob", "sha": null}),
+            });
         }
         let created: GitObject = api.request(
             "POST",

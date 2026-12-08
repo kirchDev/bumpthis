@@ -3,6 +3,7 @@ name = "bumpthis-git"
 version = "0.4.0"
 description = "Reads commits and tags from a Git repository for bumpthis."
 license = "MIT"
+publish = ["crates-io"]
 edition.workspace = true
 repository.workspace = true
 

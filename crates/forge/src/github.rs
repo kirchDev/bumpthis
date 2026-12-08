@@ -376,6 +376,9 @@ impl GitHub {
 }
 
 impl crate::ReleasePulls for GitHub {
+    fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
+        Ok(crate::ReleaseComments::GitHub(self))
+    }
     fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
         Ok(crate::Discussion {
             api: &self.api,
@@ -397,6 +400,20 @@ impl crate::ReleasePulls for GitHub {
         self.api
             .merged_pull(number, self.repository.project(), base)
     }
+    fn inspect_tag(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
+        crate::publication::Publisher::tag_at(self, tag, target)
+    }
+
+    fn inspect_release(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        text: crate::ReleaseText<'_>,
+        prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
+        crate::publication::inspect(self, tag, target, text, prerelease)
+    }
+
     fn reconcile_version(
         &self,
         tag: &Tag,

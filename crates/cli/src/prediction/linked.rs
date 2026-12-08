@@ -55,15 +55,6 @@ pub(super) fn apply(
     build: &BuildArgs,
     upstream: &BTreeMap<String, BTreeSet<String>>,
 ) -> Result<(), Diagnostic> {
-    for (group, members) in &config.linked_groups {
-        validate_baselines(group, members, |name| {
-            predictions[name]
-                .state
-                .last_release
-                .as_ref()
-                .map(|r| r.version.as_str())
-        })?;
-    }
     let groups = config
         .linked_groups
         .values()
@@ -144,6 +135,11 @@ pub(super) fn apply(
         });
         for name in members {
             let prediction = predictions.get_mut(name).expect("configured member");
+            if let Some(api) = &prediction.api_evidence
+                && bump < api.required
+            {
+                return Err(api.invalid_override());
+            }
             if let Some(forced) = &winning_override {
                 prediction.overrides.forced = Some(forced.clone());
                 prediction.overrides.conflict = conflicting;

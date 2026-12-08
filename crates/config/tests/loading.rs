@@ -66,6 +66,7 @@ fn the_three_formats_configure_the_same_release() {
         (
             "bumpthis.toml",
             r#"
+"$schema" = "offline"
 initial-version = "2.3.4"
 tag-template = "release-{version}"
 breaking-as-minor-before-one = false
@@ -81,6 +82,7 @@ tag-template = "api/{version}"
         (
             "bumpthis.yaml",
             r#"
+$schema: offline
 initial-version: '2.3.4'
 tag-template: release-{version}
 breaking-as-minor-before-one: false
@@ -96,6 +98,7 @@ components:
         (
             "bumpthis.json",
             r#"{
+  "$schema": "offline",
   "initial-version": "2.3.4",
   "tag-template": "release-{version}",
   "breaking-as-minor-before-one": false,
@@ -1049,5 +1052,164 @@ fn native_php_uses_a_tracked_version_file_for_an_unversioned_package() {
         };
         assert_eq!(file.path, "VERSION");
         assert_eq!(file.updater, bumpthis_config::Updater::Plain);
+    }
+}
+
+#[test]
+fn init_links_the_latest_release_schema_in_each_format() {
+    let url = "https://github.com/kirchDev/bumpthis/releases/latest/download/bumpthis.schema.json";
+    for (name, directive) in [
+        ("bumpthis.toml", "#:schema "),
+        ("bumpthis.yaml", "# yaml-language-server: $schema="),
+        ("bumpthis.json", ""),
+    ] {
+        let repo = Repository::new();
+        fs::write(repo.0.join(name), "").unwrap();
+        let plan = bumpthis_config::init::InitPlan::prepare(&repo.0, None).unwrap();
+        if directive.is_empty() {
+            let config: serde_json::Value = serde_json::from_str(&plan.contents).unwrap();
+            assert_eq!(config["$schema"], url);
+        } else {
+            assert_eq!(
+                plan.contents.lines().next().unwrap(),
+                format!("{directive}{url}")
+            );
+        }
+        plan.write().unwrap();
+        bumpthis_config::load_preview(&repo.0).unwrap();
+    }
+}
+
+#[test]
+fn schema_reference_requires_a_string() {
+    for (name, contents) in [
+        ("bumpthis.toml", "\"$schema\" = false"),
+        ("bumpthis.yaml", "$schema: false"),
+        ("bumpthis.json", r#"{"$schema":false}"#),
+    ] {
+        let repo = Repository::new();
+        fs::write(repo.0.join(name), contents).unwrap();
+        assert!(bumpthis_config::load_preview(&repo.0).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn plain_attachments_cannot_shadow_generated_evidence() {
+    let repo = Repository::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        r#"
+[attachments]
+"." = ["tool.sigstore.json"]
+[verification.artifacts]
+"." = ["tool"]
+"#,
+    )
+    .unwrap();
+    let err = bumpthis_config::load_preview(&repo.0).err().unwrap();
+    assert!(err.message.contains("attachments"));
+}
+
+#[test]
+fn repository_plugin_uses_the_configuration_revision() {
+    let repo = Repository::new();
+    fs::create_dir(repo.0.join("tools")).unwrap();
+    let file = repo.0.join("tools/program");
+    fs::write(&file, b"abc").unwrap();
+    fs::write(repo.0.join("bumpthis.toml"),"[plugins.example]\nkind='registry'\npath='tools/program'\nsha256='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'").unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "feat: plugins"]);
+    fs::write(file, b"other").unwrap();
+    let config = bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap();
+    assert_eq!(
+        config.plugins["example"]
+            .verified_bytes("example", &repo.0, Some("HEAD"))
+            .unwrap(),
+        b"abc"
+    );
+}
+
+#[test]
+fn rejects_a_plugin_edit_that_reads_back_as_the_wrong_version() {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    let repo = Repository::new();
+    // Return the old version on every read, even after supplying replacement content.
+    let read = r#"{"protocol":1,"output":{"version":"1.0.0"}}"#;
+    let update = r#"{"protocol":1,"output":{"content":"unchanged"}}"#;
+    let wasm = wat::parse_str(format!(
+        r#"(module
+        (memory (export "memory") 1)
+        (func (export "alloc") (param i32) (result i32) i32.const 0)
+        (data (i32.const 1024) {read:?})
+        (data (i32.const 2048) {update:?})
+        (func (export "run") (param i32 i32) (result i64)
+          ;; The update request includes current_version and new_version.
+          local.get 1 i32.const 110 i32.gt_u
+          if (result i64) i64.const {updated} else i64.const {version} end))"#,
+        updated = (2048u64 << 32) + update.len() as u64,
+        version = (1024u64 << 32) + read.len() as u64
+    ))
+    .unwrap();
+    let pin = hex::encode(Sha256::digest(&wasm));
+    fs::write(repo.0.join("wrong.wasm"), wasm).unwrap();
+    fs::write(repo.0.join("EDITION"), "original").unwrap();
+    fs::write(repo.0.join("bumpthis.toml"), format!(
+        "version-files=[{{path='EDITION',updater='plugin',key='wrong'}}]\n[plugins.wrong]\nkind='version-file'\npath='wrong.wasm'\nsha256='{pin}'"
+    )).unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "fixture"]);
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    let config = bumpthis_config::load_at_revision(&repo.0, &parent).unwrap();
+    // Publication checks the merged file with the module from the trusted parent.
+    fs::write(repo.0.join("wrong.wasm"), b"replacement").unwrap();
+    repo.git(&["commit", "-qam", "replace module"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut edits = BTreeMap::new();
+    let error = bumpthis_config::version_files::plan_release_version_files(
+        &repo.0,
+        &head,
+        &parent,
+        &config,
+        &[(".".into(), "2.0.0")].into(),
+        &mut BTreeMap::new(),
+        &mut edits,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("Plugin wrong returned content with version 1.0.0, expected 2.0.0"),
+        "{error:?}"
+    );
+    assert!(edits.is_empty());
+}
+
+#[test]
+fn wasm_source_size_is_checked_before_its_pin() {
+    let repo = Repository::new();
+    let file = fs::File::create(repo.0.join("rules.wasm")).unwrap();
+    file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        format!(
+            "[plugins.rules]\nkind='commit-rules'\npath='rules.wasm'\nsha256='{}'",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "feat: rules"]);
+    let config = bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap();
+    for revision in [None, Some("HEAD")] {
+        let err = config.plugins["rules"]
+            .verified_bytes("rules", &repo.0, revision)
+            .unwrap_err();
+        assert!(
+            err.message.contains("rules") && err.message.contains("size limit"),
+            "{err}"
+        );
     }
 }

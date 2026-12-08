@@ -39,6 +39,85 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "plugin" },
+          "data": {
+            "type": "object",
+            "required": ["plugins"],
+            "properties": {
+              "plugins": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "kind", "status"],
+                  "properties": {
+                    "name": { "type": "string" },
+                    "kind": {
+                      "enum": ["registry", "version-file", "commit-rules"]
+                    },
+                    "status": {
+                      "enum": ["verified", "missing", "changed", "invalid"]
+                    },
+                    "diagnostic": { "$ref": "#/definitions/diagnostic" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": { "enum": ["release-pr-plan", "release-plan"] },
+          "data": {
+            "type": "object",
+            "required": ["revision", "steps"],
+            "properties": {
+              "revision": { "type": ["string", "null"] },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["action", "state"],
+                  "properties": {
+                    "action": { "type": "string" },
+                    "state": {
+                      "enum": ["done", "planned", "blocked", "not_verifiable"]
+                    },
+                    "content": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": { "const": "changeset" },
+          "data": {
+            "type": "object",
+            "required": ["path"],
+            "properties": { "path": { "type": "string" } }
+          }
+        }
+      },
+      {
+        "properties": {
+          "command": { "const": "publish-preview" },
+          "data": {
+            "type": "object",
+            "required": ["versions"],
+            "properties": {
+              "versions": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "pr-preview" },
           "data": {
             "type": "object",
@@ -67,7 +146,7 @@
             "type": "object",
             "required": ["number", "commit", "tags", "releases"],
             "properties": {
-              "number": { "type": "integer" },
+              "number": { "type": ["integer", "null"] },
               "commit": { "type": "string" },
               "tags": { "type": "array", "items": { "type": "string" } },
               "releases": {
@@ -162,6 +241,21 @@
                 "required": ["status"],
                 "oneOf": [
                   { "properties": { "status": { "const": "ok" } } },
+                  {
+                    "required": [
+                      "baseline",
+                      "checkedCommit",
+                      "required",
+                      "change"
+                    ],
+                    "properties": {
+                      "status": { "const": "checked" },
+                      "baseline": { "type": "string" },
+                      "checkedCommit": { "type": "string" },
+                      "required": { "$ref": "#/definitions/bump" },
+                      "change": { "type": "string" }
+                    }
+                  },
                   {
                     "required": ["claimed", "detected"],
                     "properties": {
@@ -468,6 +562,7 @@
               "rule": {
                 "type": "string"
               },
+              "plugin": { "type": "string" },
               "conventional": {
                 "type": "boolean"
               }

@@ -1,5 +1,10 @@
+mod comments;
+pub(crate) mod direct;
 mod notifications;
+mod preview;
+pub(crate) use preview::preview;
 pub(crate) mod promotion;
+pub(crate) mod publish_preview;
 mod registry;
 mod verification;
 
@@ -32,6 +37,9 @@ pub struct Args {
     /// Allow annotated tag and forge release creation.
     #[arg(long)]
     write: bool,
+    /// Show the ordered plan without making changes.
+    #[arg(long, conflicts_with = "write")]
+    pub(crate) dry_run: bool,
 }
 
 fn invalid(message: impl Into<String>) -> Diagnostic {
@@ -55,6 +63,7 @@ fn changelog(root: &Path, rev: &str, path: &str) -> Result<String, Diagnostic> {
 
 #[derive(Eq, PartialEq)]
 struct Section {
+    path: String,
     date: String,
     version: ReleaseVersion,
     markdown: String,
@@ -63,10 +72,14 @@ struct Section {
 impl Section {
     /// Forge release notes without the changelog header. The release already
     /// shows its version and date.
-    fn body(&self) -> &str {
-        self.markdown
-            .split_once('\n')
-            .map_or("", |(_, entries)| entries.trim_start_matches('\n'))
+    fn body(&self, custom_layout: bool) -> &str {
+        self.markdown.split_once('\n').map_or("", |(_, entries)| {
+            if custom_layout {
+                entries.strip_prefix('\n').unwrap_or(entries)
+            } else {
+                entries.trim_start_matches('\n')
+            }
+        })
     }
 }
 
@@ -155,6 +168,7 @@ fn sections(
                 .insert(
                     name.to_owned(),
                     Section {
+                        path: path.clone(),
                         date,
                         version,
                         markdown: section.to_owned(),
@@ -182,6 +196,7 @@ fn major(version: &bumpthis_git::StableVersion) -> &str {
 
 #[derive(Eq, PartialEq)]
 struct Publication {
+    attachments: Vec<String>,
     draft: bool,
     major_tag: Option<Tag>,
     name: String,
@@ -203,6 +218,8 @@ impl Publication {
 }
 
 struct Publications {
+    after_publication: Option<bumpthis_config::ReleaseCommand>,
+    release_comments: bool,
     verification: bumpthis_config::Verification,
     notifications: notifications::Targets,
     releases: Vec<Publication>,
@@ -216,6 +233,23 @@ fn publications(
     let root = snapshot.path();
     // Discovery and tag formats come from the release PR's original base.
     let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
+    if let Some(command) = &config.release_commands.before_commit {
+        snapshot
+            .verify_command_paths(&command.paths)
+            .map_err(forge_error)?;
+    }
+    if client.bitbucket_cloud().is_some()
+        && (config.draft
+            || config.components.values().any(|c| c.draft)
+            || !config.verification.artifacts.is_empty())
+    {
+        return Err(invalid(
+            "Bitbucket Cloud releases do not support drafts or verified artifacts.",
+        ));
+    }
+    if config.api_minimum || config.components.values().any(|c| c.api_minimum) {
+        snapshot.require_checked_base().map_err(forge_error)?;
+    }
     let sections = sections(snapshot, &config)?;
     let groups = release_plan(&config, |name| {
         sections.get(name).map(|s| s.version.as_str())
@@ -293,7 +327,9 @@ fn publications(
             Some(_) if config.components.len() == 1 => format!("v{}", section.version.as_str()),
             Some(_) => format!("{name} v{}", section.version.as_str()),
         };
-        let mut body = section.body().to_owned();
+        let custom_layout = config.changelog.changelog_template.is_some()
+            || component.is_some_and(|c| c.changelog.changelog_template.is_some());
+        let mut body = section.body(custom_layout).to_owned();
         let line = section.version.candidate_base().or_else(|| stable.clone());
         if let Some(version) = &line
             && let Some(previous) = bumpthis_git::previous_release_tag(
@@ -318,28 +354,18 @@ fn publications(
             .map(|main| *main == name && stable.is_some() && newer.is_empty());
         let manifests =
             version_files::release_manifests(root, snapshot.commit.as_str(), &config, &name)?;
-        if let Some(&registry) = config.publish.get(&name) {
-            let filename = match registry {
-                bumpthis_config::Registry::CratesIo => "Cargo.toml",
-                bumpthis_config::Registry::Npm => "package.json",
-            };
-            let manifest = manifests
-                .iter()
-                .find(|file| Path::new(file).ends_with(filename))
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "Published component '{name}' requires a {filename} package."
-                    ))
-                })?;
+        if let Some(target) = config.publish.get(&name) {
+            let manifest = registry::manifest(&name, target, &manifests)?;
             packages.insert(
                 name.clone(),
-                (manifest.clone(), section.version.clone(), registry),
+                (manifest, section.version.clone(), target.clone()),
             );
         }
         for manifest in manifests {
             targets.insert(manifest, section.version.clone());
         }
         releases.push(Publication {
+            attachments: config.attachments.get(&name).cloned().unwrap_or_default(),
             draft: component.map_or(config.draft, |c| c.draft),
             major_tag,
             name,
@@ -356,8 +382,17 @@ fn publications(
         .collect();
     let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
     version_files::verify_versions(&sources, &targets)?;
-    let packages = registry::plan(snapshot, &config, packages, &sources)?;
+    let packages = registry::plan(
+        root,
+        snapshot.commit.as_str(),
+        snapshot.parent.as_str(),
+        &config,
+        packages,
+        &sources,
+    )?;
     Ok(Publications {
+        after_publication: config.release_commands.after_publication,
+        release_comments: config.release_comments,
         verification: config.verification,
         releases,
         packages,
@@ -379,18 +414,44 @@ pub fn run(
     }
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
-    let release =
-        VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote, args.resend)?;
-    let notifications = release.publish_forge(client.as_ref())?;
+    let release = VerifiedRelease::load(
+        client.as_ref(),
+        &base,
+        args.pr,
+        args.promote,
+        args.resend,
+        None,
+    )?;
+    publish(client.as_ref(), &release, json, runner)
+}
+
+fn publish(
+    client: &dyn ReleasePulls,
+    release: &VerifiedRelease,
+    json: bool,
+    runner: Option<crate::ci_output::Provider>,
+) -> Result<(), Diagnostic> {
+    let (notifications, urls) = release.publish_forge(client)?;
     if !json {
-        notifications.print();
+        notifications.print(release.number.is_some());
     }
-    if release.resend.is_empty() {
-        registry::publish(&release.repo, &release.packages).inspect_err(|_| {
+    if client.bitbucket_cloud().is_none() && release.resend.is_empty() {
+        registry::publish(&release.repo, &release.packages, true).inspect_err(|_| {
             if json {
-                notifications.print();
+                notifications.print(release.number.is_some());
             }
         })?;
+    }
+    if release.resend.is_empty() {
+        release.run_after_publication(urls.len())?;
+        release.comment(client, &urls);
+    }
+    if release.number.is_none() {
+        client
+            .git_remote()
+            .map_err(forge_error)?
+            .finish_direct(&release.base, &release.repo)
+            .map_err(forge_error)?;
     }
     let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
     let commit = release.repo.commit.as_str();
@@ -400,7 +461,7 @@ pub fn run(
         })).collect();
         let document = crate::output::success_document(
             "release",
-            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags,"releases":releases,"notifications":notifications}),
+            serde_json::json!({"number":release.number,"commit":commit,"tags":tags,"releases":releases,"notifications":notifications}),
         );
         if let Some(provider) = runner {
             provider.release_result(&document)?;
@@ -413,6 +474,10 @@ pub fn run(
 }
 
 pub(crate) struct VerifiedRelease {
+    after_publication: Option<bumpthis_config::ReleaseCommand>,
+    release_comments: bool,
+    number: Option<u64>,
+    base: Branch,
     verification: bumpthis_config::Verification,
     pub notifications: notifications::Targets,
     resend: Vec<String>,
@@ -429,36 +494,97 @@ impl VerifiedRelease {
         number: u64,
         promote: Option<u64>,
         resend: Vec<String>,
+        mut preview: Option<&mut crate::dry_run::Plan>,
     ) -> Result<Self, Diagnostic> {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
-        let required: &[_] = if resend.is_empty() {
+        let required: &[_] = if client.bitbucket_cloud().is_some() {
+            &[PullRequestMetadata, Capability::TagCreate]
+        } else if resend.is_empty() {
             &[PullRequestMetadata, ReleaseLookup, ReleaseCreate]
         } else {
             &[PullRequestMetadata, ReleaseLookup]
         };
-        client.require(required).map_err(forge_error)?;
+        crate::dry_run::Plan::capabilities(client, required, preview.as_deref_mut())?;
         let pull = client.merged_pull(number, base).map_err(forge_error)?;
+        if let Some(plan) = preview.as_deref_mut() {
+            plan.revision = Some(pull.integrated.as_str().into());
+        }
         let repo = client
             .git_remote()
             .map_err(forge_error)?
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
+        let release = Self::from_commit(client, base, repo, pull.head, Some(number), resend)?;
+        promotion::verify(
+            client,
+            base,
+            &release.repo,
+            promote,
+            &release.releases[0].section.date,
+            preview,
+        )?;
+        Ok(release)
+    }
+
+    fn from_commit(
+        client: &dyn ReleasePulls,
+        base: &Branch,
+        repo: IntegratedRelease,
+        head: ObjectId,
+        number: Option<u64>,
+        resend: Vec<String>,
+    ) -> Result<Self, Diagnostic> {
         let Publications {
+            after_publication,
+            release_comments,
             verification,
             releases,
             packages,
             notifications,
         } = publications(client, &repo)?;
-        promotion::verify(client, base, &repo, promote, &releases[0].section.date)?;
         Ok(Self {
+            after_publication,
+            release_comments,
+            number,
+            base: base.clone(),
             repo,
-            head: pull.head,
+            head,
             verification,
             notifications,
             resend,
             releases,
             packages,
         })
+    }
+
+    fn publication_command(
+        &self,
+        public_releases: usize,
+    ) -> Option<&bumpthis_config::ReleaseCommand> {
+        self.after_publication
+            .as_ref()
+            .filter(|_| self.resend.is_empty() && public_releases == self.releases.len())
+    }
+
+    pub fn run_after_publication(&self, public_releases: usize) -> Result<(), Diagnostic> {
+        if let Some(command) = self.publication_command(public_releases) {
+            let versions = self
+                .releases
+                .iter()
+                .map(|p| (p.name.clone(), p.section.version.to_string()))
+                .collect();
+            crate::release_commands::after_publication(
+                self.repo.path(),
+                self.repo.commit.as_str(),
+                command,
+                &versions,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn has_packages(&self) -> bool {
+        !self.packages.is_empty()
     }
 
     pub fn tags(&self) -> impl Iterator<Item = &Tag> {
@@ -471,10 +597,27 @@ impl VerifiedRelease {
             && self.releases == other.releases
     }
 
+    fn should_comment(&self, public_releases: usize) -> bool {
+        self.release_comments
+            && public_releases == self.releases.len()
+            && self
+                .releases
+                .iter()
+                .all(|p| p.section.version.candidate_base().is_none())
+    }
+
+    pub fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
+        if self.should_comment(urls.len())
+            && let Err(error) = comments::run(self, client, comments::Mode::Publish(urls))
+        {
+            eprintln!("Release comments: {error}");
+        }
+    }
+
     pub fn publish_forge(
         &self,
         client: &dyn ReleasePulls,
-    ) -> Result<notifications::Report, Diagnostic> {
+    ) -> Result<(notifications::Report, Vec<Option<String>>), Diagnostic> {
         let mode = if self.resend.is_empty() {
             PublicationMode::Publish
         } else {
@@ -492,15 +635,32 @@ impl VerifiedRelease {
             );
             PublicationMode::VerifyOnly
         };
-        if self
-            .releases
-            .iter()
-            .any(|p| p.draft || self.verification.artifacts.contains_key(&p.name))
-        {
+        if self.releases.iter().any(|p| {
+            p.draft
+                || self.verification.artifacts.contains_key(&p.name)
+                || (!p.attachments.is_empty()
+                    && client.package_registry().is_none()
+                    && client.bitbucket_cloud().is_none())
+        }) {
             client
                 .require(&[Capability::DraftAssets])
                 .map_err(forge_error)?;
         }
+        if mode == PublicationMode::Publish {
+            verification::snapshot_inputs(&self.repo, &self.releases, &self.verification)?;
+        }
+        // Each publisher visits the tags in the same order. Only the creator of the
+        // last tag missing from its initial snapshot can complete the batch.
+        let existing_tags = if client.bitbucket_cloud().is_some()
+            && mode == PublicationMode::Publish
+            && !self.notifications.is_empty()
+        {
+            bumpthis_git::reachable_tags_at(self.repo.path(), self.repo.commit.as_str())?
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        } else {
+            Default::default()
+        };
         let mut records = Vec::new();
         for publication in &self.releases {
             let record =
@@ -518,10 +678,17 @@ impl VerifiedRelease {
                 records.push((&publication.tag, record));
             }
         }
-        Ok(notifications::dispatch(
-            &self.notifications,
-            &records,
-            &self.resend,
+        if client.bitbucket_cloud().is_some() {
+            registry::publish(&self.repo, &self.packages, mode == PublicationMode::Publish)?;
+        }
+        let completed = records
+            .iter()
+            .rfind(|(tag, _)| !existing_tags.contains(tag.as_str()))
+            .is_some_and(|(_, record)| record.created);
+        let urls = records.iter().map(|(_, r)| r.notes_url.clone()).collect();
+        Ok((
+            notifications::dispatch(&self.notifications, &records, completed, &self.resend),
+            urls,
         ))
     }
 }

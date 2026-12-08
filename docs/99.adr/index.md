@@ -12,3 +12,4 @@ A decision earns an ADR when it constrains work that comes later and its reasoni
 | [ADR-0001](0001-read-release-state-from-git-alone.md)    | Read release state from Git alone    | accepted | 2026-12-07 |
 | [ADR-0002](0002-keep-the-core-free-of-io.md)             | Keep the core free of I/O            | accepted | 2026-12-07 |
 | [ADR-0003](0003-release-bumpthis-with-its-own-action.md) | Release bumpthis with its own Action | accepted | 2026-12-07 |
+| [ADR-0004](0004-run-offline-plugins-in-webassembly.md)   | Run offline plugins in WebAssembly   | accepted | 2026-12-08 |

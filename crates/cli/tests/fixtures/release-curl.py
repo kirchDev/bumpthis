@@ -10,8 +10,37 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit, parse_qs
 
 root = Path(__file__).resolve().parent.parent
+url = sys.argv[sys.argv.index("--url") + 1]
+if url == "https://actions.invalid/token?job=1&audience=crates.io":
+    assert 'Authorization: Bearer fixture-identity' in sys.stdin.read()
+    print('{"value":"fixture-jwt"}')
+    print(200, end="")
+    sys.exit(0)
+if url == "https://crates.io/api/v1/trusted_publishing/tokens":
+    method = sys.argv[sys.argv.index("--request") + 1]
+    config = sys.stdin.read()
+    with (root / "token-requests").open("a", newline="\n") as log:
+        if method == "POST":
+            assert (root / "verified-crate").exists()
+            assert "fixture-jwt" in config
+            print("exchange", file=log)
+            print('{"token":"temporary"}')
+            print(200, end="")
+        else:
+            assert method == "DELETE" and "Bearer temporary" in config
+            print("revoke", file=log)
+            print("\n503", end="")
+    sys.exit(0)
+if url == "https://registry.npmjs.org/@example%2Flib":
+    print('{"name":"@example/lib","versions":{"0.0.1":{}}}', end="\n200")
+    sys.exit(0)
+if url == "https://crates.io/api/v1/crates/fixture-crate":
+    print("{}")
+    print(404 if (root / "first-publication").exists() else 200, end="")
+    sys.exit(0)
 if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("https://crates.io/"):
-    assert sys.argv[sys.argv.index("--url") + 1] == "https://crates.io/api/v1/crates/fixture-crate/0.1.0"
+    version = (root / "preview-version").read_text() if (root / "preview-version").exists() else "0.1.0"
+    assert url == f"https://crates.io/api/v1/crates/fixture-crate/{version}"
     record = root / "crate-record"
     print(record.read_text() if record.exists() else "{}")
     print(200 if record.exists() else 404, end="")
@@ -19,8 +48,101 @@ if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("htt
 
 method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
+if url.startswith("https://api.bitbucket.org/"):
+    if "/downloads" in url:
+        if method == "POST":
+            form = sys.argv[sys.argv.index("--form") + 1]
+            src, name = form.removeprefix("files=@").split(";filename=")
+            dest = root / json.loads(name)
+            dest.write_bytes(Path(json.loads(src)).read_bytes())
+            print("201", end="")
+        else:
+            stored = root / unquote(urlsplit(url).path.split("/")[-1])
+            if stored.exists():
+                Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(stored.read_bytes())
+            print("200" if stored.exists() else "404", end="")
+        sys.exit(0)
+    if url.endswith("/2.0/user"):
+        print('{"uuid":"runner"}', end="\n200")
+        sys.exit(0)
+    if "/pullrequests/23/comments" in url:
+        file = root / "cloud-comments.json"
+        comments = json.loads(file.read_text()) if file.exists() else []
+        if method == "POST":
+            payload = next(json.loads(json.loads(line.removeprefix("data-binary = ")))
+                           for line in sys.stdin if line.startswith("data-binary = "))
+            payload.update(id=len(comments)+1, user={"uuid":"runner"})
+            comments.append(payload)
+            file.write_text(json.dumps(comments))
+        print(json.dumps({"values":comments}), end="\n200")
+        sys.exit(0)
+    associated = "/commit/" in url and url.endswith("/pullrequests?pagelen=50")
+    open_pull = root / "cloud-open.json"
+    if url.endswith("/pullrequests?state=OPEN&pagelen=50"):
+        rows = [json.loads(open_pull.read_text())] if open_pull.exists() else []
+        print(json.dumps({"values": rows}), end="\n200")
+        sys.exit(0)
+    if method == "POST" and url.endswith("/pullrequests"):
+        payload = next(json.loads(json.loads(line.removeprefix("data-binary = ")))
+                       for line in sys.stdin if line.startswith("data-binary = "))
+        head = payload["source"]["branch"]["name"]
+        commit = subprocess.check_output(["git", "-C", root, "rev-parse", head]).decode().strip()
+        for side in ["source", "destination"]:
+            payload[side]["repository"] = {"full_name":"org/repo"}
+        payload["source"]["commit"] = {"hash":commit}
+        payload.update(id=18, state="OPEN")
+        open_pull.write_text(json.dumps(payload))
+        print(json.dumps(payload), end="\n201")
+        sys.exit(0)
+    assert method == "GET" and (associated or url.endswith(("/pullrequests/17","/pullrequests/18")))
+    pr = json.loads((root / ("promotion.json" if url.endswith("/18") else "pull.json")).read_text())
+    def branch(side):
+        return {"repository": pr[side]["repo"], "branch": {"name": pr[side]["ref"]}}
+    cloud_pr = {
+        "id": 23 if associated else pr["number"], "state": "MERGED", "title": pr["title"], "description": pr["body"],
+        "source": {**branch("head"), "commit": {"hash": pr["head"]["sha"]}},
+        "destination": branch("base"), "merge_commit": {"hash": pr["merge_commit_sha"]},
+    }
+    print(json.dumps({"values":[cloud_pr]} if associated else cloud_pr), end="\n200")
+    sys.exit(0)
+gitea = url.startswith("https://codeberg.org/")
+gitea_download = "https://codeberg.org/org/repo/releases/download/lib@0.1.0/"
+if gitea and "--form" in sys.argv:
+    attachment = sys.argv[sys.argv.index("--form") + 1]
+    src = Path(attachment.removeprefix('attachment=@"').removesuffix('"'))
+    name = parse_qs(urlsplit(url).query)["name"][0]
+    created = 7 if name == "manual.txt" else 22
+    if name == "tool.bin":
+        assert not (root / "gitea-11").exists()
+        (root / "gitea-11").write_bytes(b"winning build")
+    assert not (root / f"gitea-{created}").exists()
+    (root / f"gitea-{created}").write_bytes(src.read_bytes())
+    print(json.dumps({"id": created, "name": name}), end="")
+    print("201", end="")
+    sys.exit(0)
+if gitea and "--output" in sys.argv:
+    asset_id = {gitea_download + "manual.txt": 7, gitea_download + "tool.bin": 11}[url]
+    Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes((root / f"gitea-{asset_id}").read_bytes())
+    print("200", end="")
+    sys.exit(0)
 if "--output" in sys.argv:
     parts = urlsplit(url)
+    if parts.hostname == "gitlab.com":
+        assert "/packages/generic/bumpthis-" in parts.path
+        digest, version, name = parts.path.split("/")[-3:]
+        assert version == "1.0.0" and len(digest.removeprefix("bumpthis-")) == 64
+        package = root / digest / name
+        if method == "PUT":
+            assert not package.exists()
+            package.parent.mkdir(exist_ok=True)
+            package.write_bytes(Path(sys.argv[sys.argv.index("--data-binary") + 1][1:]).read_bytes())
+            print("201", end="")
+        elif package.exists():
+            Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(package.read_bytes())
+            print("200", end="")
+        else:
+            print("404", end="")
+        sys.exit(0)
     if method == "POST":
         assert parts.hostname == "uploads.github.com"
         release_id = parts.path.split("/")[-2]
@@ -52,17 +174,122 @@ for line in sys.stdin:
         payload = json.loads(json.loads(line.removeprefix("data-binary = ")))
 
 def git(*args, data=None):
-    return subprocess.check_output(["git", "-C", root, *args], input=data, text=True).strip()
+    return subprocess.check_output(["git", "-C", root, *args], input=data.encode() if data is not None else None).decode().strip()
 
 def respond(value, status=200):
     print(json.dumps(value))
     print(status, end="")
     sys.exit(0)
 
+if gitea:
+    path = unquote(url.removeprefix("https://codeberg.org/api/v1/repos/org/repo"))
+    if not path:
+        respond({"clone_url": "https://codeberg.org/org/repo.git", "archived": False,
+                 "mirror": False, "permissions": {"push": True}, "has_pull_requests": True, "has_releases": True})
+    if url == "https://codeberg.org/api/v1/user":
+        respond({"login": "fixture"})
+    if path == "/tags" and method == "POST":
+        git("update-ref", "refs/tags/" + payload["tag_name"], payload["target"], "0" * 40)
+        respond({}, 201)
+    if path.startswith("/tags/"):
+        tag = path.split("/")[-1]
+        if not git("tag", "--list", tag):
+            respond({}, 404)
+        respond({"name": tag, "commit": {"sha": git("rev-parse", tag)}})
+    if "/assets" in path:
+        if method == "DELETE":
+            assert path.endswith("/assets/22")
+            if not (root / "retried-delete").exists():
+                (root / "retried-delete").touch()
+                respond({}, 429)
+            (root / "gitea-22").unlink()
+            respond({}, 204)
+        assert path.endswith("/assets")  # both providers return the entire list
+        respond([{"id": i, "name": name, "browser_download_url": gitea_download + name}
+                 for i, name in [(7, "manual.txt"), (22, "tool.bin"), (11, "tool.bin")]
+                 if (root / f"gitea-{i}").exists()])
+
+if url.startswith("https://gitlab.com/"):
+    path = unquote(url.removeprefix("https://gitlab.com/api/v4/projects/org%2Frepo"))
+    if url.endswith("/personal_access_tokens/self"):
+        respond({"active": True, "scopes": ["api"]})
+    if not path:
+        respond({"id": 1, "archived": False, "permissions": {"project_access": {"access_level": 30}},
+                 "repository_access_level": "enabled", "merge_requests_access_level": "enabled",
+                 "http_url_to_repo": "https://gitlab.com/org/repo.git"})
+    if path.startswith("/merge_requests?") and method == "GET":
+        respond([])
+    if path == "/merge_requests/17":
+        pr = json.loads((root / "pull.json").read_text())
+        respond({"iid": 17, "source_project_id": 1, "target_project_id": 1,
+                 "source_branch": pr["head"]["ref"], "target_branch": "main", "state": "merged",
+                 "sha": pr["head"]["sha"], "merge_commit_sha": pr["merge_commit_sha"],
+                 "title": pr["title"], "description": pr["body"]})
+    if path == "/repository/tags" and method == "POST":
+        git("update-ref", "refs/tags/" + payload["tag_name"], payload["ref"], "0" * 40)
+        respond({}, 201)
+    if path.startswith("/repository/tags/"):
+        tag = path.split("/")[-1]
+        if not git("tag", "--list", tag):
+            respond({}, 404)
+        respond({"name": tag, "commit": {"id": git("rev-parse", tag)}})
+    if path.startswith("/releases/"):
+        record = root / ("release-" + path.split("/")[-1])
+        if (root / "racing-gitlab-release").exists():
+            respond({}, 404)
+        respond(json.loads(record.read_text()) if record.exists() else {}, 200 if record.exists() else 404)
+    if path == "/releases" and method == "POST":
+        record = root / ("release-" + payload["tag_name"])
+        race = root / "racing-gitlab-release"
+        if race.exists():
+            assert record.exists()
+            race.unlink()
+            respond({}, 409)
+        assert not record.exists()
+        for link in payload.get("assets", {}).get("links", []):
+            digest, _, name = urlsplit(link["url"]).path.split("/")[-3:]
+            assert name == link["name"] and (root / digest / name).is_file()
+        payload["commit"] = {"id": git("rev-parse", payload["tag_name"])}
+        record.write_text(json.dumps(payload))
+        respond(payload, 201)
+    respond({}, 500)
+
 if method == "POST":
     with (root / "writes").open("a") as log:
         print(path, file=log)
 
+if (root / "mock-comments").exists():
+    if path == "/git/refs" and payload["ref"].startswith("refs/heads/"):
+        respond({}, 403)
+    if url == "https://api.github.com/graphql":
+        if "viewer" in payload["query"]:
+            respond({"data": {"viewer": {"login": "release-bot"}}})
+        if payload["variables"]["pr"] == 24:
+            respond({}, 503)
+        assert payload["variables"]["pr"] == 23
+        issue = {"number": 42, "closed": True, "repository": {"nameWithOwner": "org/repo"},
+                 "timelineItems": {"nodes": [{"closer": {"id": "pr23"}}]}}
+        refs = {"nodes": [issue], "pageInfo": {"hasNextPage": False}}
+        respond({"data": {"repository": {"pullRequest": {"id": "pr23", "closingIssuesReferences": refs}}}})
+    if path.startswith("/commits/") and "/pulls?" in path:
+        failure = root / "fail-pull-lookup"
+        if failure.exists() and path.split("/")[2] == failure.read_text():
+            respond({}, 503)
+        associations = (root / "mock-comments").read_text()
+        number = json.loads(associations).get(path.split("/")[2]) if associations else 23
+        if number is None:
+            respond([])
+        respond([{"number": number, "title": "Add feature", "merged_at": "yesterday",
+                  "base": {"repo": {"full_name": "org/repo"}}}])
+    if path.startswith("/issues/") and "/comments" in path:
+        file = root / ("comments-" + path.split("/")[2])
+        comments = json.loads(file.read_text()) if file.exists() else []
+        if method == "POST":
+            if path.startswith("/issues/42/") and (root / "fail-comment").exists():
+                respond({}, 503)
+            comments.append({"id": len(comments) + 1, "user": {"login": "release-bot"}, **payload})
+            file.write_text(json.dumps(comments))
+        respond(comments)
 if path.startswith("/issues/") and "/comments?" in path:
     respond([])
 if path.startswith("/issues/") and path.removeprefix("/issues/").isdigit():
@@ -81,6 +308,9 @@ if path == "/git/trees" and method == "POST":
         index("read-tree", payload["base_tree"])
         for entry in payload["tree"]:
             assert entry["type"] == "blob"
+            if "sha" in entry and entry["sha"] is None:
+                index("update-index", "--force-remove", "--", entry["path"])
+                continue
             blob = git("hash-object", "-w", "--stdin", data=entry["content"])
             index("update-index", "--add", "--cacheinfo", entry["mode"], blob, entry["path"])
         respond({"sha": index("write-tree")}, 201)
