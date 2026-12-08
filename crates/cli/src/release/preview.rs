@@ -24,12 +24,12 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         args.resend,
         Some(plan),
     )?;
-    existing(client.as_ref(), release, plan)
+    existing(client.as_ref(), &release, plan)
 }
 
 pub(super) fn existing(
     client: &dyn ReleasePulls,
-    release: VerifiedRelease,
+    release: &VerifiedRelease,
     plan: &mut Plan,
 ) -> Result<(), Diagnostic> {
     let bitbucket = client.bitbucket_cloud().is_some();
@@ -127,7 +127,7 @@ pub(super) fn existing(
                     format!("Skip release comments: Missing release link for {tag}."),
                 );
             } else if let Err(err) =
-                super::comments::run(&release, client, super::comments::Mode::Preview(plan))
+                super::comments::run(release, client, super::comments::Mode::Preview(plan))
             {
                 plan.add(
                     State::NotVerifiable,

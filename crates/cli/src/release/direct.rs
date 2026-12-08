@@ -44,7 +44,7 @@ pub(crate) fn resume(
 
 impl VerifiedRelease {
     pub(crate) fn preview_direct(
-        self,
+        &self,
         client: &dyn ReleasePulls,
         plan: &mut Plan,
     ) -> Result<(), Diagnostic> {

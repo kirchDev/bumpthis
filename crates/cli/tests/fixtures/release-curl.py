@@ -167,6 +167,8 @@ if url.startswith("https://gitlab.com/"):
         respond({"id": 1, "archived": False, "permissions": {"project_access": {"access_level": 30}},
                  "repository_access_level": "enabled", "merge_requests_access_level": "enabled",
                  "http_url_to_repo": "https://gitlab.com/org/repo.git"})
+    if path.startswith("/merge_requests?") and method == "GET":
+        respond([])
     if path == "/merge_requests/17":
         pr = json.loads((root / "pull.json").read_text())
         respond({"iid": 17, "source_project_id": 1, "target_project_id": 1,

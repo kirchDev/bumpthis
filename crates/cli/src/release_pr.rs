@@ -270,7 +270,6 @@ pub(crate) fn reconcile(
     mut preview: Option<&mut crate::dry_run::Plan>,
     direct: bool,
 ) -> Result<(), Diagnostic> {
-    let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
     let base = Branch::new(&connection.target).map_err(forge_error)?;
     if ["bumpthis/release/", "bumpthis/pending/"]
         .iter()
@@ -357,6 +356,7 @@ pub(crate) fn reconcile(
                 "Unrecognised manual edit to the managed pull request. Restore its title and the \"Managed by\" line in its body before retrying.",
             )));
         }
+        let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
         let config = bumpthis_config::load_at_revision(snapshot.path(), snapshot.target.as_str())?;
         let mut commands = match (&pull, promote) {
             (Some(pr), None) => commands::Commands::read(
@@ -478,6 +478,15 @@ pub(crate) fn reconcile(
                     format!("Push release commit to {}", base.as_str()),
                 );
                 return release.preview_direct(client.as_ref(), plan);
+            }
+            let mut preflight = crate::dry_run::Plan::default();
+            release.preview_direct(client.as_ref(), &mut preflight)?;
+            if let Some(reason) = preflight.blocker() {
+                return Err(Diagnostic::new(
+                    "release.preflight",
+                    reason,
+                    "Resolve the publication blocker and retry the direct release.",
+                ));
             }
             require_no_pull(client.as_ref(), &base, &head)?;
             remote

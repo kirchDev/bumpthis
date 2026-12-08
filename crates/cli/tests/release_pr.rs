@@ -192,6 +192,61 @@ mod lifecycle {
     }
 
     #[test]
+    fn direct_publication_preflight_stops_before_updating_refs() {
+        for (forge, config, registry, reason) in [
+            ("gitlab", "draft = true", "", "DraftAssets"),
+            (
+                "github",
+                "[publish]\n'.' = 'npm'",
+                r#","publishConfig":{"registry":123}"#,
+                "Invalid npm publish registry",
+            ),
+        ] {
+            let (repo, path) = direct_fixture();
+            fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+            fs::write(
+                repo.0.join("package.json"),
+                format!(r#"{{"name":"widget","version":"0.0.0"{registry}}}"#),
+            )
+            .unwrap();
+            repo.git(&["add", "bumpthis.toml", "package.json"]);
+            repo.commit("chore: configure publication");
+            let refs = repo.git(&["show-ref"]);
+            let result = release_with(&repo, &path, &["--direct", "--forge", forge]);
+            assert!(!result.status.success());
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(reason),
+                "{result:?}"
+            );
+            assert_eq!(repo.git(&["show-ref"]), refs);
+            assert!(!repo.0.join("release-v0.1.0").exists());
+        }
+    }
+
+    #[test]
+    fn direct_retry_uses_the_summary_in_the_landed_commit() {
+        let (repo, path) = direct_fixture();
+        let changelog = repo.run("changelog", &[]);
+        let canonical = String::from_utf8(changelog.stdout).unwrap();
+        let summary = "> **Generated summary:** First release of widget.";
+        let accepted = canonical.replacen('\n', &format!("\n\n{summary}\n"), 1);
+        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+        let flags = ["--direct", "--accept-summary", "accepted.md"];
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        let first = release_with(&repo, &path, &flags);
+        assert!(!first.status.success());
+        assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0", "{first:?}");
+        fs::remove_file(repo.0.join("accepted.md")).unwrap();
+        fs::remove_file(repo.0.join("interrupt")).unwrap();
+        let retry = release_with(&repo, &path, &flags);
+        assert!(retry.status.success(), "{retry:?}");
+        let record: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0")).unwrap()).unwrap();
+        assert!(record["body"].as_str().unwrap().contains(summary));
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/pending/*"]), "");
+    }
+
+    #[test]
     fn direct_release_reports_a_protected_branch_before_creating_tags() {
         let (repo, path) = direct_fixture();
         repo.git(&["config", "receive.denyCurrentBranch", "refuse"]);
@@ -695,6 +750,7 @@ changelog-template = """
             .args(extra)
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
+            .env("GITLAB_TOKEN", "fixture")
             .output()
             .unwrap()
     }

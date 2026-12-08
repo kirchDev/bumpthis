@@ -73,6 +73,13 @@ impl Plan {
         }
     }
 
+    pub fn blocker(&self) -> Option<&str> {
+        self.steps
+            .iter()
+            .find(|step| step.state == State::Blocked)
+            .map(|step| step.action.as_str())
+    }
+
     pub fn run(
         command: &str,
         json: bool,
@@ -82,7 +89,7 @@ impl Plan {
         if let Err(err) = inspect(&mut plan) {
             plan.add(State::Blocked, err.to_string());
         }
-        let blocked = plan.steps.iter().any(|s| s.state == State::Blocked);
+        let blocked = plan.blocker().is_some();
         if json {
             crate::output::success(command, serde_json::json!(plan));
         } else {
