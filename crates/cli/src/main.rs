@@ -51,6 +51,8 @@ enum Command {
     },
     /// Review pending releases and confirm the next release step interactively.
     Tui(tui::Args),
+    /// Publish snapshot or nightly packages from the checked-out source commit.
+    PublishPreview(release::publish_preview::Args),
     /// Tag and publish the verified merge of a managed release pull request.
     Release(release::Args),
     /// Open, refresh or close the managed release pull request.
@@ -135,6 +137,12 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
         }
     };
     match cli.command {
+        Some(Command::PublishPreview(args)) => {
+            match release::publish_preview::run(args, cli.json) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => failure("publish-preview", err, cli.json),
+            }
+        }
         Some(Command::PrPreview { mode }) => match pr_preview::run(mode, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => failure("pr-preview", err, cli.json),
