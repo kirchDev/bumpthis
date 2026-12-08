@@ -1035,6 +1035,100 @@ suite = ["cli", "lib"]
         assert!(doc["data"]["steps"].to_string().contains("ReleaseCreate"));
     }
 
+    fn assert_blocked(out: std::process::Output, message: &str) {
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{doc}");
+        assert!(
+            doc["data"]["steps"].as_array().unwrap().iter().any(|step| {
+                step["state"] == "blocked" && step["action"].as_str().unwrap().contains(message)
+            }),
+            "{doc}"
+        );
+    }
+
+    #[test]
+    fn preflight_blocks_a_first_release_tree_with_a_path_conflict() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join("docs"), "tracked file").unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "[changelog-files]\n'.' = 'docs/NEWS.md'",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let out = release_with(&repo, &mock_forge(&repo), &["--dry-run", "--json"]);
+        assert_blocked(out, "path conflicts with a tracked entry");
+    }
+
+    #[test]
+    fn preflight_blocks_an_invalid_local_sbom() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            r#"verification = { artifacts = { cli = ["app.bin"] } }"#,
+        );
+        artifact_fixture(&repo, "app.bin");
+        fs::write(repo.0.join("artifacts/app.bin.spdx.json"), "{}").unwrap();
+        assert_blocked(
+            publish_with(&repo, &path, "17", &["--dry-run", "--json"]),
+            "SPDX",
+        );
+        artifact_fixture(&repo, "app.bin");
+        fs::write(repo.0.join("artifacts/app.bin"), "changed").unwrap();
+        assert_blocked(
+            publish_with(&repo, &path, "17", &["--dry-run", "--json"]),
+            "SHA-256",
+        );
+        assert!(!repo.0.join("writes").exists());
+    }
+
+    #[test]
+    fn preflight_blocks_a_non_string_registry_in_the_committed_manifest() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'").unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":42}}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        assert!(release(&repo, &path).status.success());
+        merge_prepared(&repo, MergeMethod::Squash);
+        fs::write(repo.0.join("package.json"), "{}").unwrap();
+        assert_blocked(
+            publish_with(&repo, &path, "17", &["--dry-run", "--json"]),
+            "Invalid npm publish registry",
+        );
+        assert!(!repo.0.join("writes").exists());
+    }
+
+    #[test]
+    fn preflight_blocks_an_unsigned_existing_tag_when_signing_is_required() {
+        let (repo, path, pull) =
+            merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
+        repo.git(&[
+            "tag",
+            "-a",
+            "v0.1.0",
+            "-m",
+            "unsigned",
+            pull["merge_commit_sha"].as_str().unwrap(),
+        ]);
+        fs::write(repo.0.join("fingerprint"), "A".repeat(40)).unwrap();
+        assert_blocked(
+            publish_with(&repo, &path, "17", &["--dry-run", "--json"]),
+            "no OpenPGP signature",
+        );
+        assert!(!repo.0.join("writes").exists());
+    }
+
     #[test]
     fn dry_run_keeps_the_plan_with_a_known_blocker() {
         let (repo, path, pull) =

@@ -1,6 +1,5 @@
 use super::{Diagnostic, Package, Path};
 use serde::Deserialize;
-use std::fs;
 use std::process::Command;
 
 #[derive(Deserialize)]
@@ -32,7 +31,32 @@ pub(super) fn validate(pkg: &Package) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+pub(super) fn registry_args(name: &str, source: &str) -> Result<Vec<String>, &'static str> {
+    // npm applies publishConfig only to publication. Give the metadata read the
+    // same registry override, including a scoped package's registry selection.
+    let manifest: serde_json::Value =
+        serde_json::from_str(source).map_err(|_| "Invalid npm manifest.")?;
+    let config = &manifest["publishConfig"];
+    let mut registry_args = Vec::new();
+    let mut keys = vec!["registry".to_owned()];
+    if let Some((scope, _)) = name.split_once('/') {
+        keys.push(format!("{scope}:registry"));
+    }
+    for key in keys {
+        if let Some(value) = config.get(&key) {
+            let registry = value.as_str().ok_or("Invalid npm publish registry.")?;
+            registry_args.push(format!("--{key}={registry}"));
+        }
+    }
+    Ok(registry_args)
+}
+
+pub(super) fn publish(
+    pkg: &Package,
+    dir: &Path,
+    artifacts: &Path,
+    registry_args: &[String],
+) -> Result<(), Diagnostic> {
     validate(pkg)?;
     let npm = |action: &str| {
         let mut cmd = Command::new("npm");
@@ -71,31 +95,11 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
         return Err(pkg.error("Cannot verify npm pack identity or SHA-512 integrity."));
     }
     let spec = format!("{}@{}", pkg.name, pkg.version.as_str());
-    // npm applies publishConfig only to publication. Give the metadata read the
-    // same registry override, including a scoped package's registry selection.
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &fs::read(dir.join("package.json")).map_err(|e| pkg.error(&e.to_string()))?,
-    )
-    .map_err(|_| pkg.error("Invalid npm manifest."))?;
-    let config = &manifest["publishConfig"];
-    let mut registry_args = Vec::new();
-    let mut keys = vec!["registry".to_owned()];
-    if let Some((scope, _)) = pkg.name.split_once('/') {
-        keys.push(format!("{scope}:registry"));
-    }
-    for key in keys {
-        if let Some(value) = config.get(&key) {
-            let registry = value
-                .as_str()
-                .ok_or_else(|| pkg.error("Invalid npm publish registry."))?;
-            registry_args.push(format!("--{key}={registry}"));
-        }
-    }
     let lookup = || {
         let response = pkg.output(
             npm("view")
                 .arg(&spec)
-                .args(&registry_args)
+                .args(registry_args)
                 .args([
                     "--json",
                     "--prefer-online",
@@ -127,7 +131,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
         let mut upload = npm("publish");
         upload
             .arg(artifacts.join(filename))
-            .args(&registry_args)
+            .args(registry_args)
             .args(["--ignore-scripts", "--workspaces=false"]);
         if let Some(channel) = pkg.version.candidate_channel() {
             upload.arg(format!("--tag={}", channel.as_str()));

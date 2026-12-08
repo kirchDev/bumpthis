@@ -13,9 +13,14 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+enum Destination {
+    CratesIo,
+    Npm(Result<Vec<String>, &'static str>),
+}
+
 pub(super) struct Package {
     dir: PathBuf,
-    registry: Registry,
+    registry: Destination,
     name: String,
     version: ReleaseVersion,
 }
@@ -57,10 +62,15 @@ pub(super) fn plan(
                 "Missing {manifest} for published component '{next}'."
             ))
         })?;
+        let name = package_name(&manifest, source)?;
+        let registry = match registry {
+            Registry::CratesIo => Destination::CratesIo,
+            Registry::Npm => Destination::Npm(npm::registry_args(&name, source)),
+        };
         ordered.push(Package {
             dir: Path::new(&manifest).parent().unwrap().to_owned(),
             registry,
-            name: package_name(&manifest, source)?,
+            name,
             version,
         });
     }
@@ -72,8 +82,8 @@ impl Package {
         use crate::dry_run::State;
         let name = format!("{}@{}", self.name, self.version.as_str());
         plan.add(State::Planned, format!("Package {name}"));
-        let (state, detail) = match self.registry {
-            Registry::CratesIo => match crates_io::lookup(self) {
+        let (state, detail) = match &self.registry {
+            Destination::CratesIo => match crates_io::lookup(self) {
                 Ok(None) => (State::Planned, "publish to crates.io".into()),
                 Ok(Some(_)) => (
                     State::NotVerifiable,
@@ -81,8 +91,11 @@ impl Package {
                 ),
                 Err(err) => (State::Blocked, err.message),
             },
-            Registry::Npm if let Err(err) = npm::validate(self) => (State::Blocked, err.message),
-            Registry::Npm => (
+            Destination::Npm(_) if let Err(err) = npm::validate(self) => {
+                (State::Blocked, err.message)
+            }
+            Destination::Npm(Err(why)) => (State::Blocked, self.error(why).message),
+            Destination::Npm(Ok(_)) => (
                 State::NotVerifiable,
                 "inspect the configured npm registry and compare package integrity at publication"
                     .into(),
@@ -154,9 +167,14 @@ pub(super) fn publish(repo: &IntegratedRelease, packages: &[Package]) -> Result<
     fs::create_dir(&artifacts).map_err(|e| invalid(e.to_string()))?;
     for pkg in packages {
         let dir = repo.path().join(&pkg.dir);
-        match pkg.registry {
-            Registry::CratesIo => crates_io::publish(pkg, &dir, &artifacts)?,
-            Registry::Npm => npm::publish(pkg, &dir, &artifacts)?,
+        match &pkg.registry {
+            Destination::CratesIo => crates_io::publish(pkg, &dir, &artifacts)?,
+            Destination::Npm(args) => npm::publish(
+                pkg,
+                &dir,
+                &artifacts,
+                args.as_ref().map_err(|why| pkg.error(why))?,
+            )?,
         }
     }
     Ok(())

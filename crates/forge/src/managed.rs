@@ -407,10 +407,10 @@ impl ReleaseSnapshot {
         signoff: Option<&str>,
         instructions: &Instructions,
     ) -> Result<bool, Error> {
+        let tree = edited_tree(self.path(), &self.target, edits)?;
         let Some(previous) = &self.previous else {
             return Ok(false);
         };
-        let tree = edited_tree(self.path(), &self.target, edits)?;
         let message = managed_message(&self.base, tree.as_str(), promotion, signoff, instructions);
         let info = checked(git(self.path()).args([
             "show",

@@ -107,7 +107,12 @@ pub(super) fn publication(
             Ok(key)
                 if matches!(key.len(), 40 | 64) && key.bytes().all(|b| b.is_ascii_hexdigit()) =>
             {
-                plan.add(State::NotVerifiable, format!("OpenPGP signature for {tag}"))
+                match repo.check_signature_present(&item.tag) {
+                    Ok(()) => {
+                        plan.add(State::NotVerifiable, format!("OpenPGP signature for {tag}"))
+                    }
+                    Err(err) => plan.add(State::Blocked, format!("{tag}: {err}")),
+                }
             }
             _ => plan.add(
                 State::Blocked,
@@ -166,20 +171,13 @@ pub(super) fn publication(
             }
         }
         for name in names {
+            if let Some(dir) = &dir
+                && let Err(err) = verification::check_local_inputs(dir, name)
+            {
+                plan.add(State::Blocked, format!("{name}: {}", err.message));
+            }
             for suffix in ["", ".spdx.json", ".intoto.json", ".sigstore.json"] {
                 let asset = format!("{name}{suffix}");
-                if matches!(suffix, "" | ".spdx.json")
-                    && let Some(dir) = &dir
-                    && !dir
-                        .join(&asset)
-                        .symlink_metadata()
-                        .is_ok_and(|m| m.is_file())
-                {
-                    plan.add(
-                        State::Blocked,
-                        format!("Missing regular artifact input {asset}"),
-                    );
-                }
                 let exists = match &record {
                     Some(r) => drafts.has_asset(r, &asset).map_err(forge_error)?,
                     None => false,

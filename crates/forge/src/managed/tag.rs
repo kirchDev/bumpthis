@@ -55,6 +55,21 @@ fn verify(repo: &IntegratedRelease, tag: &Tag, object: &ObjectId, key: &str) -> 
 }
 
 impl IntegratedRelease {
+    /// Inspect the fetched tag without invoking the signature verifier.
+    pub fn check_signature_present(&self, tag: &Tag) -> Result<(), Error> {
+        if let Some(object) = self.tag_object(tag)? {
+            let text = checked(git(self.path()).args(["cat-file", "tag", &object]))?;
+            if !text.contains("\n-----BEGIN PGP SIGNATURE-----\n")
+                || !text.trim_end().ends_with("-----END PGP SIGNATURE-----")
+            {
+                return Err(Error::Invalid(
+                    "Existing release tag has no OpenPGP signature",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn tag_object(&self, tag: &Tag) -> Result<Option<String>, Error> {
         let dir = self.path();
         let name = format!("refs/tags/{}", tag.as_str());

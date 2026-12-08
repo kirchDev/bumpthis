@@ -186,6 +186,20 @@ fn check_spdx(path: &Path, digest: &str) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+fn regular_input(dir: &Path, name: &str) -> Result<PathBuf, Diagnostic> {
+    let path = dir.join(name);
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(error(format!("Expected regular artifact input '{name}'.")));
+    }
+    Ok(path)
+}
+
+pub(super) fn check_local_inputs(dir: &Path, name: &str) -> Result<(), Diagnostic> {
+    let artifact = regular_input(dir, name)?;
+    let sbom = regular_input(dir, &format!("{name}.spdx.json"))?;
+    check_spdx(&sbom, &sha256(&artifact)?)
+}
+
 impl Evidence<'_> {
     fn download(&self, name: &str, path: &Path) -> Result<bool, Diagnostic> {
         self.drafts
@@ -228,10 +242,7 @@ impl Evidence<'_> {
 
     fn input(&self, name: &str, dest: &Path, dir: Option<&Path>) -> Result<(), Diagnostic> {
         if let Some(dir) = dir {
-            let src = dir.join(name);
-            if !fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) {
-                return Err(error(format!("Expected regular artifact input '{name}'.")));
-            }
+            let src = regular_input(dir, name)?;
             fs::copy(src, dest).map_err(|_| error(format!("Cannot snapshot '{name}'.")))?;
         } else if !self.download(name, dest)? {
             return Err(error(format!("Release asset '{name}' is missing.")));
