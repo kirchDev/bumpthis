@@ -74,6 +74,7 @@ impl VersionFile {
             _ => {}
         }
         let span = match self.updater {
+            Updater::Plugin => return Err("Plugin requires a whole-file update.".into()),
             Updater::Json | Updater::Yaml | Updater::Toml => {
                 return Ok(vec![super::structured::replace_selected_string(
                     source,
@@ -245,6 +246,11 @@ pub(super) fn configured_files(
                 .push(file.clone());
         }
     }
+    for (path, selectors) in &mut files {
+        if selectors.iter().any(|f| f.updater == Updater::Plugin) {
+            super::plugin::validate_assignment(config, path, selectors)?;
+        }
+    }
     Ok(files)
 }
 
@@ -256,6 +262,15 @@ pub fn plan_version_files(
     sources: &mut BTreeMap<String, String>,
     edits: &mut BTreeMap<String, String>,
 ) -> Result<(), Diagnostic> {
+    let config = if targets.keys().any(|p| {
+        settings
+            .get(p)
+            .is_some_and(|fs| fs.iter().any(|f| f.updater == Updater::Plugin))
+    }) {
+        Some(crate::load_at_revision(root, head)?)
+    } else {
+        None
+    };
     for (path, version) in targets {
         let markers = settings
             .get(path)
@@ -268,8 +283,8 @@ pub fn plan_version_files(
         }
         plan_file(
             root,
-            head,
-            head,
+            (head, head),
+            config.as_ref(),
             path,
             markers.iter().map(|file| (file, version.as_str())),
             sources,
@@ -288,25 +303,25 @@ pub fn plan_component_version_files<V: AsRef<str>>(
     sources: &mut BTreeMap<String, String>,
     edits: &mut BTreeMap<String, String>,
 ) -> Result<(), Diagnostic> {
-    let mut targets = BTreeMap::<_, Vec<_>>::new();
-    for file in &config.version_files {
-        if let Some(version) = file.component.as_ref().and_then(|name| versions.get(name)) {
-            targets
-                .entry(file.path.as_str())
-                .or_default()
-                .push((file, version.as_ref()));
+    for (path, files) in configured_files(config, root, head)? {
+        let selectors: Vec<_> = files
+            .iter()
+            .filter_map(|file| {
+                let owner = file.component.as_ref()?;
+                Some((file, versions.get(owner)?.as_ref()))
+            })
+            .collect();
+        if !selectors.is_empty() {
+            plan_file(
+                root,
+                (head, head),
+                Some(config),
+                &path,
+                selectors.into_iter(),
+                sources,
+                edits,
+            )?;
         }
-    }
-    for (path, selectors) in targets {
-        plan_file(
-            root,
-            head,
-            head,
-            path,
-            selectors.into_iter(),
-            sources,
-            edits,
-        )?;
     }
     Ok(())
 }
@@ -337,8 +352,8 @@ pub fn plan_release_version_files<V: AsRef<str>>(
         if !selectors.is_empty() {
             plan_file(
                 root,
-                head,
-                date_revision,
+                (head, date_revision),
+                Some(config),
                 &path,
                 selectors.into_iter(),
                 sources,
@@ -351,8 +366,8 @@ pub fn plan_release_version_files<V: AsRef<str>>(
 
 fn plan_file<'a>(
     root: &Path,
-    head: &str,
-    date_revision: &str,
+    (head, date_revision): (&str, &str),
+    config: Option<&crate::Config>,
     path: &str,
     selectors: impl Iterator<Item = (&'a VersionFile, &'a str)>,
     sources: &mut BTreeMap<String, String>,
@@ -363,9 +378,20 @@ fn plan_file<'a>(
         Some(RootFile::Regular(bytes)) => String::from_utf8(bytes).ok(),
         _ => None,
     }
-    .ok_or_else(|| invalid(path, "Expected a tracked regular UTF-8 marker file."))?;
+    .ok_or_else(|| invalid(path, "Expected a tracked regular UTF-8 version file."))?;
     let input = edits.get(path).unwrap_or(&source);
     let selectors: Vec<_> = selectors.collect();
+    if let [(file, version)] = selectors.as_slice()
+        && file.updater == Updater::Plugin
+    {
+        let config = config.ok_or_else(|| invalid(path, "Missing plugin configuration."))?;
+        let plugin = super::plugin::Assigned::new(root, Some(date_revision), config, file)?;
+        if let Some(new) = plugin.update(input, version)? {
+            edits.insert(path.to_owned(), new);
+        }
+        sources.insert(path.to_owned(), source);
+        return Ok(());
+    }
     let tagged_builds =
         super::mobile::tagged_builds(root, head, selectors.iter().map(|(file, _)| *file))?;
     let tagged_build = tagged_builds.get(path).copied().unwrap_or(0);

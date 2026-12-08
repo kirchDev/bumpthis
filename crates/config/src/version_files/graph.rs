@@ -7,7 +7,7 @@ use std::{
     path::{Component, Path},
 };
 
-const MANIFESTS: [&str; 3] = ["Cargo.toml", "package.json", "pyproject.toml"];
+pub(super) const MANIFESTS: [&str; 3] = ["Cargo.toml", "package.json", "pyproject.toml"];
 
 pub(super) enum Dependency {
     Name(String),

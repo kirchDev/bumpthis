@@ -1,3 +1,5 @@
+#[path = "support/edition.rs"]
+mod edition;
 #[path = "support/forge.rs"]
 mod forge;
 mod support;
@@ -116,6 +118,33 @@ mod lifecycle {
         let path = mock_forge(&repo);
         executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
         (repo, path)
+    }
+
+    #[test]
+    fn release_previews_and_writes_the_plugin_version_file() {
+        for direct in [false, true] {
+            let (repo, path) = direct_fixture();
+            edition::install(&repo, edition::FILE);
+            let mode = if direct { &["--direct"][..] } else { &[][..] };
+            let preview = release_with(&repo, &path, &[mode, &["--dry-run"]].concat());
+            assert!(preview.status.success(), "{preview:?}");
+            assert!(
+                String::from_utf8_lossy(&preview.stdout).contains("EDITION"),
+                "{preview:?}"
+            );
+            assert_eq!(repo.git(&["show", "main:EDITION"]), "edition 1.0.0");
+            let result = release_with(&repo, &path, mode);
+            assert!(result.status.success(), "{result:?}");
+            let branch = if direct {
+                "main"
+            } else {
+                "bumpthis/release/main"
+            };
+            assert_eq!(
+                repo.git(&["show", &format!("{branch}:EDITION")]),
+                "edition 0.1.0"
+            );
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 mod command_config;
 mod corrections;
 mod edit;
-pub use edit::{has_edit_conflict, manifest_sources, stage_edits};
+pub use edit::{check_edits, has_edit_conflict, manifest_sources, stage_edits};
 mod files;
 mod merges;
 mod paths;

@@ -80,6 +80,25 @@ pub fn stage_edits(
     originals: &BTreeMap<String, String>,
     edits: &BTreeMap<String, String>,
 ) -> Result<(), Error> {
+    apply_edits(root, head, originals, edits, false)
+}
+
+pub fn check_edits(
+    root: &Path,
+    head: &str,
+    originals: &BTreeMap<String, String>,
+    edits: &BTreeMap<String, String>,
+) -> Result<(), Error> {
+    apply_edits(root, head, originals, edits, true)
+}
+
+fn apply_edits(
+    root: &Path,
+    head: &str,
+    originals: &BTreeMap<String, String>,
+    edits: &BTreeMap<String, String>,
+    check_only: bool,
+) -> Result<(), Error> {
     let mut patch = String::new();
     for (path, new) in edits {
         let old = originals.get(path).ok_or_else(|| {
@@ -127,8 +146,9 @@ pub fn stage_edits(
             "apply",
             "--index",
             "--whitespace=nowarn",
-            "-",
         ])
+        .args(check_only.then_some("--check"))
+        .arg("-")
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
