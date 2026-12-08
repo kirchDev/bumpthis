@@ -225,19 +225,33 @@ paths = ["release record.txt"]
 
     #[test]
     fn bitbucket_preserves_pending_after_tag_and_target_rewrite() {
-        rewritten_bitbucket_release(false);
+        rewritten_bitbucket_release(Evidence::VersionTag);
     }
 
     #[test]
     fn bitbucket_preserves_pending_after_package_and_target_rewrite() {
-        rewritten_bitbucket_release(true);
+        rewritten_bitbucket_release(Evidence::Package);
     }
 
-    fn rewritten_bitbucket_release(after_package: bool) {
+    #[test]
+    fn bitbucket_preserves_pending_after_major_tag_and_target_rewrite() {
+        rewritten_bitbucket_release(Evidence::MajorTag);
+    }
+
+    /// The only publication record that remains after the rewrite.
+    #[derive(PartialEq)]
+    enum Evidence {
+        VersionTag,
+        MajorTag,
+        Package,
+    }
+
+    fn rewritten_bitbucket_release(evidence: Evidence) {
+        let after_package = evidence == Evidence::Package;
         let (repo, path) = direct_fixture();
         executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
         fs::write(repo.0.join("package.json"), r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#).unwrap();
-        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'\n[release-commands.after-publication]\nargv = ['git', 'rev-parse', '--verify', 'missing-ref']\n").unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), format!("major-tag = {}\n[publish]\n'.' = 'npm'\n[release-commands.after-publication]\nargv = ['git', 'rev-parse', '--verify', 'missing-ref']\n", evidence == Evidence::MajorTag)).unwrap();
         repo.git(&["add", "package.json", "bumpthis.toml"]);
         repo.commit("chore: configure publication");
         if !after_package {
@@ -258,6 +272,10 @@ paths = ["release record.txt"]
         } else {
             fs::remove_file(repo.0.join("fail-widget")).unwrap();
             repo.commit("fix: replacement history");
+        }
+        if evidence == Evidence::MajorTag {
+            assert_eq!(repo.git(&["rev-parse", "v0"]), release);
+            repo.git(&["tag", "-d", "v0.1.0"]);
         }
         let refs = repo.git(&["show-ref"]);
         let retry = run();

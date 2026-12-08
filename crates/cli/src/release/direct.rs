@@ -65,6 +65,17 @@ impl VerifiedRelease {
             {
                 return Err(divergence(&format!("tag {}", item.tag.as_str())));
             }
+            // An alias of an older release says nothing about this commit.
+            if let Some(alias) = &item.major_tag
+                && self
+                    .repo
+                    .tag_object(alias)
+                    .map_err(crate::release_pr::forge_error)?
+                    .as_deref()
+                    == Some(self.repo.commit.as_str())
+            {
+                return Err(divergence(&format!("major tag {}", alias.as_str())));
+            }
             if let Some(cloud) = client.bitbucket_cloud() {
                 let readback = self.repo.path().join(".git/download-readback");
                 for name in &item.attachments {
