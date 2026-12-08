@@ -337,7 +337,18 @@ pub(crate) fn reconcile(
                     checked.push(".");
                 }
                 if !checked.is_empty() {
+                    let (states, _) = crate::prediction::release_states(
+                        snapshot.path(),
+                        &config,
+                        config.branch_line(base.as_str())?,
+                    )?;
                     for name in checked {
+                        crate::api_check::inputs(
+                            snapshot.path(),
+                            &states[name],
+                            &config,
+                            config.components.get(name),
+                        )?;
                         plan.add(
                             State::NotVerifiable,
                             format!("Release version for {name} depends on cargo-semver-checks"),
@@ -345,12 +356,11 @@ pub(crate) fn reconcile(
                     }
                     plan.add(State::NotVerifiable, "File edits, managed branch and pull request depend on the checked release version");
                     if let Some(command) = &before_commit {
-                        plan.add(
+                        crate::release_commands::preview(
+                            plan,
                             State::NotVerifiable,
-                            format!(
-                                "Before release commit (if a release is pending): {}",
-                                serde_json::json!(command.argv)
-                            ),
+                            "Before release commit (if a release is pending)",
+                            command,
                         );
                     }
                     plan.add(State::NotVerifiable, "Forge write permissions");
@@ -434,11 +444,21 @@ pub(crate) fn reconcile(
                     Default::default()
                 };
                 for (path, content) in &edits {
-                    let matches = matches!(files.get(path), Some(bumpthis_git::RootFile::Regular(bytes)) if *bytes == content.as_bytes());
-                    plan.edit(State::from_done(matches), path, content);
+                    if let Some(content) = content {
+                        let matches = matches!(files.get(path), Some(bumpthis_git::RootFile::Regular(bytes)) if *bytes == content.as_bytes());
+                        plan.edit(State::from_done(matches), path, content);
+                    } else {
+                        let removed = snapshot.previous.is_some() && !files.contains_key(path);
+                        plan.add(State::from_done(removed), format!("Remove {path}"));
+                    }
                 }
                 if let Some(command) = &before_commit {
-                    crate::release_commands::preview(plan, "Before release commit", command);
+                    crate::release_commands::preview(
+                        plan,
+                        State::Planned,
+                        "Before release commit",
+                        command,
+                    );
                 }
                 plan.add(
                     if before_commit.is_some() {

@@ -116,28 +116,30 @@ pub fn selected_prediction(
         return Ok(predictions.remove(name).expect("configured component"));
     }
     let state = args.selected_history(config, format, component, line)?;
-    let mut prediction = Prediction::checked(&args.path, state, config, component, build, None)?;
+    let files = change_files(
+        &args.path,
+        config,
+        state.target.as_ref().map(|t| t.id.as_str()),
+    )?;
+    let mut prediction =
+        Prediction::checked(&args.path, state, config, component, build, None, &files)?;
     prediction.select_build(&args.path, build, None)?;
     Ok(prediction)
 }
 
 type ComponentPredictions = (BTreeMap<String, Prediction>, BTreeSet<PathBuf>);
 
-pub fn component_predictions(
+type ReleaseStates<'a> = (BTreeMap<&'a str, ReleaseState>, BTreeSet<PathBuf>);
+
+pub(crate) fn release_states<'a>(
     path: &Path,
-    config: &Config,
+    config: &'a Config,
     line: Option<&VersionLine>,
-    explain: Option<&str>,
-    build: &BuildArgs,
-) -> Result<ComponentPredictions, Diagnostic> {
-    let mut predictions = BTreeMap::new();
+) -> Result<ReleaseStates<'a>, Diagnostic> {
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
         let state = read_release_state_in_line(path, &format, line)?;
-        let mut prediction = Prediction::checked(path, state, config, None, build, None)?;
-        prediction.select_build(path, build, None)?;
-        predictions.insert(".".into(), prediction);
-        return Ok((predictions, BTreeSet::new()));
+        return Ok((BTreeMap::from([(".", state)]), BTreeSet::new()));
     }
     let mut history = component_history(path, config)?;
     let mut states = BTreeMap::new();
@@ -148,6 +150,19 @@ pub fn component_predictions(
             history.read_in_line(&format, &settings.path, line)?,
         );
     }
+    Ok((states, history.unassigned().clone()))
+}
+
+pub fn component_predictions(
+    path: &Path,
+    config: &Config,
+    line: Option<&VersionLine>,
+    explain: Option<&str>,
+    build: &BuildArgs,
+) -> Result<ComponentPredictions, Diagnostic> {
+    let mut predictions = BTreeMap::new();
+    let files = change_files(path, config, bumpthis_git::head_commit(path)?.as_deref())?;
+    let (states, unassigned) = release_states(path, config, line)?;
     let baselines = linked::family_baselines(config, |name| {
         states[name].last_release.as_ref().map(|r| &r.version)
     });
@@ -161,6 +176,7 @@ pub fn component_predictions(
                 config.components.get(name),
                 build,
                 baselines.get(name),
+                &files,
             )?,
         );
     }
@@ -248,7 +264,7 @@ pub fn component_predictions(
             prediction.updated_dependencies = updated;
         }
     }
-    Ok((predictions, history.unassigned().clone()))
+    Ok((predictions, unassigned))
 }
 
 pub struct Prediction {
@@ -352,6 +368,17 @@ fn build_candidate<'a>(
     Ok(Some(SelectedBuild { version, reason }))
 }
 
+pub(crate) fn change_files(
+    path: &Path,
+    config: &Config,
+    revision: Option<&str>,
+) -> Result<bumpthis_config::changesets::ChangeHistory, Diagnostic> {
+    revision
+        .map(|id| bumpthis_config::changesets::read(path, id, config))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
 impl Prediction {
     fn checked(
         path: &Path,
@@ -360,8 +387,9 @@ impl Prediction {
         component: Option<&Component>,
         build: &BuildArgs,
         family: Option<&StableVersion>,
+        files: &bumpthis_config::changesets::ChangeHistory,
     ) -> Result<Self, Diagnostic> {
-        let mut prediction = Self::from_state(state, config, component, build, family)?;
+        let mut prediction = Self::from_state(state, config, component, build, family, files)?;
         if build.check_api && component.map_or(config.api_minimum, |c| c.api_minimum) {
             let evidence = crate::api_check::measure(path, &prediction, config, component)?;
             if evidence.required > prediction.bump {
@@ -386,6 +414,7 @@ impl Prediction {
         component: Option<&Component>,
         build: &BuildArgs,
         family: Option<&StableVersion>,
+        files: &bumpthis_config::changesets::ChangeHistory,
     ) -> Result<Self, Diagnostic> {
         let baseline = family
             .or(state.last_release.as_ref().map(|r| &r.version))
@@ -395,7 +424,7 @@ impl Prediction {
         });
         let mut report = state.bump(current.stage(), config.rules_for(component));
         let overrides =
-            overrides::Overrides::apply(&state, &mut report, config, component, &current)?;
+            overrides::Overrides::apply(&state, &mut report, config, component, &current, files)?;
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !forced.version.precedence(highest).is_gt()
         {
@@ -480,6 +509,7 @@ impl Prediction {
                     )
             })
             .map(|c| c.id.as_str())
+            .chain(self.overrides.change_inputs.iter().map(String::as_str))
             // The checker builds the whole snapshot. Its inputs may live outside
             // this component, for example a shared file loaded with include!().
             .chain(self.api_evidence.iter().map(|api| api.checked.as_str()))

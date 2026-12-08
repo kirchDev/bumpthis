@@ -187,7 +187,7 @@ pub fn plan_lockfiles(
                     .to_string_lossy()
                     .replace(std::path::MAIN_SEPARATOR, "/");
                 if files.contains_key(&key) {
-                    if Some(dir) != path.parent() {
+                    if Some(dir) != path.parent() || *name == "pnpm-lock.yaml" {
                         if !memberships.contains_key(&key) {
                             let filename = path.file_name().unwrap().to_str().unwrap();
                             let mut members =
@@ -198,6 +198,13 @@ pub fn plan_lockfiles(
                                 && source.lines().any(|line| line == "# yarn lockfile v1")
                             {
                                 members.extend(yarn::file_members(&key, source));
+                            }
+                            if *name == "pnpm-lock.yaml" {
+                                members.insert(
+                                    dir.join("package.json")
+                                        .to_string_lossy()
+                                        .replace(std::path::MAIN_SEPARATOR, "/"),
+                                );
                             }
                             memberships.insert(key.clone(), members);
                         }
@@ -246,8 +253,19 @@ pub fn plan_lockfiles(
             Some((sources.get(key)?.as_str(), edits.get(key)?.as_str()))
         };
         let result = match Path::new(&path).file_name().and_then(|n| n.to_str()) {
-            Some("pnpm-lock.yaml") => node::projects(&path, &manifests, sources, edits)
-                .and_then(|projects| pnpm::update(&source, &mut version, &projects)),
+            Some("pnpm-lock.yaml") => {
+                // Unchanged workspace packages can be link targets for an edited importer.
+                let mut workspace = manifests.clone();
+                workspace.extend(
+                    memberships[&path]
+                        .difference(&components)
+                        .filter(|path| sources.contains_key(*path))
+                        .map(String::as_str),
+                );
+                node::projects(&path, &workspace, sources, edits).and_then(|projects| {
+                    pnpm::update(&source, &mut version, &projects, manifests.len())
+                })
+            }
             Some(name @ ("yarn.lock" | "bun.lock")) => {
                 node::projects(&path, &manifests, sources, edits)
                     .and_then(|projects| {

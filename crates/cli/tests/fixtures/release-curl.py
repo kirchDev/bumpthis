@@ -36,7 +36,8 @@ if url == "https://crates.io/api/v1/crates/fixture-crate":
     print(404 if (root / "first-publication").exists() else 200, end="")
     sys.exit(0)
 if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("https://crates.io/"):
-    assert sys.argv[sys.argv.index("--url") + 1] == "https://crates.io/api/v1/crates/fixture-crate/0.1.0"
+    version = (root / "preview-version").read_text() if (root / "preview-version").exists() else "0.1.0"
+    assert url == f"https://crates.io/api/v1/crates/fixture-crate/{version}"
     record = root / "crate-record"
     print(record.read_text() if record.exists() else "{}")
     print(200 if record.exists() else 404, end="")
@@ -256,6 +257,9 @@ if path == "/git/trees" and method == "POST":
         index("read-tree", payload["base_tree"])
         for entry in payload["tree"]:
             assert entry["type"] == "blob"
+            if "sha" in entry and entry["sha"] is None:
+                index("update-index", "--force-remove", "--", entry["path"])
+                continue
             blob = git("hash-object", "-w", "--stdin", data=entry["content"])
             index("update-index", "--add", "--cacheinfo", entry["mode"], blob, entry["path"])
         respond({"sha": index("write-tree")}, 201)

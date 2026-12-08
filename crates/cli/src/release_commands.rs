@@ -20,11 +20,22 @@ fn invalid(reason: impl std::fmt::Display) -> Diagnostic {
     )
 }
 
-pub fn preview(plan: &mut dry_run::Plan, phase: &str, command: &ReleaseCommand) {
+pub fn preview(
+    plan: &mut dry_run::Plan,
+    state: dry_run::State,
+    phase: &str,
+    command: &ReleaseCommand,
+) {
     plan.add(
-        dry_run::State::Planned,
+        state,
         format!("{phase}: {}", serde_json::json!(command.argv)),
     );
+    for path in &command.paths {
+        plan.add(
+            dry_run::State::NotVerifiable,
+            format!("Generated file {path}"),
+        );
+    }
 }
 
 fn execute(dir: &Path, command: &ReleaseCommand, versions: &Versions) -> Result<(), Diagnostic> {
@@ -118,7 +129,7 @@ pub fn check_paths<'a>(
 
 pub fn before_commit(
     snapshot: &ReleaseSnapshot,
-    edits: &mut BTreeMap<String, String>,
+    edits: &mut bumpthis_forge::ReleaseEdits,
     command: &ReleaseCommand,
     versions: &Versions,
     dry_run: bool,
@@ -188,7 +199,7 @@ pub fn before_commit(
         if content.contains('\0') {
             return Err(invalid(format!("Expected text in {name}.")));
         }
-        edits.insert(name, content);
+        edits.insert(name, Some(content));
     }
     Ok(())
 }

@@ -1,12 +1,12 @@
 mod crates_io;
 mod npm;
+mod preview;
 mod trusted;
 
-use crate::release_pr::forge_error;
 use bumpthis_config::{Config, Registry, dependencies_at_revision, version_files::package_name};
-use bumpthis_core::Diagnostic;
-use bumpthis_core::ReleaseVersion;
+use bumpthis_core::{Diagnostic, ReleaseVersion};
 use bumpthis_forge::IntegratedRelease;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -16,13 +16,14 @@ use std::{
 
 enum Destination {
     CratesIo,
-    Npm(Result<Vec<String>, &'static str>),
+    Npm(Result<npm::Registry, &'static str>),
 }
 
 pub(super) struct Package {
     dir: PathBuf,
     registry: Destination,
     oidc: bool,
+    preview_tags: Option<bumpthis_git::TagFormat>,
     name: String,
     version: ReleaseVersion,
 }
@@ -36,7 +37,8 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
 }
 
 pub(super) fn plan(
-    repo: &IntegratedRelease,
+    root: &Path,
+    commit: &str,
     config: &Config,
     mut pending: BTreeMap<String, (String, ReleaseVersion, Registry)>,
     sources: &BTreeMap<String, String>,
@@ -44,7 +46,7 @@ pub(super) fn plan(
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    let edges = dependencies_at_revision(repo.path(), repo.commit.as_str(), config)?;
+    let edges = dependencies_at_revision(root, commit, config)?;
     let mut ordered = Vec::new();
     while !pending.is_empty() {
         let next = pending
@@ -65,14 +67,29 @@ pub(super) fn plan(
             ))
         })?;
         let name = package_name(&manifest, source)?;
+        let dir = Path::new(&manifest).parent().unwrap().to_owned();
         let registry = match registry {
             Registry::CratesIo => Destination::CratesIo,
-            Registry::Npm => {
-                Destination::Npm(npm::registry_args(&name, source, config.trusted_publishing))
-            }
+            Registry::Npm => Destination::Npm(npm::registry(
+                &name,
+                source,
+                config.trusted_publishing,
+                bumpthis_config::npm_project_dir(root, commit, &dir)?,
+            )),
+        };
+        let preview_tags = if version.preview_channel() == Some("nightly") {
+            let component = config.components.get(&next);
+            let template = component.map_or(&config.tag_template, |c| &c.tag_template);
+            Some(bumpthis_git::TagFormat::for_component(
+                component.map(|_| next.as_str()),
+                Some(template),
+            )?)
+        } else {
+            None
         };
         ordered.push(Package {
-            dir: Path::new(&manifest).parent().unwrap().to_owned(),
+            preview_tags,
+            dir,
             registry,
             name,
             oidc: config.trusted_publishing,
@@ -130,11 +147,10 @@ impl Package {
                 (State::Blocked, err.message)
             }
             Destination::Npm(Err(why)) => (State::Blocked, self.error(why).message),
-            Destination::Npm(Ok(_)) => (
-                State::NotVerifiable,
-                "inspect the configured npm registry and compare package integrity at publication"
-                    .into(),
-            ),
+            Destination::Npm(Ok(registry)) => match registry.inspect(self, repo) {
+                Ok(_) => (State::NotVerifiable, "inspect the configured npm registry and compare package integrity at publication".into()),
+                Err(err) => (State::Blocked, err.message),
+            },
         };
         plan.add(state, format!("{name}: {detail}"));
         plan.add(
@@ -156,10 +172,10 @@ impl Package {
         );
         let present = match &self.registry {
             Destination::CratesIo => crates_io::lookup(self).map(|record| Some(record.is_some())),
-            Destination::Npm(args) => (|| {
+            Destination::Npm(registry) => (|| {
                 npm::validate(self)?;
-                let args = args.as_ref().map_err(|why| self.error(why))?;
-                if self.oidc && npm::registry_is_verifiable(self, repo, args)? {
+                let registry = registry.as_ref().map_err(|why| self.error(why))?;
+                if registry.inspect(self, repo)?.is_some() && self.oidc {
                     return npm::published_version(self).map(Some);
                 }
                 Ok(None)
@@ -184,13 +200,14 @@ impl Package {
         use crate::dry_run::State;
         let existing = match &self.registry {
             Destination::CratesIo => crates_io::lookup(self)?.is_some(),
-            Destination::Npm(args) => {
+            Destination::Npm(registry) => {
                 npm::validate(self)?;
-                if !npm::registry_is_verifiable(
-                    self,
-                    repo,
-                    args.as_ref().map_err(|why| self.error(why))?,
-                )? {
+                if registry
+                    .as_ref()
+                    .map_err(|why| self.error(why))?
+                    .inspect(self, repo)?
+                    .is_none()
+                {
                     for action in [
                         format!("Look up {name} in the npm registry"),
                         format!("Request trusted publishing credentials for {name}"),
@@ -311,18 +328,29 @@ pub(super) fn publish(
     if packages.is_empty() {
         return Ok(());
     }
-    repo.checkout().map_err(forge_error)?;
-    let artifacts = repo.path().join(".git/bumpthis-packages");
+    repo.checkout().map_err(crate::release_pr::forge_error)?;
+    publish_checkout(repo.path(), packages, create)
+}
+
+pub(super) fn publish_checkout(
+    root: &Path,
+    packages: &[Package],
+    create: bool,
+) -> Result<(), Diagnostic> {
+    if packages.is_empty() {
+        return Ok(());
+    }
+    let artifacts = root.join(".git/bumpthis-packages");
     fs::create_dir(&artifacts).map_err(|e| invalid(e.to_string()))?;
     for pkg in packages {
-        let dir = repo.path().join(&pkg.dir);
+        let dir = root.join(&pkg.dir);
         match &pkg.registry {
             Destination::CratesIo => crates_io::publish(pkg, &dir, &artifacts, create)?,
-            Destination::Npm(args) => npm::publish(
+            Destination::Npm(registry) => npm::publish(
                 pkg,
-                &dir,
+                root,
                 &artifacts,
-                args.as_ref().map_err(|why| pkg.error(why))?,
+                registry.as_ref().map_err(|why| pkg.error(why))?,
                 create,
             )?,
         }

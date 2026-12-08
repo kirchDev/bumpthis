@@ -113,7 +113,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
             }
         }
         if let Some(command) = release.publication_command(public_releases) {
-            crate::release_commands::preview(plan, "After publication", command);
+            crate::release_commands::preview(plan, State::Planned, "After publication", command);
         }
         if release.should_comment(public_releases) {
             if let Some(tag) = missing_link {

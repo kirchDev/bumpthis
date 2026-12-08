@@ -150,6 +150,7 @@ pub struct Config {
     pub major_tag: bool,
     pub signoff: Option<String>,
     pub release_commands: ReleaseCommands,
+    pub changeset_dir: String,
     pub comment_mention: String,
     pub prerelease_labels: BTreeMap<String, String>,
     pub changelog: ChangelogOptions,
@@ -194,6 +195,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            changeset_dir: ".changeset".into(),
             comment_mention: "/bumpthis".into(),
             prerelease_labels: ["alpha", "beta", "rc"]
                 .into_iter()
@@ -336,6 +338,15 @@ pub(crate) struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     /// Custom commands for release preparation and publication.
     release_commands: ReleaseCommands,
+    /// Repository-relative directory containing changeset Markdown files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        test,
+        schemars(regex(
+            pattern = r"^(?!(?:[^/]+/)*(?:\.{1,2}|\.[gG][iI][tT])(?:/|$))[^/:\\\x00-\x1f\x7f-\x9f]+(?:/[^/:\\\x00-\x1f\x7f-\x9f]+)*$"
+        ))
+    )]
+    changeset_dir: Option<String>,
     /// Command prefix recognized in pull request comments.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schemars(regex(pattern = r"^\S+$")))]
@@ -548,6 +559,8 @@ impl Settings {
             release_comments: config.release_comments,
             signoff: config.signoff.clone(),
             release_commands: config.release_commands.clone(),
+            changeset_dir: (config.changeset_dir != ".changeset")
+                .then(|| config.changeset_dir.clone()),
             comment_mention: (config.comment_mention != "/bumpthis")
                 .then(|| config.comment_mention.clone()),
             prerelease_labels: (config.prerelease_labels != Config::default().prerelease_labels)
@@ -688,6 +701,21 @@ impl Settings {
             lint_type_policy: self.lint_type_policy,
             ..Config::default()
         };
+        if let Some(dir) = self.changeset_dir {
+            if dir.split('/').any(|p| {
+                matches!(p, "" | "." | "..")
+                    || p.eq_ignore_ascii_case(".git")
+                    || p.contains(['\\', ':'])
+                    || p.chars().any(char::is_control)
+            }) {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    "Invalid changeset-dir.",
+                    "Choose a directory relative to the repository root.",
+                ));
+            }
+            config.changeset_dir = dir;
+        }
         if let Some(mention) = self.comment_mention {
             if mention.is_empty() || mention.contains(char::is_whitespace) {
                 return Err(Diagnostic::new(

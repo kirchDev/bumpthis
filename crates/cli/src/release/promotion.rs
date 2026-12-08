@@ -14,7 +14,7 @@ pub(crate) struct Promotion {
     pub api_checks: BTreeMap<String, String>,
     pub signoff: Option<String>,
     pub candidate: ObjectId,
-    pub edits: BTreeMap<String, String>,
+    pub edits: bumpthis_forge::ReleaseEdits,
     pub pull_notes: Vec<String>,
 }
 
@@ -157,7 +157,7 @@ pub(super) fn verify(
             };
             let text = String::from_utf8(bytes)
                 .map_err(|_| invalid(format!("Expected UTF-8 at {path}.")))?;
-            if promotion.edits.insert(path, text).is_some() {
+            if promotion.edits.insert(path, Some(text)).is_some() {
                 return Err(invalid("Generated file overlaps a planned promotion edit."));
             }
         }

@@ -2,6 +2,7 @@
 
 mod api_check;
 mod changelog;
+mod changeset;
 mod ci_output;
 mod components;
 mod doctor;
@@ -43,6 +44,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Create a Markdown change file for one or more components.
+    Changeset(changeset::Args),
     /// Calculate or publish the current GitHub pull request preview.
     PrPreview { mode: pr_preview::Mode },
     /// Run a quoted command from a CI adapter.
@@ -53,6 +56,8 @@ enum Command {
     },
     /// Review pending releases and confirm the next release step interactively.
     Tui(tui::Args),
+    /// Publish snapshot or nightly packages from the checked-out source commit.
+    PublishPreview(release::publish_preview::Args),
     /// Tag and publish the verified merge of a managed release pull request.
     Release(release::Args),
     /// Open, refresh or close the managed release pull request.
@@ -137,6 +142,16 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
         }
     };
     match cli.command {
+        Some(Command::Changeset(args)) => match changeset::run(args, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => failure("changeset", err, cli.json),
+        },
+        Some(Command::PublishPreview(args)) => {
+            match release::publish_preview::run(args, cli.json) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => failure("publish-preview", err, cli.json),
+            }
+        }
         Some(Command::PrPreview { mode }) => match pr_preview::run(mode, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => failure("pr-preview", err, cli.json),
