@@ -126,17 +126,18 @@ pub(super) fn file(
 }
 
 pub fn artifact_sha256(path: &Path) -> Result<String, Error> {
-    let out = Command::new("sha256sum")
-        .arg("--")
-        .arg(path)
-        .output()
-        .map_err(|_| Error::Invalid("Cannot execute sha256sum."))?;
-    let digest = std::str::from_utf8(&out.stdout)
-        .ok()
-        .and_then(|line| line.split_whitespace().next())
-        .filter(|s| {
-            out.status.success() && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-        })
-        .ok_or(Error::Invalid("Cannot compute artifact SHA-256."))?;
-    Ok(digest.into())
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let failure = |_| Error::Invalid("Cannot compute artifact SHA-256.");
+    let mut file = std::fs::File::open(path).map_err(failure)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let n = file.read(&mut buffer).map_err(failure)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }

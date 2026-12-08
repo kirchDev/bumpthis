@@ -516,14 +516,18 @@ impl VerifiedRelease {
             && self.releases == other.releases
     }
 
-    pub fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
-        if self.release_comments
-            && urls.len() == self.releases.len()
+    fn should_comment(&self, public_releases: usize) -> bool {
+        self.release_comments
+            && public_releases == self.releases.len()
             && self
                 .releases
                 .iter()
                 .all(|p| p.section.version.candidate_base().is_none())
-            && let Err(error) = comments::run(self, client, urls)
+    }
+
+    pub fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
+        if self.should_comment(urls.len())
+            && let Err(error) = comments::run(self, client, comments::Mode::Publish(urls))
         {
             eprintln!("Release comments: {error}");
         }

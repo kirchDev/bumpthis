@@ -237,6 +237,74 @@ pub(super) fn publish(
 const UNREADABLE_PACKAGE: &str = "Cannot read npm package metadata anonymously. If the package does not exist yet, publish its first version once with a registry credential and configure a trusted publisher. If it is private, use token-based publishing.";
 const NPM_REGISTRY: &str = "https://registry.npmjs.org/";
 
+pub(super) fn published_version(pkg: &Package) -> Result<bool, Diagnostic> {
+    let endpoint = format!("{NPM_REGISTRY}{}", pkg.name.replace('/', "%2F"));
+    let (body, status) = pkg.registry_get(&endpoint)?;
+    match status.as_str() {
+        "200" => {
+            let metadata: serde_json::Value = serde_json::from_str(&body)
+                .map_err(|_| pkg.error("Cannot read npm registry metadata."))?;
+            if metadata["name"] != pkg.name {
+                return Err(pkg.error("Unexpected npm registry package identity."));
+            }
+            let versions = metadata["versions"]
+                .as_object()
+                .ok_or_else(|| pkg.error("Missing npm versions."))?;
+            Ok(versions.contains_key(pkg.version.as_str()))
+        }
+        "401" | "403" | "404" => Err(pkg.error(UNREADABLE_PACKAGE)),
+        _ => Err(pkg.error("npm package lookup failed.")),
+    }
+}
+
+pub(super) fn inspect_registry(
+    pkg: &Package,
+    repo: &bumpthis_forge::IntegratedRelease,
+    args: &[String],
+) -> Result<(), Diagnostic> {
+    let project = bumpthis_config::npm_project_dir(repo.path(), repo.commit.as_str(), &pkg.dir)?;
+    let path = project.join(".npmrc").to_string_lossy().replace('\\', "/");
+    let files = bumpthis_git::read_root_files(repo.path(), repo.commit.as_str(), &[&path])?;
+    let config = match files.get(&path) {
+        Some(bumpthis_git::RootFile::Regular(bytes)) => {
+            std::str::from_utf8(bytes).unwrap_or_default()
+        }
+        _ => "",
+    };
+    let scope_key = pkg
+        .name
+        .split_once('/')
+        .map(|(scope, _)| format!("{scope}:registry"));
+    for key in scope_key.iter().map(String::as_str).chain(["registry"]) {
+        let prefix = format!("--{key}=");
+        let manifest = args.iter().find_map(|arg| arg.strip_prefix(&prefix));
+        let environment = ["npm_config_", "NPM_CONFIG_"].iter().find_map(|prefix| {
+            env::var(format!("{prefix}{key}"))
+                .ok()
+                .or_else(|| env::var(format!("{prefix}{}", key.to_ascii_uppercase())).ok())
+        });
+        let project = config
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim().trim_matches(['\'', '"']))
+            .next_back();
+        if let Some(url) = manifest.or(environment.as_deref()).or(project) {
+            // npm resolves interpolated settings and user config when the write runs.
+            if url.contains("${") {
+                break;
+            }
+            if url.trim_end_matches('/') != NPM_REGISTRY.trim_end_matches('/') {
+                return Err(
+                    pkg.error("Trusted npm publishing requires https://registry.npmjs.org/.")
+                );
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn check_registry(pkg: &Package, dir: &Path, overrides: &[String]) -> Result<(), Diagnostic> {
     let scope_key = pkg
         .name

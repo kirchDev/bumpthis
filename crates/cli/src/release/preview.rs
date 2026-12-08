@@ -28,7 +28,19 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
             );
         }
     }
+    if !resend {
+        for name in verification::input_names(&release.releases, &release.verification) {
+            let action = format!("Snapshot attachment input {name}");
+            let input = verification::setting("BUMPTHIS_ARTIFACT_DIR")
+                .and_then(|dir| verification::regular_input(std::path::Path::new(&dir), &name));
+            match input {
+                Ok(_) => plan.add(State::Planned, action),
+                Err(err) => plan.add(State::Blocked, format!("{action}: {}", err.message)),
+            }
+        }
+    }
     let mut last_public_pending = None;
+    let mut public_releases = 0;
     for item in &release.releases {
         let outcome = publication(
             client.as_ref(),
@@ -39,7 +51,10 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
             plan,
         );
         match outcome {
-            Ok(Some(pending)) => last_public_pending = Some(pending),
+            Ok(Some(pending)) => {
+                public_releases += 1;
+                last_public_pending = Some(pending);
+            }
             Ok(None) => (),
             Err(err) => plan.add(
                 State::Blocked,
@@ -74,7 +89,19 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
     }
     if !resend {
         for package in &release.packages {
-            package.preview(plan);
+            package.preview(&release.repo, plan);
+        }
+        if release.should_comment(public_releases)
+            && let Err(err) = super::comments::run(
+                &release,
+                client.as_ref(),
+                super::comments::Mode::Preview(plan),
+            )
+        {
+            plan.add(
+                State::NotVerifiable,
+                format!("Release comments: {}", err.message),
+            );
         }
         plan.add(State::NotVerifiable, "Forge write permissions");
     }
@@ -97,39 +124,77 @@ pub(super) fn publication(
             State::from_done(exists)
         }
     };
-    let tag_action = format!("Annotated tag {tag} at {}", repo.commit.as_str());
-    match client.inspect_tag(&item.tag, &repo.commit) {
-        Ok(tagged) => plan.add(state(tagged), tag_action),
-        Err(err) => plan.add(State::Blocked, format!("{tag_action}: {err}")),
-    }
-    if policy.sign_tags {
-        match verification::setting("BUMPTHIS_OPENPGP_FINGERPRINT") {
-            Ok(key)
-                if matches!(key.len(), 40 | 64) && key.bytes().all(|b| b.is_ascii_hexdigit()) =>
-            {
-                match repo.check_signature_present(&item.tag) {
-                    Ok(()) => {
-                        plan.add(State::NotVerifiable, format!("OpenPGP signature for {tag}"))
-                    }
-                    Err(err) => plan.add(State::Blocked, format!("{tag}: {err}")),
-                }
-            }
-            _ => plan.add(
-                State::Blocked,
-                "Set BUMPTHIS_OPENPGP_FINGERPRINT to a full fingerprint",
-            ),
+    let registry = (!item.attachments.is_empty())
+        .then(|| client.package_registry())
+        .flatten();
+    let local_input = |name: &str| {
+        if verify_only {
+            return Ok(None);
         }
+        let dir = PathBuf::from(verification::setting("BUMPTHIS_ARTIFACT_DIR")?);
+        verification::regular_input(&dir, name).map(Some)
+    };
+    let readback = repo.path().join(".git/bumpthis-preview-attachment");
+    let inspect_tag = |plan: &mut Plan| -> Result<(), Diagnostic> {
+        let tag_action = format!("Annotated tag {tag} at {}", repo.commit.as_str());
+        match client.inspect_tag(&item.tag, &repo.commit) {
+            Ok(tagged) => plan.add(state(tagged), tag_action),
+            Err(err) => plan.add(State::Blocked, format!("{tag_action}: {err}")),
+        }
+        if policy.sign_tags {
+            match verification::setting("BUMPTHIS_OPENPGP_FINGERPRINT") {
+                Ok(key)
+                    if matches!(key.len(), 40 | 64)
+                        && key.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    match repo.check_signature_present(&item.tag) {
+                        Ok(()) => {
+                            plan.add(State::NotVerifiable, format!("OpenPGP signature for {tag}"))
+                        }
+                        Err(err) => plan.add(State::Blocked, format!("{tag}: {err}")),
+                    }
+                }
+                _ => plan.add(
+                    State::Blocked,
+                    "Set BUMPTHIS_OPENPGP_FINGERPRINT to a full fingerprint",
+                ),
+            }
+        }
+        Ok(())
+    };
+    if policy.sign_tags {
+        inspect_tag(plan)?;
+    }
+    if let Some(registry) = registry {
+        for name in &item.attachments {
+            let action = format!("Stage generic package attachment {name} for {tag}");
+            match local_input(name).and_then(|local| {
+                registry
+                    .inspect_attachment(&item.tag, name, local.as_deref(), &readback)
+                    .map_err(forge_error)
+            }) {
+                Ok(exists) => plan.add(state(exists), action),
+                Err(err) => plan.add(State::Blocked, format!("{action}: {}", err.message)),
+            }
+        }
+    }
+    if !policy.sign_tags {
+        inspect_tag(plan)?;
     }
     let prerelease = item.section.version.candidate_base().is_some();
     let artifacts = policy.artifacts.get(&item.name);
-    if !item.draft && artifacts.is_none() {
+    if !item.draft && artifacts.is_none() && (item.attachments.is_empty() || registry.is_some()) {
         let exists = client
             .inspect_release(&item.tag, &repo.commit, item.text(), prerelease)
             .map_err(forge_error)?;
-        plan.add(
-            state(exists),
-            format!("Forge release {tag}: {}", item.title),
-        );
+        let mut action = format!("Forge release {tag}: {}", item.title);
+        if registry.is_some() {
+            action.push_str(&format!(
+                " with attachment links for {}",
+                item.attachments.join(", ")
+            ));
+        }
+        plan.add(state(exists), action);
         return Ok(Some(!exists));
     }
     Plan::capabilities(
@@ -152,6 +217,36 @@ pub(super) fn publication(
         plan.add(State::Blocked, format!("{stage}: {err}"));
     } else {
         plan.add(state(record.is_some()), stage);
+    }
+    for name in &item.attachments {
+        let action = format!("Attachment {name} on {tag}");
+        let inspect = || -> Result<State, Diagnostic> {
+            let local = local_input(name)?;
+            if let Some(record) = &record {
+                if drafts
+                    .download(record, name, &readback)
+                    .map_err(forge_error)?
+                {
+                    if let Some(local) = local
+                        && bumpthis_forge::artifact_sha256(&local).map_err(forge_error)?
+                            != bumpthis_forge::artifact_sha256(&readback).map_err(forge_error)?
+                    {
+                        return Err(super::invalid(format!(
+                            "Release asset '{name}' has a conflicting digest."
+                        )));
+                    }
+                    return Ok(State::Done);
+                }
+                if !record.draft {
+                    return Ok(State::Blocked);
+                }
+            }
+            Ok(state(false))
+        };
+        match inspect() {
+            Ok(status) => plan.add(status, action),
+            Err(err) => plan.add(State::Blocked, format!("{action}: {}", err.message)),
+        }
     }
     if let Some(names) = artifacts {
         let mut dir = None;

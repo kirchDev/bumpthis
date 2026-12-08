@@ -1427,6 +1427,85 @@ suite = ["cli", "lib"]
     }
 
     #[test]
+    fn integrated_preview_checks_plain_attachment_inputs_and_stored_bytes() {
+        let (repo, path, _) =
+            merged_packages(MergeMethod::Squash, "attachments.lib = ['manual.txt']");
+        let inspect = || publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+        assert_blocked(inspect(), "manual.txt");
+        let dir = repo.0.join("artifacts");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("manual.txt"), "guide").unwrap();
+        let state = || {
+            let out = inspect();
+            assert!(out.status.success(), "{out:?}");
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            doc["data"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|step| step["action"] == "Attachment manual.txt on lib-v0.1.0")
+                .unwrap()["state"]
+                .clone()
+        };
+        assert_eq!(state(), "planned");
+        assert!(!repo.0.join("writes").exists());
+        assert!(publish(&repo, &path).status.success());
+        assert_eq!(state(), "done");
+        fs::write(dir.join("manual.txt"), "changed").unwrap();
+        assert_blocked(inspect(), "conflicting digest");
+    }
+
+    #[test]
+    fn integrated_preview_checks_trusted_publishing_without_requesting_credentials() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish.lib = 'crates-io'",
+        );
+        let inspect = || publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+        assert_blocked(inspect(), "id-token: write");
+        fs::write(repo.0.join("fixture-identity"), "").unwrap();
+        fs::write(repo.0.join("first-publication"), "").unwrap();
+        assert_blocked(inspect(), "first version");
+        fs::remove_file(repo.0.join("first-publication")).unwrap();
+        let out = inspect();
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("Revoke the temporary crates.io token")
+        );
+        assert!(!repo.0.join("verified-crate").exists());
+        assert!(!repo.0.join("token-requests").exists());
+        assert!(!repo.0.join("uploads").exists());
+    }
+
+    #[test]
+    fn integrated_preview_lists_comments_and_recognizes_delivery_markers() {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "release-comments = true");
+        fs::write(repo.0.join("mock-comments"), "").unwrap();
+        let inspect = || {
+            let out = publish_with(&repo, &path, "17", &["--dry-run"]);
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let text = inspect();
+        assert!(
+            text.contains("[planned] Release comment on pull request #23"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[planned] Release comment on issue #42"),
+            "{text}"
+        );
+        assert!(!repo.0.join("comments-23").exists());
+        assert!(!repo.0.join("comments-42").exists());
+        assert!(publish(&repo, &path).status.success());
+        let again = inspect();
+        assert!(
+            again.contains("[done] Release comment on issue #42"),
+            "{again}"
+        );
+    }
+
+    #[test]
     fn plain_attachments_require_every_input_before_publication() {
         let (repo, path, _) = merged_packages(
             MergeMethod::Squash,
@@ -1496,9 +1575,22 @@ suite = ["cli", "lib"]
         fs::write(inputs.join("tool.bin"), "build").unwrap();
         fs::write(inputs.join("manual.txt"), "usage").unwrap();
         let publish = || publish_with(&repo, &path, "17", &["--forge", "gitlab"]);
+        let inspect = || publish_with(&repo, &path, "17", &["--forge", "gitlab", "--dry-run"]);
+        let planned = inspect();
+        assert!(planned.status.success(), "{planned:?}");
+        assert!(
+            String::from_utf8_lossy(&planned.stdout)
+                .contains("[planned] Stage generic package attachment tool.bin")
+        );
         let out = publish();
         assert!(out.status.success(), "{out:?}");
         assert!(publish().status.success());
+        let done = inspect();
+        assert!(done.status.success(), "{done:?}");
+        assert!(
+            String::from_utf8_lossy(&done.stdout)
+                .contains("[done] Stage generic package attachment tool.bin")
+        );
         let release = repo.0.join("release-v0.1.0");
         let record: Value = serde_json::from_slice(&fs::read(&release).unwrap()).unwrap();
         assert_eq!(record["assets"]["links"].as_array().unwrap().len(), 2);
@@ -2007,6 +2099,10 @@ case "$1" in
     *) exit 99 ;;
 esac
 "#,
+        );
+        assert_blocked(
+            publish_with(&repo, &path, "17", &["--dry-run", "--json"]),
+            "requires https://registry.npmjs.org/",
         );
         let out = publish(&repo, &path);
         assert!(

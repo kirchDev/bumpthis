@@ -132,6 +132,25 @@ impl ReleaseComments<'_> {
         Ok(())
     }
 
+    fn comment_path(&self, item: ReleasedItem) -> (u64, String) {
+        match (self, item) {
+            (Self::GitLab(..), ReleasedItem::Pull(n)) => (n, format!("/merge_requests/{n}/notes")),
+            (Self::GitLab(..), ReleasedItem::Issue(n)) => (n, format!("/issues/{n}/notes")),
+            (_, ReleasedItem::Pull(n) | ReleasedItem::Issue(n)) => {
+                (n, format!("/issues/{n}/comments"))
+            }
+        }
+    }
+
+    pub fn delivered(&self, item: ReleasedItem, author: &str, marker: &str) -> Result<bool, Error> {
+        let (number, path) = self.comment_path(item);
+        Ok(self
+            .discussion(number)?
+            .comments_at(&path)?
+            .iter()
+            .any(|c| c.author == author && c.body.lines().any(|line| line == marker)))
+    }
+
     pub fn deliver(
         &self,
         item: ReleasedItem,
@@ -139,20 +158,10 @@ impl ReleaseComments<'_> {
         marker: &str,
         message: &str,
     ) -> Result<(), Error> {
-        let (number, path) = match (self, item) {
-            (Self::GitLab(..), ReleasedItem::Pull(n)) => (n, format!("/merge_requests/{n}/notes")),
-            (Self::GitLab(..), ReleasedItem::Issue(n)) => (n, format!("/issues/{n}/notes")),
-            (_, ReleasedItem::Pull(n) | ReleasedItem::Issue(n)) => {
-                (n, format!("/issues/{n}/comments"))
-            }
-        };
-        let discussion = self.discussion(number)?;
-        if !discussion
-            .comments_at(&path)?
-            .iter()
-            .any(|c| c.author == author && c.body.lines().any(|line| line == marker))
-        {
-            discussion.reply_at(&path, &format!("{message}\n\n{marker}"))?;
+        if !self.delivered(item, author, marker)? {
+            let (number, path) = self.comment_path(item);
+            self.discussion(number)?
+                .reply_at(&path, &format!("{message}\n\n{marker}"))?;
         }
         Ok(())
     }

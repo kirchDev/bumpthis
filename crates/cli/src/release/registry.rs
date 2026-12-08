@@ -83,10 +83,40 @@ pub(super) fn plan(
 }
 
 impl Package {
-    pub(super) fn preview(&self, plan: &mut crate::dry_run::Plan) {
+    fn registry_get(&self, url: &str) -> Result<(String, String), Diagnostic> {
+        let out = self.checked(Command::new("curl").args([
+            "-q",
+            "--silent",
+            "--max-time",
+            "30",
+            "--user-agent",
+            concat!(
+                "bumpthis/",
+                env!("CARGO_PKG_VERSION"),
+                " (https://github.com/kirchDev/bumpthis)"
+            ),
+            "--write-out",
+            "\n%{http_code}",
+            "--url",
+            url,
+        ]))?;
+        let (body, status) = std::str::from_utf8(&out)
+            .ok()
+            .and_then(|s| s.rsplit_once('\n'))
+            .ok_or_else(|| self.error("Invalid package registry response."))?;
+        Ok((body.to_owned(), status.to_owned()))
+    }
+
+    pub(super) fn preview(&self, repo: &IntegratedRelease, plan: &mut crate::dry_run::Plan) {
         use crate::dry_run::State;
         let name = format!("{}@{}", self.name, self.version.as_str());
         plan.add(State::Planned, format!("Package {name}"));
+        if self.oidc {
+            if let Err(err) = self.preview_trusted(repo, plan, &name) {
+                plan.add(State::Blocked, err.message);
+            }
+            return;
+        }
         let (state, detail) = match &self.registry {
             Destination::CratesIo => match crates_io::lookup(self) {
                 Ok(None) => (State::Planned, "publish to crates.io".into()),
@@ -111,6 +141,67 @@ impl Package {
             State::NotVerifiable,
             format!("Registry write permission for {name}"),
         );
+    }
+
+    fn preview_trusted(
+        &self,
+        repo: &IntegratedRelease,
+        plan: &mut crate::dry_run::Plan,
+        name: &str,
+    ) -> Result<(), Diagnostic> {
+        use crate::dry_run::State;
+        let existing = match &self.registry {
+            Destination::CratesIo => crates_io::lookup(self)?.is_some(),
+            Destination::Npm(args) => {
+                npm::validate(self)?;
+                npm::inspect_registry(self, repo, args.as_ref().map_err(|why| self.error(why))?)?;
+                npm::published_version(self)?
+            }
+        };
+        if existing {
+            plan.add(
+                State::NotVerifiable,
+                format!("Compare the published checksum for {name} after packaging"),
+            );
+            return Ok(());
+        }
+        let is_crate = matches!(self.registry, Destination::CratesIo);
+        if is_crate {
+            crates_io::check_existing_package(self)?;
+            plan.add(
+                State::Planned,
+                format!("Verify the Cargo package for {name}"),
+            );
+        } else {
+            plan.add(
+                State::NotVerifiable,
+                format!("Check npm 11.5.1 or later for {name}"),
+            );
+        }
+        match trusted::identity(self) {
+            Ok(_) => plan.add(
+                State::Planned,
+                format!(
+                    "Request trusted publishing credentials for {name} using GitHub Actions OIDC"
+                ),
+            ),
+            Err(err) => plan.add(State::Blocked, err.message),
+        }
+        plan.add(
+            State::NotVerifiable,
+            format!("Registry trusts the workflow identity for {name}"),
+        );
+        plan.add(
+            State::Planned,
+            format!("Publish {name} with trusted publishing"),
+        );
+        if is_crate {
+            plan.add(
+                State::Planned,
+                format!("Revoke the temporary crates.io token for {name}"),
+            );
+        }
+        Ok(())
     }
 
     fn error(&self, detail: &str) -> Diagnostic {

@@ -14,37 +14,13 @@ fn validate(pkg: &Package) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn get(pkg: &Package, url: &str) -> Result<(String, String), Diagnostic> {
-    let out = pkg.checked(Command::new("curl").args([
-        "-q",
-        "--silent",
-        "--max-time",
-        "30",
-        "--user-agent",
-        concat!(
-            "bumpthis/",
-            env!("CARGO_PKG_VERSION"),
-            " (https://github.com/kirchDev/bumpthis)"
-        ),
-        "--write-out",
-        "\n%{http_code}",
-        "--url",
-        url,
-    ]))?;
-    let (body, status) = std::str::from_utf8(&out)
-        .ok()
-        .and_then(|s| s.rsplit_once('\n'))
-        .ok_or_else(|| pkg.error("Invalid crates.io response."))?;
-    Ok((body.to_owned(), status.to_owned()))
-}
-
 pub(super) fn lookup(pkg: &Package) -> Result<Option<String>, Diagnostic> {
     let name = &pkg.name;
     let version = pkg.version.as_str();
     validate(pkg)?;
     let url = format!("https://crates.io/api/v1/crates/{name}/{version}");
 
-    let (body, status) = get(pkg, &url)?;
+    let (body, status) = pkg.registry_get(&url)?;
     match status.as_str() {
         "404" => Ok(None),
         "200" => {
@@ -61,6 +37,16 @@ pub(super) fn lookup(pkg: &Package) -> Result<Option<String>, Diagnostic> {
         }
         _ => Err(pkg.error("crates.io version lookup failed.")),
     }
+}
+
+pub(super) fn check_existing_package(pkg: &Package) -> Result<(), Diagnostic> {
+    let (_, status) = pkg.registry_get(&format!("https://crates.io/api/v1/crates/{}", pkg.name))?;
+    match status.as_str() {
+        "200" => (),
+        "404" => return Err(pkg.error(super::trusted::FIRST_PUBLICATION)),
+        _ => return Err(pkg.error("crates.io package lookup failed.")),
+    }
+    Ok(())
 }
 
 pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
@@ -99,12 +85,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
         || {
             let mut upload = cargo("publish");
             if pkg.oidc {
-                let (_, status) = get(pkg, &format!("https://crates.io/api/v1/crates/{name}"))?;
-                match status.as_str() {
-                    "200" => (),
-                    "404" => return Err(pkg.error(super::trusted::FIRST_PUBLICATION)),
-                    _ => return Err(pkg.error("crates.io package lookup failed.")),
-                }
+                check_existing_package(pkg)?;
                 // Cargo verifies the archive by running package and dependency build scripts.
                 pkg.checked(
                     cargo("package")

@@ -2,6 +2,7 @@
 
 pub mod changelog;
 mod discovery;
+pub use discovery::npm_project_dir;
 mod foreign;
 pub mod init;
 mod settings;

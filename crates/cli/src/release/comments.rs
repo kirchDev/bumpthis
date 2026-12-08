@@ -1,15 +1,30 @@
 //! Resolve all component memberships before adding the first comment.
 use super::{VerifiedRelease, invalid};
+use crate::dry_run::{Plan, State};
 use crate::{release_pr::forge_error, repository::component_history};
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{ObjectId, ReleasePulls, ReleasedItem};
 use bumpthis_git::{StableVersion, TagFormat, read_release_state_in_line};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) enum Mode<'a> {
+    Publish(&'a [Option<String>]),
+    Preview(&'a mut Plan),
+}
+
+impl Mode<'_> {
+    fn deferred(&mut self, message: String) {
+        match self {
+            Self::Preview(plan) => plan.add(State::NotVerifiable, message),
+            Self::Publish(_) => eprintln!("{message}"),
+        }
+    }
+}
+
 pub(super) fn run(
     release: &VerifiedRelease,
     client: &dyn ReleasePulls,
-    urls: &[Option<String>],
+    mut mode: Mode,
 ) -> Result<(), Diagnostic> {
     let forge = client.release_comments().map_err(forge_error)?;
     let runner = forge.runner().map_err(forge_error)?;
@@ -24,16 +39,7 @@ pub(super) fn run(
         .then(|| component_history(root, &config))
         .transpose()?;
     let mut commits = BTreeMap::<String, BTreeSet<String>>::new();
-    for (publication, url) in release.releases.iter().zip(urls) {
-        let url = url
-            .as_deref()
-            .filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "Missing release link for {}.",
-                    publication.tag.as_str()
-                ))
-            })?;
+    for (index, publication) in release.releases.iter().enumerate() {
         let name = &publication.name;
         let version = publication.section.version.as_str();
         let label = if name == "." {
@@ -41,7 +47,21 @@ pub(super) fn run(
         } else {
             format!("{name} v{version}")
         };
-        let entry = format!("{label} — {url}");
+        let entry = match &mode {
+            Mode::Preview(_) => label,
+            Mode::Publish(urls) => {
+                let url = urls[index]
+                    .as_deref()
+                    .filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "Missing release link for {}.",
+                            publication.tag.as_str()
+                        ))
+                    })?;
+                format!("{label} — {url}")
+            }
+        };
         let component = config.components.get(name);
         let state = match (component, &mut history) {
             (Some(settings), Some(history)) => {
@@ -71,9 +91,9 @@ pub(super) fn run(
         let pull = match forge.pull(&ObjectId::new(&id).map_err(forge_error)?) {
             Ok(pull) => pull,
             Err(error) => {
-                eprintln!(
+                mode.deferred(format!(
                     "Release comments deferred: cannot resolve pull request for commit {id}: {error}"
-                );
+                ));
                 return Ok(());
             }
         };
@@ -91,12 +111,12 @@ pub(super) fn run(
                 items.entry(ReleasedItem::Issue(issue)).or_default().extend(entries.iter().cloned());
             }
             Ok(false) => {}
-            Err(error) => eprintln!("Release comments: cannot confirm that pull request #{pull} closed issue #{issue}: {error}"),
+            Err(error) => mode.deferred(format!("Release comments: cannot confirm that pull request #{pull} closed issue #{issue}: {error}")),
         });
         if let Err(error) = closures {
-            eprintln!(
+            mode.deferred(format!(
                 "Release comments: cannot confirm issues closed by pull request #{pull}: {error}"
-            );
+            ));
         }
         items.insert(ReleasedItem::Pull(pull), entries);
     }
@@ -110,6 +130,18 @@ pub(super) fn run(
                 .collect::<Vec<_>>()
                 .join("\n")
         );
+        if let Mode::Preview(plan) = &mut mode {
+            let target = match item {
+                ReleasedItem::Pull(n) => format!("pull request #{n}"),
+                ReleasedItem::Issue(n) => format!("issue #{n}"),
+            };
+            let action = format!("Release comment on {target}: {message}");
+            match forge.delivered(item, &runner, &marker) {
+                Ok(done) => plan.add(State::from_done(done), action),
+                Err(err) => plan.add(State::NotVerifiable, format!("{action} ({err})")),
+            }
+            continue;
+        }
         if let Err(error) = forge.deliver(item, &runner, &marker, &message) {
             eprintln!("Release comment for {item:?}: delivery unconfirmed ({error}).");
         }
