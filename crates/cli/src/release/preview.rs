@@ -24,6 +24,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         args.resend,
         Some(plan),
     )?;
+    let bitbucket = client.bitbucket_cloud().is_some();
     let resend = !release.resend.is_empty();
     for target in &release.resend {
         if !release.notifications.contains_key(target) {
@@ -44,7 +45,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
             }
         }
     }
-    let mut last_public_pending = None;
+    let mut notify = false;
     let mut public_releases = 0;
     let mut missing_link = None;
     for item in &release.releases {
@@ -59,7 +60,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         match outcome {
             Ok(Some(public)) => {
                 public_releases += 1;
-                last_public_pending = Some(public.pending);
+                notify = public.pending || resend || (bitbucket && notify);
                 if public.missing_link {
                     missing_link.get_or_insert(item.tag.as_str());
                 }
@@ -78,11 +79,20 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
             );
         }
     }
+    if bitbucket {
+        for package in &release.packages {
+            if resend {
+                package.preview_verification(&release.repo, plan);
+            } else {
+                package.preview(&release.repo, plan);
+            }
+        }
+    }
     for (name, &service) in &release.notifications {
         if resend && !release.resend.contains(name) {
             continue;
         }
-        if !last_public_pending.is_some_and(|pending| pending || resend) {
+        if !notify {
             plan.add(
                 State::Done,
                 format!("Skip automatic notification to {name}"),
@@ -97,8 +107,10 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         }
     }
     if !resend {
-        for package in &release.packages {
-            package.preview(&release.repo, plan);
+        if !bitbucket {
+            for package in &release.packages {
+                package.preview(&release.repo, plan);
+            }
         }
         if release.should_comment(public_releases) {
             if let Some(tag) = missing_link {
@@ -149,10 +161,15 @@ pub(super) fn publication(
         verification::regular_input(&dir, name).map(Some)
     };
     let readback = repo.path().join(".git/bumpthis-preview-attachment");
-    let inspect_tag = |plan: &mut Plan| -> Result<(), Diagnostic> {
+    let inspect_tag = |plan: &mut Plan| {
         let tag_action = format!("Annotated tag {tag} at {}", repo.commit.as_str());
-        match client.inspect_tag(&item.tag, &repo.commit) {
-            Ok(tagged) => plan.add(state(tagged), tag_action),
+        let tagged = if client.bitbucket_cloud().is_some() {
+            repo.inspect_annotated_tag(&item.tag)
+        } else {
+            client.inspect_tag(&item.tag, &repo.commit)
+        };
+        match &tagged {
+            Ok(tagged) => plan.add(state(*tagged), tag_action),
             Err(err) => plan.add(State::Blocked, format!("{tag_action}: {err}")),
         }
         if policy.sign_tags {
@@ -174,10 +191,16 @@ pub(super) fn publication(
                 ),
             }
         }
-        Ok(())
+        matches!(tagged, Ok(false))
     };
+    if client.bitbucket_cloud().is_some() {
+        return Ok(Some(PublicRelease {
+            pending: inspect_tag(plan),
+            missing_link: false,
+        }));
+    }
     if policy.sign_tags {
-        inspect_tag(plan)?;
+        inspect_tag(plan);
     }
     if let Some(registry) = registry {
         for name in &item.attachments {
@@ -193,7 +216,7 @@ pub(super) fn publication(
         }
     }
     if !policy.sign_tags {
-        inspect_tag(plan)?;
+        inspect_tag(plan);
     }
     let prerelease = item.section.version.candidate_base().is_some();
     let artifacts = policy.artifacts.get(&item.name);

@@ -63,6 +63,15 @@ fn verify(
 }
 
 impl IntegratedRelease {
+    /// Check the fetched annotated tag's name and target without running a signer.
+    pub fn inspect_annotated_tag(&self, tag: &Tag) -> Result<bool, Error> {
+        let Some(object) = self.tag_object(tag)? else {
+            return Ok(false);
+        };
+        verify(self, tag, &ObjectId::new(&object)?, None)?;
+        Ok(true)
+    }
+
     /// Inspect the fetched tag without invoking the signature verifier.
     pub fn check_signature_present(&self, tag: &Tag) -> Result<(), Error> {
         if let Some(object) = self.tag_object(tag)? {

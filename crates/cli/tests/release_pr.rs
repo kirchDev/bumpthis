@@ -106,6 +106,40 @@ mod lifecycle {
     }
 
     #[test]
+    fn dry_run_leaves_the_api_minimum_version_unverified() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum = true").unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: expose API");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("chore: revise API");
+        let path = mock_forge(&repo);
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\nexit 101\n",
+        );
+        let before = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--dry-run"]);
+        let plan = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            plan.lines().any(|line| line.starts_with("[not verifiable]")
+                && line.contains("version")
+                && line.contains("cargo-semver-checks")),
+            "{plan}"
+        );
+        assert!(!plan.contains("No release pending"));
+        assert!(!repo.0.join("bin/invoked").exists());
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
+    #[test]
     fn managed_release_uses_and_explains_the_checked_api_minimum() {
         checked_api_release(false);
     }
@@ -2332,6 +2366,49 @@ fi
             assert_eq!(messages.lines().count(), count, "{service}");
         }
         assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+    }
+
+    #[test]
+    fn dry_run_plans_bitbucket_tags_then_packages_then_notifications() {
+        let args = ["--forge", "bitbucket", "--dry-run"];
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::Squash,
+            "notifications = { team = 'slack' }\npublish = { cli = 'npm', lib = 'npm' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200)]);
+        repo.git(&[
+            "tag",
+            "-a",
+            "lib-v0.1.0",
+            "-m",
+            "released",
+            pull["merge_commit_sha"].as_str().unwrap(),
+        ]);
+        let before = repo.git(&["show-ref"]);
+        let out = publish_with(&repo, &path, "17", &args);
+        let plan = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{out:?}");
+        let mut steps = plan.lines();
+        for action in [
+            "[planned] Annotated tag v0.1.0",
+            "[done] Annotated tag lib-v0.1.0",
+            "[planned] Package lib@",
+            "[planned] Package cli@",
+            "[planned] Send notification to team",
+        ] {
+            assert!(
+                steps.any(|step| step.starts_with(action)),
+                "{action}: {plan}"
+            );
+        }
+        assert!(!plan.contains("Forge release"));
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("slack-messages").exists());
+
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "components.lib.draft = true");
+        let out = publish_with(&repo, &path, "17", &args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).lines().any(|line| line.starts_with("[blocked]") && line.contains("drafts or attachments")));
     }
 
     #[test]

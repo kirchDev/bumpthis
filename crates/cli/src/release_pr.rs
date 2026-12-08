@@ -317,6 +317,29 @@ pub(crate) fn reconcile(
             commands.instructions.api_checks = promotion.api_checks;
             ((promotion.edits, promotion.pull_notes), promotion.signoff)
         } else {
+            if let Some(plan) = preview.as_deref_mut() {
+                use crate::dry_run::State;
+                let mut checked: Vec<_> = config
+                    .components
+                    .iter()
+                    .filter(|(_, component)| component.api_minimum)
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                if config.components.is_empty() && config.api_minimum {
+                    checked.push(".");
+                }
+                if !checked.is_empty() {
+                    for name in checked {
+                        plan.add(
+                            State::NotVerifiable,
+                            format!("Release version for {name} depends on cargo-semver-checks"),
+                        );
+                    }
+                    plan.add(State::NotVerifiable, "File edits, managed branch and pull request depend on the checked release version");
+                    plan.add(State::NotVerifiable, "Forge write permissions");
+                    return Ok(());
+                }
+            }
             let mut plan = plan::Plan::load(
                 &snapshot,
                 config,
