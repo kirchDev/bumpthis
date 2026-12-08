@@ -33,7 +33,11 @@ fn verify(
     let Some(key) = key else {
         return Ok(());
     };
-    let out = openpgp(dir)
+    let mut command = openpgp(dir);
+    // Git writes the detached signature under TMPDIR; its /tmp fallback is absent on Windows.
+    #[cfg(windows)]
+    command.env("TMPDIR", dir);
+    let out = command
         .args(["verify-tag", "--raw", object.as_str()])
         .output()
         .map_err(|_| Error::Transport)?;
