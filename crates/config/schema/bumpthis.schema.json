@@ -179,23 +179,13 @@
         "artifacts": {
           "additionalProperties": {
             "items": {
+              "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$",
               "type": "string"
             },
-            "type": "array"
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
           },
-          "allOf": [
-            {
-              "additionalProperties": {
-                "items": {
-                  "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$",
-                  "type": "string"
-                },
-                "minItems": 1,
-                "type": "array",
-                "uniqueItems": true
-              }
-            }
-          ],
           "default": {},
           "description": "Release asset filenames to verify and attach for each component.",
           "type": "object"
@@ -246,6 +236,19 @@
     "$schema": {
       "description": "Editor schema URL. The loader never fetches it.",
       "type": "string"
+    },
+    "attachments": {
+      "additionalProperties": {
+        "items": {
+          "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$",
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "description": "Files to attach to each component release without verification evidence.",
+      "type": "object"
     },
     "breaking-as-minor-before-one": {
       "default": null,

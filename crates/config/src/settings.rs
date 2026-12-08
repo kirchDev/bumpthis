@@ -77,6 +77,7 @@ pub struct Config {
     pub comment_mention: String,
     pub prerelease_labels: BTreeMap<String, String>,
     pub changelog: ChangelogOptions,
+    pub attachments: BTreeMap<String, Vec<String>>,
     pub verification: Verification,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
@@ -123,6 +124,7 @@ impl Default for Config {
             draft: false,
             major_tag: false,
             signoff: None,
+            attachments: BTreeMap::new(),
             verification: Verification::default(),
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
@@ -159,10 +161,7 @@ pub struct Verification {
     /// Sign release tags with the configured OpenPGP key.
     pub sign_tags: bool,
     /// Release asset filenames to verify and attach for each component.
-    #[cfg_attr(test, schemars(extend("allOf" = [{"additionalProperties": {
-        "type": "array", "minItems": 1, "uniqueItems": true,
-        "items": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$"}
-    }}])))]
+    #[cfg_attr(test, schemars(transform = schema::artifact_names))]
     pub artifacts: BTreeMap<String, Vec<String>>,
 }
 
@@ -266,6 +265,10 @@ pub(crate) struct Settings {
     /// Tag signing and release artifact settings.
     #[serde(skip_serializing_if = "is_default")]
     verification: Verification,
+    /// Files to attach to each component release without verification evidence.
+    #[cfg_attr(test, schemars(transform = schema::artifact_names))]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    attachments: BTreeMap<String, Vec<String>>,
     /// Notification service for each named destination.
     #[cfg_attr(test, schemars(extend("propertyNames" = {"pattern": "^[a-z0-9_]+$"})))]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -558,6 +561,7 @@ impl Settings {
             major_tag: self.major_tag,
             release_as: release_as(self.release_as.as_deref())?,
             changelog: self.changelog,
+            attachments: self.attachments,
             verification: self.verification,
             notifications: self.notifications,
             publish: self.publish,
@@ -709,27 +713,37 @@ impl Settings {
                 },
             );
         }
-        for (component, names) in &config.verification.artifacts {
-            let mut assets = BTreeSet::new();
-            if !(config.components.contains_key(component)
-                || component == "." && config.components.is_empty())
-                || names.is_empty()
-                || names.iter().any(|name| {
-                    !name.starts_with(|c: char| c.is_ascii_alphanumeric())
-                        || name.ends_with('.')
-                        || !name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                        || ["", ".spdx.json", ".intoto.json", ".sigstore.json"]
-                            .iter()
-                            .any(|suffix| !assets.insert(format!("{name}{suffix}")))
-                })
-            {
-                return Err(Diagnostic::new(
-                    "config.invalid_setting",
-                    format!("Invalid verification.artifacts entry for '{component}'."),
-                    "Choose a release component and distinct artifact filenames without paths or overlapping evidence names.",
-                ));
+        let mut asset_names = BTreeMap::<_, BTreeSet<_>>::new();
+        for (setting, entries, suffixes) in [
+            (
+                "verification.artifacts",
+                &config.verification.artifacts,
+                &["", ".spdx.json", ".intoto.json", ".sigstore.json"][..],
+            ),
+            ("attachments", &config.attachments, &[""][..]),
+        ] {
+            for (component, names) in entries {
+                let assets = asset_names.entry(component).or_default();
+                if !(config.components.contains_key(component)
+                    || component == "." && config.components.is_empty())
+                    || names.is_empty()
+                    || names.iter().any(|name| {
+                        !name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                            || name.ends_with('.')
+                            || !name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                            || suffixes
+                                .iter()
+                                .any(|suffix| !assets.insert(format!("{name}{suffix}")))
+                    })
+                {
+                    return Err(Diagnostic::new(
+                        "config.invalid_setting",
+                        format!("Invalid {setting} entry for '{component}'."),
+                        "Choose a release component and distinct artifact filenames without paths or overlapping evidence names.",
+                    ));
+                }
             }
         }
         for name in config.publish.keys() {

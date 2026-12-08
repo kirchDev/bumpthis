@@ -10,6 +10,7 @@ on:
       - dev
     paths:
       - .github/workflows/publish-cli-binaries.yml
+      - .github/workflows/build-cli-windows.yml
       - rust-toolchain.toml
 
 permissions:
@@ -47,8 +48,11 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  windows:
+    uses: ./.github/workflows/build-cli-windows.yml
+
   assemble:
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

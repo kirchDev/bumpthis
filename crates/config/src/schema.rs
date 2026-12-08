@@ -9,6 +9,13 @@ pub(super) fn maintenance_range_pattern() -> String {
     format!(r"^\s*\[\s*{version}\s*,\s*{version}\s*\)\s*$")
 }
 
+pub(super) fn artifact_names(schema: &mut schemars::Schema) {
+    let names = &mut schema.as_object_mut().unwrap()["additionalProperties"];
+    names["minItems"] = json!(1);
+    names["uniqueItems"] = json!(true);
+    names["items"]["pattern"] = json!("^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$");
+}
+
 fn document() -> Value {
     let generator = schemars::generate::SchemaSettings::draft07().into_generator();
     serde_json::to_value(generator.into_root_schema_for::<Settings>()).unwrap()

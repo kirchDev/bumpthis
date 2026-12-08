@@ -1092,3 +1092,20 @@ fn schema_reference_requires_a_string() {
         assert!(bumpthis_config::load_preview(&repo.0).is_err(), "{name}");
     }
 }
+
+#[test]
+fn plain_attachments_cannot_shadow_generated_evidence() {
+    let repo = Repository::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        r#"
+[attachments]
+"." = ["tool.sigstore.json"]
+[verification.artifacts]
+"." = ["tool"]
+"#,
+    )
+    .unwrap();
+    let err = bumpthis_config::load_preview(&repo.0).err().unwrap();
+    assert!(err.message.contains("attachments"));
+}
