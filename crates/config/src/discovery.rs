@@ -565,6 +565,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
             .entry(name.clone())
             .or_insert_with(|| Component {
                 draft: config.draft,
+                api_minimum: false,
                 major_tag: config.major_tag,
                 initial_version: None,
                 name: name.to_owned(),

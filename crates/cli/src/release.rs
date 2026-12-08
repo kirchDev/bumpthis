@@ -234,6 +234,9 @@ fn publications(
             .verify_command_paths(&command.paths)
             .map_err(forge_error)?;
     }
+    if config.api_minimum || config.components.values().any(|c| c.api_minimum) {
+        snapshot.require_checked_base().map_err(forge_error)?;
+    }
     let sections = sections(snapshot, &config)?;
     let groups = release_plan(&config, |name| {
         sections.get(name).map(|s| s.version.as_str())

@@ -1,4 +1,4 @@
-//! Optional, advisory Rust API comparison for next.
+//! Compare committed Rust APIs for advisory checks and configured release minimums.
 use std::{path::Path, process::Command};
 
 use bumpthis_config::Config;
@@ -7,6 +7,38 @@ use bumpthis_git::ApiSnapshots;
 use serde_json::{Value, json};
 
 use crate::{prediction::Prediction, repository::RepositoryArgs};
+
+pub struct Evidence {
+    baseline: String,
+    pub checked: String,
+    pub required: Bump,
+    change: String,
+}
+
+impl Evidence {
+    pub fn json(&self) -> Value {
+        json!({"status":"checked", "baseline": self.baseline, "checkedCommit": self.checked,
+            "required": self.required.to_string(), "change": self.change})
+    }
+
+    pub fn invalid_override(&self) -> Diagnostic {
+        Diagnostic::new(
+            "api.override_below_minimum",
+            format!("The forced version is below the API minimum. {self}"),
+            "Raise or remove the forced version.",
+        )
+    }
+}
+
+impl std::fmt::Display for Evidence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Rust API check from {} to {} requires {} ({})",
+            self.baseline, self.checked, self.required, self.change
+        )
+    }
+}
 
 pub enum ApiCheck {
     Ok,
@@ -40,7 +72,11 @@ impl ApiCheck {
 }
 
 pub fn compare(args: &RepositoryArgs, prediction: &Prediction, config: &Config) -> ApiCheck {
-    match measured_bump(args, prediction, config) {
+    match args
+        .select(config, "next")
+        .and_then(|(_, component)| measure(&args.path, prediction, config, component))
+        .map(|e| e.required)
+    {
         Ok(detected) if detected > prediction.bump => ApiCheck::Warning {
             claimed: prediction.bump,
             detected,
@@ -50,11 +86,12 @@ pub fn compare(args: &RepositoryArgs, prediction: &Prediction, config: &Config) 
     }
 }
 
-fn measured_bump(
-    args: &RepositoryArgs,
+pub fn measure(
+    path: &Path,
     prediction: &Prediction,
     config: &Config,
-) -> Result<Bump, Diagnostic> {
+    component: Option<&bumpthis_config::Component>,
+) -> Result<Evidence, Diagnostic> {
     let release = prediction.state.last_release.as_ref().ok_or_else(|| {
         Diagnostic::new(
             "api.no_baseline",
@@ -69,8 +106,7 @@ fn measured_bump(
             "Check out the revision to compare.",
         )
     })?;
-    let snapshots = ApiSnapshots::new(&args.path, &release.commit, &head.id)?;
-    let (_, component) = args.select(config, "next")?;
+    let snapshots = ApiSnapshots::new(path, &release.commit, &head.id)?;
     let rules = config.rules_for(component);
     let directory = component.map_or(Path::new(""), |c| c.path.as_path());
     let current = snapshots.current().join(directory);
@@ -84,27 +120,58 @@ fn measured_bump(
             ));
         }
     }
+    let package = if component.map_or(config.api_minimum, |c| c.api_minimum) {
+        let manifest = std::fs::read_to_string(current.join("Cargo.toml")).map_err(|error| {
+            Diagnostic::new(
+                "api.invalid_manifest",
+                error.to_string(),
+                "Select a readable committed Cargo package manifest.",
+            )
+        })?;
+        Some(bumpthis_config::version_files::package_name(
+            "Cargo.toml",
+            &manifest,
+        )?)
+    } else {
+        None
+    };
     // Probe the checker's release thresholds. Exit 100 is a lint failure;
     // a build or invocation failure gives no evidence about API compatibility.
-    if !violates(&current, &baseline, "patch")? {
-        return Ok(Bump::None);
-    }
     let below_one = release.version.stage() == VersionStage::BelowOne;
-    if violates(&current, &baseline, "minor")? {
-        return Ok(if below_one && rules.breaking_as_minor_before_one {
-            Bump::Minor
+    let (required, change) =
+        if let Some(patch) = violations(&current, &baseline, package.as_deref(), "patch")? {
+            if let Some(minor) = violations(&current, &baseline, package.as_deref(), "minor")? {
+                let bump = if below_one && rules.breaking_as_minor_before_one {
+                    Bump::Minor
+                } else {
+                    Bump::Major
+                };
+                (bump, format!("breaking public API change{minor}"))
+            } else {
+                let bump = if below_one && rules.feature_as_patch_before_one {
+                    Bump::Patch
+                } else {
+                    Bump::Minor
+                };
+                (bump, format!("additive public API change{patch}"))
+            }
         } else {
-            Bump::Major
-        });
-    }
-    Ok(if below_one && rules.feature_as_patch_before_one {
-        Bump::Patch
-    } else {
-        Bump::Minor
+            (Bump::None, "compatible public API".into())
+        };
+    Ok(Evidence {
+        baseline: release.commit.clone(),
+        checked: head.id.clone(),
+        required,
+        change,
     })
 }
 
-fn violates(current: &Path, baseline: &Path, release_type: &str) -> Result<bool, Diagnostic> {
+fn violations(
+    current: &Path,
+    baseline: &Path,
+    package: Option<&str>,
+    release_type: &str,
+) -> Result<Option<String>, Diagnostic> {
     let mut command = Command::new("cargo-semver-checks");
     command.env_clear();
     for key in [
@@ -122,10 +189,14 @@ fn violates(current: &Path, baseline: &Path, release_type: &str) -> Result<bool,
             command.env(key, value);
         }
     }
+    command.arg("semver-checks");
+    if let Some(package) = package {
+        command.args(["--package", package]);
+    }
     let output = command
         .current_dir(current)
         .env("CARGO_NET_OFFLINE", "true")
-        .args(["semver-checks", "--manifest-path"])
+        .arg("--manifest-path")
         .arg(current.join("Cargo.toml"))
         .arg("--baseline-root")
         .arg(baseline)
@@ -139,8 +210,27 @@ fn violates(current: &Path, baseline: &Path, release_type: &str) -> Result<bool,
             )
         })?;
     match output.status.code() {
-        Some(0) => Ok(false),
-        Some(100) => Ok(true),
+        Some(0) => Ok(None),
+        Some(100) => {
+            // Keep lint identifiers, without copying build logs into release notes.
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let lints: std::collections::BTreeSet<_> = stdout
+                .lines()
+                .chain(stderr.lines())
+                .filter_map(|line| {
+                    line.trim()
+                        .strip_prefix("--- failure ")
+                        .and_then(|line| line.split_once(": ").map(|(id, _)| id))
+                })
+                .filter(|lint| lint.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                .collect();
+            Ok(Some(if lints.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", lints.into_iter().collect::<Vec<_>>().join(", "))
+            }))
+        }
         _ => Err(Diagnostic::new(
             "api.checker_failed",
             format!(

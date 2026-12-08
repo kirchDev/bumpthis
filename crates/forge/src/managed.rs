@@ -168,15 +168,19 @@ fn checked(cmd: &mut Command) -> Result<String, Error> {
 
 #[derive(Default, Debug, Clone)]
 pub struct Instructions {
+    pub api_checks: BTreeMap<String, String>,
     pub version: Option<bumpthis_core::StableVersion>,
     pub notes: Option<String>,
     pub channel: Option<bumpthis_core::CandidateChannel>,
 }
 
 impl Instructions {
-    fn from_message(message: &str) -> Self {
+    pub fn from_message(message: &str) -> Self {
         use bumpthis_core::overrides::{Blocks, trailer};
         Self {
+            api_checks: trailer(message, "Bumpthis-Api-Checks")
+                .and_then(|value| serde_json::from_str(value).ok())
+                .unwrap_or_default(),
             version: trailer(message, "Release-As").and_then(bumpthis_core::StableVersion::parse),
             notes: Blocks::parse(message).notes.into_iter().next(),
             channel: trailer(message, "Bumpthis-Prerelease").and_then(|v| v.parse().ok()),
@@ -198,6 +202,10 @@ fn managed_message(
         ));
     }
     message.push_str(&format!("\n\nBumpthis-Tree: {tree}"));
+    if !instructions.api_checks.is_empty() {
+        let checks = serde_json::to_string(&instructions.api_checks).expect("string map");
+        message.push_str(&format!("\nBumpthis-Api-Checks: {checks}"));
+    }
     if let Some(version) = &instructions.version {
         message.push_str(&format!("\nRelease-As: {version}"));
     }
@@ -273,6 +281,8 @@ fn managed_parent(
 
 pub struct IntegratedRelease {
     reviewed: ObjectId,
+    /// API decisions from the verified managed head, including squash integrations.
+    pub api_checks: BTreeMap<String, String>,
     dir: ScratchRepository,
     pub parent: ObjectId,
     pub commit: ObjectId,
@@ -301,6 +311,20 @@ impl IntegratedRelease {
         if !differences.is_empty() {
             return Err(Error::Invalid(
                 "Generated files differ from the reviewed release commit",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Build scripts and workspace dependencies can read files outside the selected crate.
+    pub fn require_checked_base(&self) -> Result<(), Error> {
+        let prior = format!("{}^1^{{tree}}", self.commit.as_str());
+        let checked_tree = format!("{}^{{tree}}", self.parent.as_str());
+        let trees = checked(git(self.path()).args(["rev-parse", &prior, &checked_tree]))?;
+        let mut lines = trees.lines();
+        if lines.next() != lines.next() {
+            return Err(Error::Invalid(
+                "Release base changed after the Rust API check. Refresh the release pull request and run the check again.",
             ));
         }
         Ok(())
@@ -375,7 +399,7 @@ impl GitRemote<'_> {
             &format!("{}:refs/heads/target", branch_ref(base)),
             pull.head.as_str(),
         ]))?;
-        let (parent, promotion, _) = managed_parent(self, root, base, &pull.head)?;
+        let (parent, promotion, instructions) = managed_parent(self, root, base, &pull.head)?;
         let integrated = pull.integrated.as_str();
         let prior = format!("{integrated}^1");
         // The integration must be on the target's first-parent line, even if its tip advanced.
@@ -414,6 +438,7 @@ impl GitRemote<'_> {
         }
         Ok(IntegratedRelease {
             reviewed: pull.head.clone(),
+            api_checks: instructions.api_checks,
             dir,
             parent,
             commit: pull.integrated.clone(),

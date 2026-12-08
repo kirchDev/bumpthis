@@ -291,7 +291,7 @@ pub(crate) fn reconcile(
             )));
         }
         let config = bumpthis_config::load_at_revision(snapshot.path(), snapshot.target.as_str())?;
-        let commands = match (&pull, promote) {
+        let mut commands = match (&pull, promote) {
             (Some(pr), None) => commands::Commands::read(
                 &client.discussion(pr.number).map_err(forge_error)?,
                 &config,
@@ -313,6 +313,7 @@ pub(crate) fn reconcile(
                 Some(&args.workspace_owner),
                 preview.as_deref_mut(),
             )?;
+            commands.instructions.api_checks = promotion.api_checks;
             (
                 (promotion.edits, promotion.pull_notes),
                 promotion.versions,
@@ -346,6 +347,16 @@ pub(crate) fn reconcile(
                 .iter()
                 .filter_map(|(name, p)| Some((name.clone(), p.version_text()?.to_string())))
                 .collect();
+            for (name, prediction) in &plan.predictions {
+                if let (Some(api), Some(version)) =
+                    (&prediction.api_evidence, prediction.version_text())
+                {
+                    commands
+                        .instructions
+                        .api_checks
+                        .insert(name.clone(), format!("Prepared {name} {version}. {api}"));
+                }
+            }
             let signoff = plan.config.signoff.clone();
             (
                 plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?,
