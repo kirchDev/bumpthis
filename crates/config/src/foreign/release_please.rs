@@ -389,6 +389,7 @@ pub(super) fn import(
         template.push_str("{version}");
         let component = ComponentSettings {
             draft: package.draft,
+            api_minimum: false,
             major_tag: None,
             initial_version: (kind == "helm").then(|| "1.0.0".into()),
             release_as: package.release_as.filter(|s| !s.is_empty()),
