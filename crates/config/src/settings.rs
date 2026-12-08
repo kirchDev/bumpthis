@@ -11,17 +11,24 @@ use bumpthis_git::{StableVersion, TagFormat, VersionLine};
 use serde::{Deserialize, Serialize};
 
 /// A repository-relative file and its version selector.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct VersionFile {
+    /// Repository-relative path to the version file.
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub path: String,
+    /// Format or strategy used to update the version.
     pub updater: Updater,
+    /// Name of the component whose version is written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<String>,
+    /// Selector used by the chosen updater to find the version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Updater {
@@ -62,22 +69,29 @@ pub enum Updater {
     Podspec,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub struct ReleaseCommands {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before_commit: Option<ReleaseCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(extend("allOf" = [{"properties":{"paths":{"maxItems":0}}}])))]
     pub after_publication: Option<ReleaseCommand>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseCommand {
+    /// Program name followed by its literal arguments.
+    #[cfg_attr(test, schemars(length(min = 1), extend("items" = {"type":"string","pattern":"^[^\u{0}]*$"}, "allOf" = [{"items":[{"minLength":1}]}])))]
     pub argv: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(extend("items" = {"type":"string","pattern":"^[^=\u{0}]+$"})))]
     pub env: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(extend("items" = {"type":"string","pattern":r"^(?!(?:.*/)?(?:\.{1,2}|\.[gG][iI][tT])(?:/|$))[^/:\\\x00]+(?:/[^/:\\\x00]+)*$"})))]
     pub paths: Vec<String>,
 }
 
@@ -221,13 +235,18 @@ impl Default for Config {
     }
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Verification {
+    /// Sign release tags with the configured OpenPGP key.
     pub sign_tags: bool,
+    /// Release asset filenames to verify and attach for each component.
+    #[cfg_attr(test, schemars(transform = schema::artifact_names))]
     pub artifacts: BTreeMap<String, Vec<String>>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NotificationService {
@@ -236,6 +255,7 @@ pub enum NotificationService {
     Discord,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Registry {
@@ -257,6 +277,7 @@ pub struct Component {
     pub tag_template: String,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LintTypePolicy {
@@ -265,104 +286,204 @@ pub enum LintTypePolicy {
     Error,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ChangelogAggregation {
     ByComponent,
 }
 
+// YAML's string deserializer also accepts plain numbers and booleans.
+fn schema_reference<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    String::deserialize(value).map_err(serde::de::Error::custom)
+}
+
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct Settings {
+    /// Editor schema URL. The loader never fetches it.
+    #[serde(
+        rename = "$schema",
+        deserialize_with = "schema_reference",
+        skip_serializing_if = "String::is_empty"
+    )]
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub(super) schema: String,
+    /// Create draft releases.
     #[serde(skip_serializing_if = "is_default")]
     pub(super) draft: bool,
+    /// Maintain a moving tag for the major version.
     #[serde(skip_serializing_if = "is_default")]
     major_tag: bool,
+    /// Identity for the Signed-off-by trailer on release commits.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        test,
+        schemars(regex(
+            pattern = r"^(?![\s\S]*[\x00-\x1f\x7f-\x9f])(?:\s*[^\s<>][^<>]* <[^\s<>@]+@[^\s<>]+>)?$"
+        ))
+    )]
     pub(super) signoff: Option<String>,
     #[serde(skip_serializing_if = "is_default")]
+    /// Custom commands for release preparation and publication.
     release_commands: ReleaseCommands,
+    /// Command prefix recognized in pull request comments.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(regex(pattern = r"^\S+$")))]
     comment_mention: Option<String>,
+    /// Pull request label that requests each prerelease channel.
+    #[cfg_attr(test, schemars(extend("propertyNames" = {
+        "pattern": "^[a-zA-Z0-9-]+$",
+        "not": {"anyOf": [{"enum": ["nightly", "snapshot"]}, {"pattern": "^0[0-9]+$"}]}
+    })))]
     #[serde(skip_serializing_if = "Option::is_none")]
     prerelease_labels: Option<BTreeMap<String, String>>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
+    /// Tag signing and release artifact settings.
     #[serde(skip_serializing_if = "is_default")]
     verification: Verification,
+    /// Files to attach to each component release without verification evidence.
+    #[cfg_attr(test, schemars(transform = schema::artifact_names))]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     attachments: BTreeMap<String, Vec<String>>,
+    /// Notification service for each named destination.
+    #[cfg_attr(test, schemars(extend("propertyNames" = {"pattern": "^[a-z0-9_]+$"})))]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     notifications: BTreeMap<String, NotificationService>,
+    /// Comment on merged pull requests and their closed issues after publication.
     #[serde(skip_serializing_if = "is_default")]
     release_comments: bool,
+    /// Package registry for each released component.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     publish: BTreeMap<String, Registry>,
+    /// Use trusted publishing for the configured package registries.
     #[serde(skip_serializing_if = "is_default")]
     trusted_publishing: bool,
+    /// Changelog destination for each component.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     changelog_files: BTreeMap<String, String>,
+    /// Layout for a changelog shared by multiple components.
     #[serde(skip_serializing_if = "Option::is_none")]
     changelog_aggregation: Option<ChangelogAggregation>,
+    /// Groups of components that always release together.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true}}]
+    )))]
     linked_groups: BTreeMap<String, Vec<String>>,
+    /// Groups whose releasing members take the next shared version.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true}}]
+    )))]
     version_families: BTreeMap<String, Vec<String>>,
+    /// Component whose GitHub releases receive the Latest label.
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_release: Option<String>,
+    /// Include commits that change no files in release calculations.
     #[serde(skip_serializing_if = "is_default")]
     include_empty_commits: bool,
+    /// Release dependent components when an internal dependency changes.
     #[serde(skip_serializing_if = "is_default")]
     bump_dependents: bool,
+    /// Include development dependencies when determining dependents.
     #[serde(skip_serializing_if = "is_default")]
     include_dev_dependencies: bool,
+    /// Map branch patterns to the version ranges they maintain.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = {"pattern": r"\S"},
+        "allOf" = [{"additionalProperties": {"type": "string", "pattern": schema::maintenance_range_pattern()}}]
+    )))]
     maintenance_branches: BTreeMap<String, String>,
+    /// Version numbering scheme for releases.
     #[serde(skip_serializing_if = "is_default")]
     version_scheme: VersionScheme,
+    /// Literal version markers to update in each repository-relative file.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(extend("propertyNames" = {"minLength": 1})))]
     version_markers: BTreeMap<String, Vec<String>>,
+    /// Files and selectors to update with the release version.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) version_files: Vec<VersionFile>,
+    /// Repository-relative paths to omit from version drift reports.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    #[cfg_attr(test, schemars(with = "Vec<String>"))]
     version_drift_exclude: BTreeSet<String>,
+    /// Explicit stable version for the next release.
+    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     release_as: Option<String>,
+    /// Stable version used for the first qualifying release.
+    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     initial_version: Option<String>,
+    /// Release tag template containing exactly one {version} placeholder.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[^{}]*\{version\}[^{}]*$")))]
     tag_template: Option<String>,
+    /// Use a minor bump for breaking changes below version 1.0.0.
     breaking_as_minor_before_one: Option<bool>,
+    /// Use a patch bump for nonbreaking features below version 1.0.0.
     feature_as_patch_before_one: Option<bool>,
+    /// Release impact assigned to each commit type.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(test, schemars(with = "BTreeMap<String, Bump>"))]
     type_bumps: BTreeMap<String, String>,
+    /// Lint severity for commit types outside the conventional list.
     lint_type_policy: LintTypePolicy,
+    /// Release settings keyed by component name.
+    #[cfg_attr(test, schemars(extend("propertyNames" = {"pattern": r"\S"})))]
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) components: BTreeMap<String, ComponentSettings>,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) struct ComponentSettings {
+    /// Create draft releases.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) draft: Option<bool>,
+    /// Maintain a moving tag for the major version.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) major_tag: Option<bool>,
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
+    /// Stable version used for the first qualifying release.
+    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) initial_version: Option<String>,
+    /// Explicit stable version for the next release.
+    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) release_as: Option<String>,
+    /// Version numbering scheme for releases.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) version_scheme: Option<VersionScheme>,
+    /// Use a minor bump for breaking changes below version 1.0.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) breaking_as_minor_before_one: Option<bool>,
+    /// Use a patch bump for nonbreaking features below version 1.0.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) feature_as_patch_before_one: Option<bool>,
+    /// Repository-relative root directory of the component.
+    #[cfg_attr(test, schemars(length(min = 1), extend("not" = {"type": "string", "pattern": r"^/|(^|/)\.\.(/|$)"})))]
     pub(super) path: Option<PathBuf>,
+    /// Release tag template containing exactly one {version} placeholder.
+    #[cfg_attr(
+        test,
+        schemars(regex(
+            pattern = r"^[^{}]*(?:\{component\}[^{}]*\{version\}|\{version\}(?:[^{}]*\{component\})?)[^{}]*$"
+        ))
+    )]
     pub(super) tag_template: Option<String>,
 }
 
@@ -381,17 +502,14 @@ fn release_as(value: Option<&str>) -> Result<Option<StableVersion>, Diagnostic> 
 }
 
 fn bump(value: &str, key: &str) -> Result<Bump, Diagnostic> {
-    match value {
-        "none" => Ok(Bump::None),
-        "patch" => Ok(Bump::Patch),
-        "minor" => Ok(Bump::Minor),
-        "major" => Ok(Bump::Major),
-        _ => Err(Diagnostic::new(
-            "config.invalid_setting",
-            format!("{key}: unknown bump '{value}'"),
-            "Choose none, patch, minor or major for this type.",
-        )),
-    }
+    Bump::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
+        .map_err(|_| {
+            Diagnostic::new(
+                "config.invalid_setting",
+                format!("{key}: unknown bump '{value}'"),
+                "Choose none, patch, minor or major for this type.",
+            )
+        })
 }
 
 fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
@@ -858,3 +976,7 @@ impl Config {
         Ok(Some(line))
     }
 }
+
+#[cfg(test)]
+#[path = "schema.rs"]
+mod schema;

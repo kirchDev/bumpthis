@@ -1,0 +1,633 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "Bump": {
+      "description": "Ordered by release impact, so ties never depend on input order.",
+      "enum": ["none", "patch", "minor", "major"],
+      "type": "string"
+    },
+    "ChangelogAggregation": {
+      "enum": ["by-component"],
+      "type": "string"
+    },
+    "ComponentSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "breaking-as-minor-before-one": {
+          "description": "Use a minor bump for breaking changes below version 1.0.0.",
+          "type": ["boolean", "null"]
+        },
+        "changelog-authors": {
+          "description": "Credit the commit author in changelog entries.",
+          "type": ["boolean", "null"]
+        },
+        "changelog-commit-links": {
+          "description": "Link short commit IDs in changelog entries.",
+          "type": ["boolean", "null"]
+        },
+        "changelog-date-format": {
+          "description": "Single-line strftime format for the release date.",
+          "not": {
+            "pattern": "[()\\x00-\\x1f\\x7f-\\x9f]",
+            "type": "string"
+          },
+          "pattern": "%[-_^#0-9]*[aAcDdFejsuwx]",
+          "type": ["string", "null"]
+        },
+        "changelog-issue-references": {
+          "description": "Link local issues closed by a commit or its pull request.",
+          "type": ["boolean", "null"]
+        },
+        "changelog-sections": {
+          "description": "Ordered changelog sections and their commit types.",
+          "items": {
+            "$ref": "#/definitions/Section"
+          },
+          "type": ["array", "null"]
+        },
+        "changelog-sentence-case": {
+          "description": "Capitalize the first character of each changelog subject.",
+          "type": ["boolean", "null"]
+        },
+        "changelog-template": {
+          "description": "MiniJinja template for the body of each release's changelog entry.",
+          "type": ["string", "null"]
+        },
+        "draft": {
+          "description": "Create draft releases.",
+          "type": ["boolean", "null"]
+        },
+        "feature-as-patch-before-one": {
+          "description": "Use a patch bump for nonbreaking features below version 1.0.0.",
+          "type": ["boolean", "null"]
+        },
+        "initial-version": {
+          "description": "Stable version used for the first qualifying release.",
+          "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+          "type": ["string", "null"]
+        },
+        "major-tag": {
+          "description": "Maintain a moving tag for the major version.",
+          "type": ["boolean", "null"]
+        },
+        "path": {
+          "description": "Repository-relative root directory of the component.",
+          "minLength": 1,
+          "not": {
+            "pattern": "^/|(^|/)\\.\\.(/|$)",
+            "type": "string"
+          },
+          "type": ["string", "null"]
+        },
+        "release-as": {
+          "description": "Explicit stable version for the next release.",
+          "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+          "type": ["string", "null"]
+        },
+        "tag-template": {
+          "description": "Release tag template containing exactly one {version} placeholder.",
+          "pattern": "^[^{}]*(?:\\{component\\}[^{}]*\\{version\\}|\\{version\\}(?:[^{}]*\\{component\\})?)[^{}]*$",
+          "type": ["string", "null"]
+        },
+        "version-scheme": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/VersionScheme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Version numbering scheme for releases."
+        }
+      },
+      "type": "object"
+    },
+    "LintTypePolicy": {
+      "enum": ["warn", "error"],
+      "type": "string"
+    },
+    "NotificationService": {
+      "enum": ["slack", "matrix", "discord"],
+      "type": "string"
+    },
+    "Registry": {
+      "enum": ["crates-io", "npm"],
+      "type": "string"
+    },
+    "ReleaseCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "allOf": [
+            {
+              "items": [
+                {
+                  "minLength": 1
+                }
+              ]
+            }
+          ],
+          "description": "Program name followed by its literal arguments.",
+          "items": {
+            "pattern": "^[^\u0000]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "env": {
+          "items": {
+            "pattern": "^[^=\u0000]+$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "paths": {
+          "items": {
+            "pattern": "^(?!(?:.*/)?(?:\\.{1,2}|\\.[gG][iI][tT])(?:/|$))[^/:\\\\\\x00]+(?:/[^/:\\\\\\x00]+)*$",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["argv"],
+      "type": "object"
+    },
+    "ReleaseCommands": {
+      "additionalProperties": false,
+      "properties": {
+        "after-publication": {
+          "allOf": [
+            {
+              "properties": {
+                "paths": {
+                  "maxItems": 0
+                }
+              }
+            }
+          ],
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReleaseCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before-commit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReleaseCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Section": {
+      "additionalProperties": false,
+      "properties": {
+        "hidden": {
+          "default": false,
+          "description": "Omit this type from the changelog.",
+          "type": "boolean"
+        },
+        "section": {
+          "description": "Heading for visible entries of this type.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Commit type to include, or breaking for breaking changes.",
+          "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+          "type": "string"
+        }
+      },
+      "required": ["type"],
+      "type": "object"
+    },
+    "Updater": {
+      "enum": [
+        "helm-app-version",
+        "citation",
+        "codemeta",
+        "openapi",
+        "deno",
+        "jsr",
+        "docker-compose",
+        "kustomize",
+        "generic",
+        "release-please",
+        "json",
+        "yaml",
+        "toml",
+        "xml",
+        "plain",
+        "marker",
+        "go",
+        "python",
+        "ruby",
+        "gemfile-lock",
+        "elixir",
+        "ocaml",
+        "r",
+        "bazel",
+        "terraform-module",
+        "krm-blueprint",
+        "dart",
+        "expo",
+        "sfdx",
+        "gradle",
+        "gradle-properties",
+        "android",
+        "xcode",
+        "plist",
+        "podspec"
+      ],
+      "type": "string"
+    },
+    "Verification": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "additionalProperties": {
+            "items": {
+              "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "default": {},
+          "description": "Release asset filenames to verify and attach for each component.",
+          "type": "object"
+        },
+        "sign-tags": {
+          "default": false,
+          "description": "Sign release tags with the configured OpenPGP key.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "VersionFile": {
+      "additionalProperties": false,
+      "description": "A repository-relative file and its version selector.",
+      "properties": {
+        "component": {
+          "description": "Name of the component whose version is written.",
+          "type": ["string", "null"]
+        },
+        "key": {
+          "description": "Selector used by the chosen updater to find the version.",
+          "type": ["string", "null"]
+        },
+        "path": {
+          "description": "Repository-relative path to the version file.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "updater": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Updater"
+            }
+          ],
+          "description": "Format or strategy used to update the version."
+        }
+      },
+      "required": ["path", "updater"],
+      "type": "object"
+    },
+    "VersionScheme": {
+      "enum": ["semver", "calver"],
+      "type": "string"
+    }
+  },
+  "properties": {
+    "$schema": {
+      "description": "Editor schema URL. The loader never fetches it.",
+      "type": "string"
+    },
+    "attachments": {
+      "additionalProperties": {
+        "items": {
+          "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$",
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "description": "Files to attach to each component release without verification evidence.",
+      "type": "object"
+    },
+    "breaking-as-minor-before-one": {
+      "default": null,
+      "description": "Use a minor bump for breaking changes below version 1.0.0.",
+      "type": ["boolean", "null"]
+    },
+    "bump-dependents": {
+      "description": "Release dependent components when an internal dependency changes.",
+      "type": "boolean"
+    },
+    "changelog-aggregation": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ChangelogAggregation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Layout for a changelog shared by multiple components."
+    },
+    "changelog-authors": {
+      "description": "Credit the commit author in changelog entries.",
+      "type": ["boolean", "null"]
+    },
+    "changelog-commit-links": {
+      "description": "Link short commit IDs in changelog entries.",
+      "type": ["boolean", "null"]
+    },
+    "changelog-date-format": {
+      "description": "Single-line strftime format for the release date.",
+      "not": {
+        "pattern": "[()\\x00-\\x1f\\x7f-\\x9f]",
+        "type": "string"
+      },
+      "pattern": "%[-_^#0-9]*[aAcDdFejsuwx]",
+      "type": ["string", "null"]
+    },
+    "changelog-files": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Changelog destination for each component.",
+      "type": "object"
+    },
+    "changelog-issue-references": {
+      "description": "Link local issues closed by a commit or its pull request.",
+      "type": ["boolean", "null"]
+    },
+    "changelog-sections": {
+      "description": "Ordered changelog sections and their commit types.",
+      "items": {
+        "$ref": "#/definitions/Section"
+      },
+      "type": ["array", "null"]
+    },
+    "changelog-sentence-case": {
+      "description": "Capitalize the first character of each changelog subject.",
+      "type": ["boolean", "null"]
+    },
+    "changelog-template": {
+      "description": "MiniJinja template for the body of each release's changelog entry.",
+      "type": ["string", "null"]
+    },
+    "comment-mention": {
+      "description": "Command prefix recognized in pull request comments.",
+      "pattern": "^\\S+$",
+      "type": ["string", "null"]
+    },
+    "components": {
+      "additionalProperties": {
+        "$ref": "#/definitions/ComponentSettings"
+      },
+      "description": "Release settings keyed by component name.",
+      "propertyNames": {
+        "pattern": "\\S"
+      },
+      "type": "object"
+    },
+    "draft": {
+      "description": "Create draft releases.",
+      "type": "boolean"
+    },
+    "feature-as-patch-before-one": {
+      "default": null,
+      "description": "Use a patch bump for nonbreaking features below version 1.0.0.",
+      "type": ["boolean", "null"]
+    },
+    "include-dev-dependencies": {
+      "description": "Include development dependencies when determining dependents.",
+      "type": "boolean"
+    },
+    "include-empty-commits": {
+      "description": "Include commits that change no files in release calculations.",
+      "type": "boolean"
+    },
+    "initial-version": {
+      "default": null,
+      "description": "Stable version used for the first qualifying release.",
+      "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+      "type": ["string", "null"]
+    },
+    "latest-release": {
+      "description": "Component whose GitHub releases receive the Latest label.",
+      "type": ["string", "null"]
+    },
+    "linked-groups": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "allOf": [
+        {
+          "additionalProperties": {
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        }
+      ],
+      "description": "Groups of components that always release together.",
+      "propertyNames": {
+        "pattern": "\\S"
+      },
+      "type": "object"
+    },
+    "lint-type-policy": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/LintTypePolicy"
+        }
+      ],
+      "default": "warn",
+      "description": "Lint severity for commit types outside the conventional list."
+    },
+    "maintenance-branches": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "allOf": [
+        {
+          "additionalProperties": {
+            "pattern": "^\\s*\\[\\s*(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\s*,\\s*(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\s*\\)\\s*$",
+            "type": "string"
+          }
+        }
+      ],
+      "description": "Map branch patterns to the version ranges they maintain.",
+      "propertyNames": {
+        "pattern": "\\S"
+      },
+      "type": "object"
+    },
+    "major-tag": {
+      "description": "Maintain a moving tag for the major version.",
+      "type": "boolean"
+    },
+    "notifications": {
+      "additionalProperties": {
+        "$ref": "#/definitions/NotificationService"
+      },
+      "description": "Notification service for each named destination.",
+      "propertyNames": {
+        "pattern": "^[a-z0-9_]+$"
+      },
+      "type": "object"
+    },
+    "prerelease-labels": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Pull request label that requests each prerelease channel.",
+      "propertyNames": {
+        "not": {
+          "anyOf": [
+            {
+              "enum": ["nightly", "snapshot"]
+            },
+            {
+              "pattern": "^0[0-9]+$"
+            }
+          ]
+        },
+        "pattern": "^[a-zA-Z0-9-]+$"
+      },
+      "type": ["object", "null"]
+    },
+    "publish": {
+      "additionalProperties": {
+        "$ref": "#/definitions/Registry"
+      },
+      "description": "Package registry for each released component.",
+      "type": "object"
+    },
+    "release-as": {
+      "description": "Explicit stable version for the next release.",
+      "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
+      "type": ["string", "null"]
+    },
+    "release-commands": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ReleaseCommands"
+        }
+      ],
+      "description": "Custom commands for release preparation and publication."
+    },
+    "release-comments": {
+      "description": "Comment on merged pull requests and their closed issues after publication.",
+      "type": "boolean"
+    },
+    "signoff": {
+      "description": "Identity for the Signed-off-by trailer on release commits.",
+      "pattern": "^(?![\\s\\S]*[\\x00-\\x1f\\x7f-\\x9f])(?:\\s*[^\\s<>][^<>]* <[^\\s<>@]+@[^\\s<>]+>)?$",
+      "type": ["string", "null"]
+    },
+    "tag-template": {
+      "default": null,
+      "description": "Release tag template containing exactly one {version} placeholder.",
+      "pattern": "^[^{}]*\\{version\\}[^{}]*$",
+      "type": ["string", "null"]
+    },
+    "trusted-publishing": {
+      "description": "Use trusted publishing for the configured package registries.",
+      "type": "boolean"
+    },
+    "type-bumps": {
+      "additionalProperties": {
+        "$ref": "#/definitions/Bump"
+      },
+      "description": "Release impact assigned to each commit type.",
+      "type": "object"
+    },
+    "verification": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/Verification"
+        }
+      ],
+      "description": "Tag signing and release artifact settings."
+    },
+    "version-drift-exclude": {
+      "description": "Repository-relative paths to omit from version drift reports.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "version-families": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "allOf": [
+        {
+          "additionalProperties": {
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        }
+      ],
+      "description": "Groups whose releasing members take the next shared version.",
+      "propertyNames": {
+        "pattern": "\\S"
+      },
+      "type": "object"
+    },
+    "version-files": {
+      "description": "Files and selectors to update with the release version.",
+      "items": {
+        "$ref": "#/definitions/VersionFile"
+      },
+      "type": "array"
+    },
+    "version-markers": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "description": "Literal version markers to update in each repository-relative file.",
+      "propertyNames": {
+        "minLength": 1
+      },
+      "type": "object"
+    },
+    "version-scheme": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/VersionScheme"
+        }
+      ],
+      "description": "Version numbering scheme for releases."
+    }
+  },
+  "title": "Settings",
+  "type": "object"
+}

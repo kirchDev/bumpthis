@@ -110,11 +110,14 @@ mod lifecycle {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("bumpthis.toml"),
-            r#"
+            format!(
+                r#"
 [release-commands.before-commit]
-argv = ["sh", "generate.sh"]
+argv = ["sh", "generate.sh", "{}"]
 paths = ["release.txt"]
 "#,
+                repo.0.join("command-ran").display()
+            ),
         )
         .unwrap();
         fs::write(
@@ -127,6 +130,7 @@ paths = ["release.txt"]
             r#"set -eu
 test -z "${GITHUB_TOKEN:-}"
 test "$BUMPTHIS_RELEASE_VERSIONS" = '{".":"0.1.0"}'
+touch "$1"
 cat CHANGELOG.md > release.txt
 "#,
         )
@@ -137,12 +141,15 @@ cat CHANGELOG.md > release.txt
         let preview = release_with(&repo, &path, &["--dry-run"]);
         assert!(preview.status.success(), "{preview:?}");
         assert!(String::from_utf8_lossy(&preview.stdout).contains("generate.sh"));
+        assert!(repo.run("next", &[]).status.success());
+        assert!(!repo.0.join("command-ran").exists());
         let out = release(&repo, &path);
         assert!(out.status.success(), "{out:?}");
         assert_eq!(
             repo.git(&["show", "bumpthis/release/main:release.txt"]),
             repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
         );
+        assert!(repo.0.join("command-ran").exists());
         assert!(!repo.0.join("release.txt").exists());
     }
 
