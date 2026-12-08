@@ -15,6 +15,7 @@ mod lint;
 mod next;
 mod notes;
 mod output;
+mod plugin;
 mod pr_preview;
 mod prediction;
 mod release;
@@ -45,6 +46,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Install or inspect pinned plugins.
+    Plugin(plugin::PluginArgs),
     /// Create a Markdown change file for one or more components.
     Changeset(changeset::Args),
     /// Calculate or publish the current GitHub pull request preview.
@@ -143,6 +146,9 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
         }
     };
     match cli.command {
+        Some(Command::Plugin(args)) => {
+            plugin::run(args, cli.json).unwrap_or_else(|e| failure("plugin", e, cli.json))
+        }
         Some(Command::Changeset(args)) => match changeset::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => failure("changeset", err, cli.json),
