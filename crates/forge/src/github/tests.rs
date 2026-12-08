@@ -576,3 +576,17 @@ fn preview_updates_its_bot_comment_and_rechecks_before_setting_status() {
         );
     }
 }
+
+#[test]
+fn a_concurrent_release_comment_publisher_skips_delivery() {
+    let hub = server(vec![Exchange(
+        "POST",
+        "/git/refs",
+        Some(json!({"ref":format!("refs/heads/bumpthis/comments/{SHA}"),"sha":SHA})),
+        422,
+        json!({}),
+    )]);
+    let result = crate::ReleaseComments::GitHub(&hub)
+        .with_lock(&ObjectId::new(SHA).unwrap(), || panic!("existing lock"));
+    assert!(matches!(result, Err(Error::Http(422))));
+}

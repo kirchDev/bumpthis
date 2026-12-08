@@ -431,6 +431,9 @@ struct RepositoryBranch {
 }
 
 impl crate::ReleasePulls for GitLab {
+    fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
+        Ok(crate::ReleaseComments::GitLab(self, self.project()?.id))
+    }
     fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
         Ok(crate::Discussion {
             api: &self.api,

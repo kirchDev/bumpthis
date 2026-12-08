@@ -71,6 +71,7 @@ pub struct Config {
     pub prerelease_labels: BTreeMap<String, String>,
     pub changelog: ChangelogOptions,
     pub verification: Verification,
+    pub release_comments: bool,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
     pub changelog_files: BTreeMap<String, String>,
@@ -117,6 +118,7 @@ impl Default for Config {
             major_tag: false,
             signoff: None,
             verification: Verification::default(),
+            release_comments: false,
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
             changelog_files: BTreeMap::new(),
@@ -218,6 +220,8 @@ pub(crate) struct Settings {
     verification: Verification,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     notifications: BTreeMap<String, NotificationService>,
+    #[serde(skip_serializing_if = "is_default")]
+    release_comments: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     publish: BTreeMap<String, Registry>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -334,6 +338,7 @@ impl Settings {
         Self {
             draft: config.draft,
             major_tag: config.major_tag,
+            release_comments: config.release_comments,
             signoff: config.signoff.clone(),
             comment_mention: (config.comment_mention != "/bumpthis")
                 .then(|| config.comment_mention.clone()),
@@ -451,6 +456,7 @@ impl Settings {
             changelog: self.changelog,
             verification: self.verification,
             notifications: self.notifications,
+            release_comments: self.release_comments,
             publish: self.publish,
             changelog_files: self.changelog_files,
             changelog_aggregation: self.changelog_aggregation,

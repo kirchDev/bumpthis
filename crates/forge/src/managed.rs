@@ -310,6 +310,12 @@ impl IntegratedRelease {
         Ok(())
     }
 
+    /// Select the verified preparation base for read-only component history queries.
+    pub fn select_preparation_base(&self) -> Result<(), Error> {
+        checked(git(self.path()).args(["update-ref", "--no-deref", "HEAD", self.parent.as_str()]))?;
+        Ok(())
+    }
+
     pub fn path(&self) -> &Path {
         &self.dir.0
     }

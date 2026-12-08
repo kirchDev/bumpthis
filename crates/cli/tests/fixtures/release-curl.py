@@ -63,6 +63,30 @@ if method == "POST":
     with (root / "writes").open("a") as log:
         print(path, file=log)
 
+if (root / "mock-comments").exists():
+    if url == "https://api.github.com/graphql":
+        if "viewer" in payload["query"]:
+            respond({"data": {"viewer": {"login": "release-bot"}}})
+        assert payload["variables"]["pr"] == 23
+        issue = {"number": 42, "closed": True, "repository": {"nameWithOwner": "org/repo"},
+                 "timelineItems": {"nodes": [{"closer": {"id": "pr23"}}]}}
+        refs = {"nodes": [issue], "pageInfo": {"hasNextPage": False}}
+        respond({"data": {"repository": {"pullRequest": {"id": "pr23", "closingIssuesReferences": refs}}}})
+    if path.startswith("/commits/") and "/pulls?" in path:
+        respond([{"number": 23, "title": "Add feature", "merged_at": "yesterday",
+                  "base": {"repo": {"full_name": "org/repo"}}}])
+    if path.startswith("/git/refs/heads/bumpthis/comments/") and method == "DELETE":
+        git("update-ref", "-d", path.removeprefix("/git/"))
+        respond({}, 204)
+    if path.startswith(("/issues/23/comments", "/issues/42/comments")):
+        file = root / ("comments-" + path.split("/")[2])
+        comments = json.loads(file.read_text()) if file.exists() else []
+        if method == "POST":
+            if path.startswith("/issues/42/") and (root / "fail-comment").exists():
+                respond({}, 503)
+            comments.append({"id": len(comments) + 1, "user": {"login": "release-bot"}, **payload})
+            file.write_text(json.dumps(comments))
+        respond(comments)
 if path.startswith("/issues/") and "/comments?" in path:
     respond([])
 if path.startswith("/issues/") and path.removeprefix("/issues/").isdigit():

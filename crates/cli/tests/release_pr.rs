@@ -1249,6 +1249,55 @@ notifications = { team = "slack" }"#,
         }
     }
 
+    #[test]
+    fn release_comments_are_opt_in_and_reruns_fill_only_missing_items() {
+        for enabled in [false, true] {
+            let settings = if enabled {
+                "release-comments = true"
+            } else {
+                ""
+            };
+            let (repo, path, merged) = merged_packages(MergeMethod::Squash, settings);
+            fs::write(repo.0.join("mock-comments"), "").unwrap();
+            fs::write(repo.0.join("fail-comment"), "").unwrap();
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            let pull = repo.0.join("comments-23");
+            let issue = repo.0.join("comments-42");
+            if !enabled {
+                assert!(!pull.exists() && !issue.exists());
+                continue;
+            }
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("Issue(42)"),
+                "{out:?}"
+            );
+            let comments: Vec<Value> = serde_json::from_slice(&fs::read(&pull).unwrap()).unwrap();
+            assert_eq!(comments.len(), 1);
+            let body = comments[0]["body"].as_str().unwrap();
+            for (name, tag) in [("cli", "v0.1.0"), ("lib", "lib-v0.1.0")] {
+                assert!(
+                    body.contains(&format!(
+                        "{name} v0.1.0 — https://github.com/org/repo/releases/tag/{tag}"
+                    )),
+                    "{body}"
+                );
+            }
+            assert!(body.contains(merged["merge_commit_sha"].as_str().unwrap()));
+            assert!(!issue.exists());
+            let mut imitation = comments[0].clone();
+            imitation["user"]["login"] = json!("someone-else");
+            fs::write(&issue, json!([imitation]).to_string()).unwrap();
+            fs::remove_file(repo.0.join("fail-comment")).unwrap();
+            assert!(publish(&repo, &path).status.success());
+            let again: Vec<Value> = serde_json::from_slice(&fs::read(pull).unwrap()).unwrap();
+            assert_eq!(again, comments);
+            let issues: Vec<Value> = serde_json::from_slice(&fs::read(issue).unwrap()).unwrap();
+            assert_eq!(issues.len(), 2);
+            assert_eq!(issues[1]["body"], body);
+        }
+    }
+
     fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {
         fs::rename(repo.0.join("bin/curl"), repo.0.join("bin/forge-curl")).unwrap();
         executable(repo, "curl", include_str!("fixtures/notification-curl.py"));
