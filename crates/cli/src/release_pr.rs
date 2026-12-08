@@ -243,6 +243,11 @@ pub(crate) fn reconcile(
             Capability::PullRequestMetadata,
         ])
         .map_err(forge_error)?;
+    if promote.is_some() && client.bitbucket_cloud().is_some() {
+        return Err(forge_error(Error::Invalid(
+            "Bitbucket Cloud releases do not support promotion.",
+        )));
+    }
     let remote = client.git_remote().map_err(forge_error)?;
     let date = match args.date {
         Some(date) => date,

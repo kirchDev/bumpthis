@@ -45,6 +45,17 @@ if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("htt
 
 method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
+if url.startswith("https://api.bitbucket.org/"):
+    assert method == "GET" and url.endswith("/repositories/org/repo/pullrequests/17")
+    pr = json.loads((root / "pull.json").read_text())
+    def branch(side):
+        return {"repository": pr[side]["repo"], "branch": {"name": pr[side]["ref"]}}
+    print(json.dumps({
+        "id": pr["number"], "state": "MERGED", "title": pr["title"], "description": pr["body"],
+        "source": {**branch("head"), "commit": {"hash": pr["head"]["sha"]}},
+        "destination": branch("base"), "merge_commit": {"hash": pr["merge_commit_sha"]},
+    }), end="\n200")
+    sys.exit(0)
 gitea = url.startswith("https://codeberg.org/")
 gitea_download = "https://codeberg.org/org/repo/releases/download/lib@0.1.0/"
 if gitea and "--form" in sys.argv:

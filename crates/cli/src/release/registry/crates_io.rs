@@ -1,7 +1,12 @@
 use super::{Diagnostic, Package, Path};
 use std::process::Command;
 
-pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+pub(super) fn publish(
+    pkg: &Package,
+    dir: &Path,
+    artifacts: &Path,
+    create: bool,
+) -> Result<(), Diagnostic> {
     let name = &pkg.name;
     let version = pkg.version.as_str();
     if name.is_empty()
@@ -81,7 +86,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
             _ => Err(pkg.error("crates.io version lookup failed.")),
         }
     };
-    pkg.reconcile(checksum, lookup, || {
+    pkg.reconcile(checksum, create, lookup, || {
         let mut upload = cargo("publish");
         if pkg.oidc {
             let (_, status) = get(&format!("https://crates.io/api/v1/crates/{name}"))?;

@@ -112,11 +112,12 @@ impl Package {
     fn reconcile(
         &self,
         expected: &str,
+        create: bool,
         lookup: impl Fn() -> Result<Option<String>, Diagnostic>,
         upload: impl FnOnce() -> Result<(), Diagnostic>,
     ) -> Result<(), Diagnostic> {
         let mut stored = lookup()?;
-        if stored.is_none() {
+        if create && stored.is_none() {
             // A failed response may still have committed the upload. The registry decides.
             let result = upload();
             stored = lookup()?;
@@ -134,7 +135,11 @@ impl Package {
     }
 }
 
-pub(super) fn publish(repo: &IntegratedRelease, packages: &[Package]) -> Result<(), Diagnostic> {
+pub(super) fn publish(
+    repo: &IntegratedRelease,
+    packages: &[Package],
+    create: bool,
+) -> Result<(), Diagnostic> {
     if packages.is_empty() {
         return Ok(());
     }
@@ -151,8 +156,8 @@ pub(super) fn publish_checkout(root: &Path, packages: &[Package]) -> Result<(), 
     for pkg in packages {
         let dir = root.join(&pkg.dir);
         match pkg.registry {
-            Registry::CratesIo => crates_io::publish(pkg, &dir, &artifacts)?,
-            Registry::Npm => npm::publish(pkg, &dir, &artifacts)?,
+            Registry::CratesIo => crates_io::publish(pkg, &dir, &artifacts, create)?,
+            Registry::Npm => npm::publish(pkg, &dir, &artifacts, create)?,
         }
     }
     Ok(())
