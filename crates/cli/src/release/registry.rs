@@ -17,7 +17,7 @@ use std::{
 pub(super) struct Package {
     dir: PathBuf,
     registry: Registry,
-    trusted: bool,
+    oidc: bool,
     name: String,
     version: ReleaseVersion,
 }
@@ -62,7 +62,7 @@ pub(super) fn plan(
         ordered.push(Package {
             dir: Path::new(&manifest).parent().unwrap().to_owned(),
             registry,
-            trusted: config.trusted_publishing,
+            oidc: config.trusted_publishing,
             name: package_name(&manifest, source)?,
             version,
         });

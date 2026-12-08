@@ -83,7 +83,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
     };
     pkg.reconcile(checksum, lookup, || {
         let mut upload = cargo("publish");
-        if pkg.trusted {
+        if pkg.oidc {
             let (_, status) = get(&format!("https://crates.io/api/v1/crates/{name}"))?;
             match status.as_str() {
                 "200" => (),

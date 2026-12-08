@@ -87,13 +87,13 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
             registry_args.push(format!("--{key}={registry}"));
         }
     }
-    if pkg.trusted {
+    if pkg.oidc {
         check_registry(pkg, dir, config, &registry_args)?;
         registry_args = vec![format!("--registry={NPM_REGISTRY}")];
     }
     let registry_command = |action: &str| {
         let mut cmd = npm(action);
-        if pkg.trusted {
+        if pkg.oidc {
             // npm can fall back to a configured token after an OIDC rejection.
             // Use an empty project prefix and separate, absent config files.
             cmd.current_dir(artifacts)
@@ -141,7 +141,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
         if !response.status.success() {
             return match record.pointer("/error/code").and_then(|v| v.as_str()) {
                 Some("E404") => Ok(None),
-                Some("E401" | "E403") if pkg.trusted => Err(pkg.error(UNREADABLE_PACKAGE)),
+                Some("E401" | "E403") if pkg.oidc => Err(pkg.error(UNREADABLE_PACKAGE)),
                 _ => Err(pkg.error("npm registry lookup failed.")),
             };
         }
@@ -155,7 +155,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
             .ok_or_else(|| pkg.error("Missing npm registry integrity."))
     };
     pkg.reconcile(&pack.integrity, lookup, || {
-        if pkg.trusted {
+        if pkg.oidc {
             let version = pkg.checked(&mut registry_command("--version"))?;
             let minimum = StableVersion::parse("11.5.1").unwrap();
             if !std::str::from_utf8(&version)
@@ -193,7 +193,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
             upload.arg(format!("--tag={}", channel.as_str()));
         }
         pkg.checked(&mut upload).map_err(|err| {
-            if pkg.trusted {
+            if pkg.oidc {
                 pkg.error(&format!("npm publish failed. {}", super::trusted::SETUP))
             } else {
                 err
