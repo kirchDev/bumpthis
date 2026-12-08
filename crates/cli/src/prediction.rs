@@ -477,6 +477,9 @@ impl Prediction {
                     )
             })
             .map(|c| c.id.as_str())
+            // The checker builds the whole snapshot. Its inputs may live outside
+            // this component, for example a shared file loaded with include!().
+            .chain(self.api_evidence.iter().map(|api| api.checked.as_str()))
             .chain(upstream.into_iter().flatten().map(String::as_str))
     }
 

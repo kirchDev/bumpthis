@@ -158,6 +158,88 @@ mod lifecycle {
     }
 
     #[test]
+    fn checked_candidate_keeps_accepted_summary_and_promotes_api_evidence_after_squash() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum=true").unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join("src")).unwrap();
+        fs::write(repo.0.join("src/lib.rs"), "pub fn old() {}").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: expose function");
+        repo.git(&["tag", "v1.0.0"]);
+        let baseline = repo.git(&["rev-parse", "HEAD"]);
+        fs::write(repo.0.join("src/lib.rs"), "").unwrap();
+        repo.git(&["add", "src"]);
+        repo.commit("feat: replace old function");
+        let target = repo.git(&["rev-parse", "HEAD"]);
+        let path = mock_forge(&repo);
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\necho '--- failure function_missing: removed ---'\nexit 100\n",
+        );
+        let preview = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args(["changelog", "--check-api", "--prerelease", "rc"])
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(preview.status.success(), "{preview:?}");
+        let canonical = String::from_utf8(preview.stdout).unwrap();
+        let marker = "\n> **Generated summary:** Removes the old function.\n";
+        fs::write(
+            repo.0.join("accepted.md"),
+            canonical.replacen('\n', &format!("\n{marker}"), 1),
+        )
+        .unwrap();
+        let head = "bumpthis/release/main";
+        let initial = release_with(
+            &repo,
+            &path,
+            &["--prerelease", "rc", "--accept-summary", "accepted.md"],
+        );
+        assert!(initial.status.success(), "{initial:?}");
+        let prepared = repo.git(&["rev-parse", head]);
+        let refresh = release_with(&repo, &path, &["--prerelease", "rc"]);
+        assert!(refresh.status.success(), "{refresh:?}");
+        assert_eq!(repo.git(&["rev-parse", head]), prepared);
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+                .contains(marker)
+        );
+
+        repo.git(&["merge", "--squash", head]);
+        repo.commit("chore: merge candidate");
+        let pull = json!({
+            "number":17,"title":"chore: release main","body":"Managed by bumpthis for main.",
+            "state":"closed","merged_at":"2026-02-04","merge_commit_sha":repo.git(&["rev-parse","HEAD"]),
+            "head":{"ref":head,"sha":prepared,"repo":{"full_name":"org/repo"}},
+            "base":{"ref":"main","repo":{"full_name":"org/repo"}}
+        });
+        fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let published = publish(&repo, &path);
+        assert!(published.status.success(), "{published:?}");
+        let promotion = release_with(&repo, &path, &["--promote", "17"]);
+        assert!(promotion.status.success(), "{promotion:?}");
+        repo.git(&["checkout", head]);
+        let explain = repo.run("explain", &[]);
+        let explanation = String::from_utf8(explain.stdout).unwrap();
+        for fact in [
+            baseline.as_str(),
+            target.as_str(),
+            "requires major",
+            "function_missing",
+        ] {
+            assert!(explanation.contains(fact), "{explanation}");
+        }
+    }
+
+    #[test]
     fn version_file_drift_warns_and_opens_the_release_pr() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(repo.0.join("bumpthis.toml"), "").unwrap();

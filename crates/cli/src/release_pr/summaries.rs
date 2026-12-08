@@ -62,19 +62,31 @@ impl Summaries {
         path: &str,
         preview: Option<&str>,
         version: &str,
-        date_format: Option<&str>,
+        prediction: &crate::prediction::Prediction,
         markdown: &mut String,
     ) -> Result<(), Diagnostic> {
-        let (heading, entries) = markdown.split_once('\n').expect("dated release heading");
+        let notes_len = markdown.len();
+        if let Some(api) = &prediction.api_evidence {
+            markdown.push_str(&format!("\n{api}\n"));
+        }
+        // A new acceptance was reviewed against the changelog preview. A frozen
+        // acceptance was reviewed and stored with the release's API evidence.
+        let expected = if preview.is_some() {
+            &markdown[..notes_len]
+        } else {
+            markdown.as_str()
+        };
+        let (heading, entries) = expected.split_once('\n').expect("dated release heading");
         let text = if let Some(preview) = preview {
-            let matches_version = |heading: &str| match date_format {
-                None => heading == format!("# {version}"),
-                Some(format) => heading
-                    .strip_prefix(&format!("# {version} ("))
-                    .and_then(|h| h.strip_suffix(')'))
-                    .and_then(|date| bumpthis_config::changelog::read_date(date, format))
-                    .is_some(),
-            };
+            let matches_version =
+                |heading: &str| match prediction.changelog.changelog_date_format.as_deref() {
+                    None => heading == format!("# {version}"),
+                    Some(format) => heading
+                        .strip_prefix(&format!("# {version} ("))
+                        .and_then(|h| h.strip_suffix(')'))
+                        .and_then(|date| bumpthis_config::changelog::read_date(date, format))
+                        .is_some(),
+                };
             let summary = preview.split_once('\n')
                 .filter(|(heading, _)| matches_version(heading))
                 .and_then(|(_, body)| summary::matching_paragraph(body, entries))

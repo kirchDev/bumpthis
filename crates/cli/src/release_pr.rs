@@ -288,6 +288,7 @@ pub(crate) fn reconcile(
                 &date,
                 Some(&args.workspace_owner),
             )?;
+            commands.instructions.api_checks = promotion.api_checks;
             ((promotion.edits, promotion.pull_notes), promotion.signoff)
         } else {
             let mut plan = plan::Plan::load(

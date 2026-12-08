@@ -280,6 +280,8 @@ fn managed_parent(
 }
 
 pub struct IntegratedRelease {
+    /// API decisions from the verified managed head, including squash integrations.
+    pub api_checks: BTreeMap<String, String>,
     dir: ScratchRepository,
     pub parent: ObjectId,
     pub commit: ObjectId,
@@ -360,7 +362,7 @@ impl GitRemote<'_> {
             &format!("{}:refs/heads/target", branch_ref(base)),
             pull.head.as_str(),
         ]))?;
-        let (parent, promotion, _) = managed_parent(self, root, base, &pull.head)?;
+        let (parent, promotion, instructions) = managed_parent(self, root, base, &pull.head)?;
         let integrated = pull.integrated.as_str();
         let prior = format!("{integrated}^1");
         // The integration must be on the target's first-parent line, even if its tip advanced.
@@ -398,6 +400,7 @@ impl GitRemote<'_> {
             ));
         }
         Ok(IntegratedRelease {
+            api_checks: instructions.api_checks,
             dir,
             parent,
             commit: pull.integrated.clone(),

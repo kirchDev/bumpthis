@@ -280,12 +280,9 @@ pub(super) fn edits(
             path,
             accepted.get(&name).copied(),
             version.as_str(),
-            prediction.changelog.changelog_date_format.as_deref(),
+            &prediction,
             &mut section,
         )?;
-        if let Some(api) = &prediction.api_evidence {
-            section.push_str(&format!("\n{api}\n"));
-        }
         pull_notes.push(pull_section(&config, &name, &section));
         notes.entry(path).or_default().push(section);
     }

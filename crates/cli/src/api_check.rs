@@ -10,7 +10,7 @@ use crate::{prediction::Prediction, repository::RepositoryArgs};
 
 pub struct Evidence {
     baseline: String,
-    checked: String,
+    pub checked: String,
     pub required: Bump,
     change: String,
 }

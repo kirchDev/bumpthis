@@ -311,7 +311,12 @@ fn api_minimum_precedes_dependents_and_shared_versions() {
         "[package]\nname='lib'\nversion='1.0.0'",
     )
     .unwrap();
-    fs::write(repo.0.join("lib/src/lib.rs"), "pub fn old() {}").unwrap();
+    fs::write(
+        repo.0.join("lib/src/lib.rs"),
+        r#"include!("../../api.rs");"#,
+    )
+    .unwrap();
+    fs::write(repo.0.join("api.rs"), "pub fn old() {}\npub fn shared() {}").unwrap();
     fs::write(
         repo.0.join("app/Cargo.toml"),
         "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nlib={path='../lib',version='1'}",
@@ -323,8 +328,8 @@ fn api_minimum_precedes_dependents_and_shared_versions() {
     for name in ["app", "lib"] {
         repo.git(&["tag", &format!("{name}-v1.0.0")]);
     }
-    fs::write(repo.0.join("lib/src/lib.rs"), "").unwrap();
-    repo.git(&["add", "lib/src/lib.rs"]);
+    fs::write(repo.0.join("api.rs"), "pub fn shared() {}").unwrap();
+    repo.git(&["add", "api.rs"]);
     repo.commit("chore: remove function");
     let checker = repo.0.join("cargo-semver-checks");
     fs::write(&checker, "#!/bin/sh\nexit 100\n").unwrap();
@@ -356,6 +361,24 @@ fn api_minimum_precedes_dependents_and_shared_versions() {
     }
     let explain = run(&["explain", "--component", "lib", "--check-api"]);
     assert_eq!(explain["data"]["apiCheck"]["required"], "major");
+    let candidate = || {
+        run(&[
+            "next",
+            "--component",
+            "lib",
+            "--check-api",
+            "--prerelease",
+            "rc",
+        ])["data"]["nextVersion"]
+            .clone()
+    };
+    assert_eq!(candidate(), "2.0.0-rc.1");
+    repo.git(&["tag", "lib-v2.0.0-rc.1"]);
+    assert_eq!(candidate(), "2.0.0-rc.1");
+    fs::write(repo.0.join("api.rs"), "").unwrap();
+    repo.git(&["add", "api.rs"]);
+    repo.commit("chore: remove remaining shared function");
+    assert_eq!(candidate(), "2.0.0-rc.2");
     let line = run(&[
         "next",
         "--component",
