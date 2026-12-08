@@ -3,12 +3,32 @@
 import base64
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
-args = sys.argv[1:]
+args = [arg for arg in sys.argv[1:] if not arg.startswith("--prefix=")]
+trusted = "--registry=https://registry.npmjs.org/" in args
+if args[0] == "config":
+    assert args[1:3] == ["get", "registry"]
+    print("https://registry.npmjs.org/")
+    sys.exit(0)
+if args[0] == "--version":
+    print("11.5.1")
+    sys.exit(0)
+if trusted:
+    assert "NODE_AUTH_TOKEN" not in os.environ
+    assert Path(os.environ["NPM_CONFIG_USERCONFIG"]).parent == Path.cwd()
+    assert f"--prefix={Path.cwd()}" in sys.argv
+    if args[0] == "publish":
+        assert os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] == "fixture-identity"
+        if (root / "reject-identity").exists():
+            sys.exit(1)
+    if args[:2] == ["view", "lib"]:
+        print('"lib"')
+        sys.exit(0)
 def integrity(blob):
     return "sha512-" + base64.b64encode(hashlib.sha512(blob).digest()).decode()
 
@@ -26,7 +46,7 @@ if args[0] == "pack":
     (Path(args[args.index("--pack-destination") + 1]) / filename).write_bytes(data)
     print(json.dumps([{**package, "filename": filename, "integrity": integrity(data)}]))
 elif args[0] == "view":
-    assert "--registry=https://registry.invalid/" in args
+    assert trusted or "--registry=https://registry.invalid/" in args
     name, version = args[1].rsplit("@", 1)
     record = record_path(name, version)
     if not record.exists():
@@ -34,7 +54,7 @@ elif args[0] == "view":
         sys.exit(1)
     print(record.read_text())
 elif args[0] == "publish":
-    assert "--registry=https://registry.invalid/" in args
+    assert trusted or "--registry=https://registry.invalid/" in args
     blob = next(Path(arg) for arg in args if arg.endswith(".tgz")).read_bytes()
     pkg = json.loads(blob)
     name = pkg["name"]

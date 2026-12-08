@@ -10,6 +10,30 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit, parse_qs
 
 root = Path(__file__).resolve().parent.parent
+url = sys.argv[sys.argv.index("--url") + 1]
+if url == "https://actions.invalid/token?job=1&audience=crates.io":
+    assert 'Authorization: Bearer fixture-identity' in sys.stdin.read()
+    print('{"value":"fixture-jwt"}')
+    print(200, end="")
+    sys.exit(0)
+if url == "https://crates.io/api/v1/trusted_publishing/tokens":
+    method = sys.argv[sys.argv.index("--request") + 1]
+    config = sys.stdin.read()
+    with (root / "token-requests").open("a") as log:
+        if method == "POST":
+            assert "fixture-jwt" in config
+            print("exchange", file=log)
+            print('{"token":"temporary"}')
+            print(200, end="")
+        else:
+            assert method == "DELETE" and "Bearer temporary" in config
+            print("revoke", file=log)
+            print("\n503", end="")
+    sys.exit(0)
+if url == "https://crates.io/api/v1/crates/fixture-crate":
+    print("{}")
+    print(404 if (root / "first-publication").exists() else 200, end="")
+    sys.exit(0)
 if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("https://crates.io/"):
     assert sys.argv[sys.argv.index("--url") + 1] == "https://crates.io/api/v1/crates/fixture-crate/0.1.0"
     record = root / "crate-record"

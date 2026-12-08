@@ -15,6 +15,11 @@ if args[0] == "package":
     os.environ["PATH"] = os.environ["PATH"].split(os.pathsep, 1)[1]
     os.execvp("cargo", ["cargo", *args])
 assert args[0] == "publish"
+if (root / "fixture-identity").exists():
+    assert os.environ["BUMPTHIS_CRATES_IO_TOKEN"] == "temporary"
+    assert "CARGO_REGISTRY_TOKEN" not in os.environ
+    assert "temporary" not in args
+    assert args[args.index("--config") + 1] == 'registry.credential-provider="cargo:token-from-stdout printenv BUMPTHIS_CRATES_IO_TOKEN"'
 archive = Path(args[args.index("--target-dir") + 1]) / "package/fixture-crate-0.1.0.crate"
 with tarfile.open(archive) as crate:
     vcs = json.load(crate.extractfile("fixture-crate-0.1.0/.cargo_vcs_info.json"))
