@@ -1,4 +1,4 @@
-//! Only a verified OpenPGP tag object may be sent to the remote.
+//! Create and verify annotated release tags, with optional OpenPGP signing.
 use super::{GitRemote, IntegratedRelease, checked, git};
 use crate::{Error, ObjectId, Tag};
 use std::{env, path::Path, process::Command};
@@ -15,7 +15,12 @@ fn openpgp(dir: &Path) -> Command {
     cmd
 }
 
-fn verify(repo: &IntegratedRelease, tag: &Tag, object: &ObjectId, key: &str) -> Result<(), Error> {
+fn verify(
+    repo: &IntegratedRelease,
+    tag: &Tag,
+    object: &ObjectId,
+    key: Option<&str>,
+) -> Result<(), Error> {
     let dir = repo.path();
     let header = checked(git(dir).args(["cat-file", "tag", object.as_str()]))?;
     if !header.starts_with(&format!(
@@ -23,8 +28,11 @@ fn verify(repo: &IntegratedRelease, tag: &Tag, object: &ObjectId, key: &str) -> 
         repo.commit.as_str(),
         tag.as_str()
     )) {
-        return Err(Error::Invalid("Signed tag name or release commit differs"));
+        return Err(Error::Invalid("Tag name or release commit differs"));
     }
+    let Some(key) = key else {
+        return Ok(());
+    };
     let out = openpgp(dir)
         .args(["verify-tag", "--raw", object.as_str()])
         .output()
@@ -55,6 +63,15 @@ fn verify(repo: &IntegratedRelease, tag: &Tag, object: &ObjectId, key: &str) -> 
 }
 
 impl IntegratedRelease {
+    /// Check the fetched annotated tag's name and target without running a signer.
+    pub fn inspect_annotated_tag(&self, tag: &Tag) -> Result<bool, Error> {
+        let Some(object) = self.tag_object(tag)? else {
+            return Ok(false);
+        };
+        verify(self, tag, &ObjectId::new(&object)?, None)?;
+        Ok(true)
+    }
+
     /// Inspect the fetched tag without invoking the signature verifier.
     pub fn check_signature_present(&self, tag: &Tag) -> Result<(), Error> {
         if let Some(object) = self.tag_object(tag)? {
@@ -107,7 +124,20 @@ impl GitRemote<'_> {
         key: &str,
         create: bool,
     ) -> Result<(), Error> {
-        if !matches!(key.len(), 40 | 64) || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        self.annotated_tag(repo, tag, Some(key), create).map(|_| ())
+    }
+
+    /// Return true only when this push created the verified remote tag.
+    pub fn annotated_tag(
+        &self,
+        repo: &IntegratedRelease,
+        tag: &Tag,
+        key: Option<&str>,
+        create: bool,
+    ) -> Result<bool, Error> {
+        if key.is_some_and(|key| {
+            !matches!(key.len(), 40 | 64) || !key.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
             return Err(Error::Invalid(
                 "Set BUMPTHIS_OPENPGP_FINGERPRINT to a full OpenPGP fingerprint",
             ));
@@ -131,34 +161,36 @@ impl GitRemote<'_> {
             }
             ObjectId::new(id).map(Some)
         };
+        let mut created = false;
         let mut object = lookup()?;
         if object.is_none() && create {
-            checked(openpgp(dir).args([
-                "tag",
-                "-s",
-                "-u",
-                key,
-                "-m",
-                tag.as_str(),
-                "--",
-                tag.as_str(),
-                repo.commit.as_str(),
-            ]))?;
+            let mut command = openpgp(dir);
+            command.arg("tag");
+            if let Some(key) = key {
+                command.args(["-s", "-u", key]);
+            } else {
+                command.arg("-a");
+            }
+            checked(command.args(["-m", tag.as_str(), "--", tag.as_str(), repo.commit.as_str()]))?;
             let local = checked(git(dir).args(["rev-parse", &name]))?;
             let local = ObjectId::new(local.trim_end())?;
             verify(repo, tag, &local, key)?;
             // No force. A racing publisher's object must pass the same checks.
             let pushed = checked(self.git(dir).args([
                 "push",
+                "--porcelain",
                 &self.url,
                 &format!("{}:{name}", local.as_str()),
             ]));
+            created = pushed
+                .as_ref()
+                .is_ok_and(|out| out.lines().any(|line| line.starts_with("*\t")));
             object = lookup()?;
             if object.is_none() {
                 pushed?;
             }
         }
-        let object = object.ok_or(Error::Invalid("Required signed tag is missing"))?;
+        let object = object.ok_or(Error::Invalid("Required annotated tag is missing"))?;
         checked(self.git(dir).args([
             "fetch",
             "--no-tags",
@@ -168,8 +200,8 @@ impl GitRemote<'_> {
         ]))?;
         verify(repo, tag, &object, key)?;
         if lookup()?.as_ref() != Some(&object) {
-            return Err(Error::Invalid("Signed tag changed during verification"));
+            return Err(Error::Invalid("Tag changed during verification"));
         }
-        Ok(())
+        Ok(created)
     }
 }

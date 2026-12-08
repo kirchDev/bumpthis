@@ -143,6 +143,38 @@ impl Package {
         );
     }
 
+    pub(super) fn preview_verification(
+        &self,
+        repo: &IntegratedRelease,
+        plan: &mut crate::dry_run::Plan,
+    ) {
+        use crate::dry_run::State;
+        let action = format!(
+            "Verify published package {}@{}",
+            self.name,
+            self.version.as_str()
+        );
+        let present = match &self.registry {
+            Destination::CratesIo => crates_io::lookup(self).map(|record| Some(record.is_some())),
+            Destination::Npm(args) => (|| {
+                npm::validate(self)?;
+                let args = args.as_ref().map_err(|why| self.error(why))?;
+                if self.oidc && npm::registry_is_verifiable(self, repo, args)? {
+                    return npm::published_version(self).map(Some);
+                }
+                Ok(None)
+            })(),
+        };
+        match present {
+            Ok(Some(false)) => plan.add(State::Blocked, format!("{action}: version is missing")),
+            Err(err) => plan.add(State::Blocked, format!("{action}: {}", err.message)),
+            _ => plan.add(
+                State::NotVerifiable,
+                format!("{action}: compare integrity after packaging"),
+            ),
+        }
+    }
+
     fn preview_trusted(
         &self,
         repo: &IntegratedRelease,
@@ -248,11 +280,12 @@ impl Package {
     fn reconcile(
         &self,
         expected: &str,
+        create: bool,
         lookup: impl Fn() -> Result<Option<String>, Diagnostic>,
         upload: impl FnOnce() -> Result<(), Diagnostic>,
     ) -> Result<(), Diagnostic> {
         let mut stored = lookup()?;
-        if stored.is_none() {
+        if create && stored.is_none() {
             // A failed response may still have committed the upload. The registry decides.
             let result = upload();
             stored = lookup()?;
@@ -270,7 +303,11 @@ impl Package {
     }
 }
 
-pub(super) fn publish(repo: &IntegratedRelease, packages: &[Package]) -> Result<(), Diagnostic> {
+pub(super) fn publish(
+    repo: &IntegratedRelease,
+    packages: &[Package],
+    create: bool,
+) -> Result<(), Diagnostic> {
     if packages.is_empty() {
         return Ok(());
     }
@@ -280,12 +317,13 @@ pub(super) fn publish(repo: &IntegratedRelease, packages: &[Package]) -> Result<
     for pkg in packages {
         let dir = repo.path().join(&pkg.dir);
         match &pkg.registry {
-            Destination::CratesIo => crates_io::publish(pkg, &dir, &artifacts)?,
+            Destination::CratesIo => crates_io::publish(pkg, &dir, &artifacts, create)?,
             Destination::Npm(args) => npm::publish(
                 pkg,
                 &dir,
                 &artifacts,
                 args.as_ref().map_err(|why| pkg.error(why))?,
+                create,
             )?,
         }
     }

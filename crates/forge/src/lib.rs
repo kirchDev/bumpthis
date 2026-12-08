@@ -272,6 +272,9 @@ pub trait ReleasePulls: Forge {
     fn discussion(&self, _number: u64) -> Result<Discussion<'_>, Error> {
         Err(Error::Unsupported(Capability::PullRequestMetadata))
     }
+    fn bitbucket_cloud(&self) -> Option<&BitbucketCloud> {
+        None
+    }
     fn package_registry(&self) -> Option<&GitLab> {
         None
     }

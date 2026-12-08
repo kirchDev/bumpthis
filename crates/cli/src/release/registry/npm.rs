@@ -76,6 +76,7 @@ pub(super) fn publish(
     dir: &Path,
     artifacts: &Path,
     registry_args: &[String],
+    create: bool,
 ) -> Result<(), Diagnostic> {
     validate(pkg)?;
     let npm = |action: &str| {
@@ -185,7 +186,7 @@ pub(super) fn publish(
             .map(|v| Some(v.to_owned()))
             .ok_or_else(|| pkg.error("Missing npm registry integrity."))
     };
-    pkg.reconcile(&pack.integrity, lookup, || {
+    pkg.reconcile(&pack.integrity, create, lookup, || {
         if pkg.oidc {
             let version = pkg.checked(&mut registry_command("--version"))?;
             let minimum = StableVersion::parse("11.5.1").unwrap();
