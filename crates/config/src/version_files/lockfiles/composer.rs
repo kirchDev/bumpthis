@@ -92,7 +92,9 @@ pub(super) fn update(
                         let consumer = std::path::Path::new(lock).with_file_name("composer.json");
                         return Err(format!(
                             "{} requires {name} {spec}, incompatible with {}.",
-                            consumer.display(),
+                            consumer
+                                .to_string_lossy()
+                                .replace(std::path::MAIN_SEPARATOR, "/"),
                             release.new
                         ));
                     }
