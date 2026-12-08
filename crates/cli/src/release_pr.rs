@@ -372,6 +372,7 @@ pub(crate) fn reconcile(
                 Some(&args.workspace_owner),
                 preview.as_deref_mut(),
             )?;
+            commands.instructions.api_checks = promotion.api_checks;
             ((promotion.edits, promotion.pull_notes), promotion.signoff)
         } else {
             let mut plan = plan::Plan::load(
@@ -394,6 +395,16 @@ pub(crate) fn reconcile(
                 match observe(snapshot.previous.as_ref())? {
                     PullObservation::Current(current) if current == pull => (),
                     _ => continue,
+                }
+            }
+            for (name, prediction) in &plan.predictions {
+                if let (Some(api), Some(version)) =
+                    (&prediction.api_evidence, prediction.version_text())
+                {
+                    commands
+                        .instructions
+                        .api_checks
+                        .insert(name.clone(), format!("Prepared {name} {version}. {api}"));
                 }
             }
             let signoff = plan.config.signoff.clone();

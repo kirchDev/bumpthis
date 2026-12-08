@@ -6,9 +6,6 @@ use crate::prediction::{ForecastArgs, predict, predict_with_config};
 pub struct Args {
     #[command(flatten)]
     forecast: ForecastArgs,
-    /// Compare the committed Rust library API with its last release.
-    #[arg(long)]
-    check_api: bool,
     /// Write prediction variables for the selected CI runner.
     #[arg(long, value_enum)]
     ci_output: Option<crate::ci_output::Provider>,
@@ -19,8 +16,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     if let Some(provider) = args.ci_output {
         provider.write(&prediction)?;
     }
-    let check = args
-        .check_api
+    let check = (args.forecast.build.check_api && prediction.api_evidence.is_none())
         .then(|| crate::api_check::compare(&args.forecast.repository, &prediction, &config));
     if json {
         let mut data = prediction.json_summary();

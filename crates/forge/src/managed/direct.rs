@@ -71,19 +71,22 @@ impl GitRemote<'_> {
 impl ReleaseSnapshot {
     /// Build a local view of the prepared commit so publication can validate the plan before push.
     pub fn direct_plan(&self, commit: ObjectId) -> Result<IntegratedRelease, Error> {
-        let parent = super::checked(super::git(self.path()).args([
+        let info = super::checked(super::git(self.path()).args([
             "show",
             "-s",
-            "--format=%P",
+            "--format=%P%n%B",
             commit.as_str(),
         ]))?;
-        if parent.trim_end() != self.target.as_str() {
+        let (parent, message) = info.split_once('\n').ok_or(Error::InvalidResponse)?;
+        let instructions = super::Instructions::from_message(message);
+        if !instructions.direct || parent != self.target.as_str() {
             return Err(Error::Invalid(
                 "Direct commit must fast-forward the captured target",
             ));
         }
         Ok(IntegratedRelease {
             dir: self.dir.clone(),
+            api_checks: instructions.api_checks,
             parent: self.target.clone(),
             commit,
             promotion: None,

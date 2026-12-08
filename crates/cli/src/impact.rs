@@ -1,6 +1,6 @@
 use bumpthis_config::Config;
 use bumpthis_core::{Bump, ChangeImpact, Diagnostic, StableVersion, pending_releases};
-use bumpthis_git::{ProposedChange, ReleaseState, TagFormat, VersionLine};
+use bumpthis_git::{ComponentHistory, ProposedChange, ReleaseState, TagFormat, VersionLine};
 use bumpthis_mcp::ImpactRequest;
 use serde_json::{Value, json};
 use std::{
@@ -108,7 +108,10 @@ pub(crate) fn preview(
     let mut before = BTreeSet::new();
     let mut after = BTreeSet::new();
     let mut proposal = BTreeSet::new();
-    let proposals = affected_history(args, config, message, paths, line.as_ref())?;
+    let mut history = component_history(&args.path, config)?;
+    let is_correction = bumpthis_core::overrides::trailer(message, "Bumpthis-Corrects").is_some();
+    let path_owners = history.affected_roots(paths.unwrap_or_default());
+    let proposals = affected_history(args, config, &mut history, message, paths, line.as_ref())?;
     let last: BTreeMap<_, _> = proposals
         .iter()
         .filter_map(|p| Some((p.name, p.state.last_release.as_ref()?.version.clone())))
@@ -133,9 +136,26 @@ pub(crate) fn preview(
         let current =
             Prediction::from_state(state, config, component, &Default::default(), family)?;
         let forced_before = current.overrides.forced.is_some();
+        let mut touched = change.is_some();
         let (after_version, bump, forced_after) = if let Some(change) = change {
-            let mut state = current.state;
-            state.propose_change(&args.path, message, change)?;
+            let template = component.map_or(&config.tag_template, |c| &c.tag_template);
+            let format = TagFormat::for_component(component.map(|_| name), Some(template))?;
+            let state = history.read_with_proposal(
+                &format,
+                component.map(|c| c.path.as_path()),
+                line.as_ref(),
+                Some((message, change)),
+            )?;
+            if is_correction {
+                let owns_path = component.map_or_else(
+                    || paths.is_some_and(|paths| !paths.is_empty()),
+                    |component| path_owners.contains(&component.path),
+                );
+                // A correction can change release text without moving the version.
+                touched = owns_path
+                    || current.state.corrections.contributing_sources
+                        != state.corrections.contributing_sources;
+            }
             let projected =
                 Prediction::from_state(state, config, component, &Default::default(), family)?;
             let bump = projected
@@ -169,7 +189,7 @@ pub(crate) fn preview(
         forecasts.insert(
             name,
             Forecast {
-                touched: change.is_some(),
+                touched,
                 baseline,
                 impact,
                 patch,
@@ -276,6 +296,7 @@ fn has_related_components(config: &Config) -> bool {
 fn affected_history<'a>(
     args: &'a RepositoryArgs,
     config: &'a Config,
+    history: &mut ComponentHistory<'_>,
     message: &'a str,
     paths: Option<&[PathBuf]>,
     line: Option<&VersionLine>,
@@ -296,7 +317,6 @@ fn affected_history<'a>(
             }
         }
         if !config.components.is_empty() {
-            let mut history = component_history(&args.path, config)?;
             let affected = history.proposed_changes(
                 message,
                 paths,
@@ -328,7 +348,7 @@ fn affected_history<'a>(
             }
         } else {
             let format = TagFormat::for_component(None, Some(&config.tag_template))?;
-            let state = args.selected_history(config, &format, None, line)?;
+            let state = history.read_with_proposal(&format, None, line, None)?;
             let ordinary = !paths.is_empty()
                 || bumpthis_core::overrides::trailer(message, "Release-As").is_some();
             let change = ProposedChange::for_component(message, ".", !paths.is_empty(), ordinary);
@@ -361,11 +381,15 @@ fn affected_history<'a>(
         if !has_related_components(config) {
             rows.push(ComponentProposal {
                 name,
-                state: args.selected_history(config, &format, component, line)?,
+                state: history.read_with_proposal(
+                    &format,
+                    component.map(|c| c.path.as_path()),
+                    line,
+                    None,
+                )?,
                 change: ProposedChange::for_component(message, name, false, true),
             });
         } else {
-            let mut history = component_history(&args.path, config)?;
             for (candidate, settings) in &config.components {
                 let format =
                     TagFormat::for_component(Some(candidate), Some(&settings.tag_template))?;
