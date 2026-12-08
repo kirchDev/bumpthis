@@ -46,6 +46,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let head = checkout.source.as_str();
     let config = bumpthis_config::load_at_revision(root, head)?;
     let build = BuildArgs {
+        check_api: false,
         prerelease: Some(match args.channel {
             Channel::Snapshot => BuildChannel::Snapshot,
             Channel::Nightly => BuildChannel::Nightly,
