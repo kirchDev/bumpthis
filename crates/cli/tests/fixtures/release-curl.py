@@ -19,6 +19,26 @@ if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("htt
 
 method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
+gitea = url.startswith("https://codeberg.org/")
+gitea_download = "https://codeberg.org/org/repo/releases/download/lib@0.1.0/"
+if gitea and "--form" in sys.argv:
+    attachment = sys.argv[sys.argv.index("--form") + 1]
+    src = Path(attachment.removeprefix('attachment=@"').removesuffix('"'))
+    name = parse_qs(urlsplit(url).query)["name"][0]
+    created = 7 if name == "manual.txt" else 22
+    if name == "tool.bin":
+        assert not (root / "gitea-11").exists()
+        (root / "gitea-11").write_bytes(b"winning build")
+    assert not (root / f"gitea-{created}").exists()
+    (root / f"gitea-{created}").write_bytes(src.read_bytes())
+    print(json.dumps({"id": created, "name": name}), end="")
+    print("201", end="")
+    sys.exit(0)
+if gitea and "--output" in sys.argv:
+    asset_id = {gitea_download + "manual.txt": 7, gitea_download + "tool.bin": 11}[url]
+    Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes((root / f"gitea-{asset_id}").read_bytes())
+    print("200", end="")
+    sys.exit(0)
 if "--output" in sys.argv:
     parts = urlsplit(url)
     if parts.hostname == "gitlab.com":
@@ -74,6 +94,34 @@ def respond(value, status=200):
     print(json.dumps(value))
     print(status, end="")
     sys.exit(0)
+
+if gitea:
+    path = unquote(url.removeprefix("https://codeberg.org/api/v1/repos/org/repo"))
+    if not path:
+        respond({"clone_url": "https://codeberg.org/org/repo.git", "archived": False,
+                 "mirror": False, "permissions": {"push": True}, "has_pull_requests": True, "has_releases": True})
+    if url == "https://codeberg.org/api/v1/user":
+        respond({"login": "fixture"})
+    if path == "/tags" and method == "POST":
+        git("update-ref", "refs/tags/" + payload["tag_name"], payload["target"], "0" * 40)
+        respond({}, 201)
+    if path.startswith("/tags/"):
+        tag = path.split("/")[-1]
+        if not git("tag", "--list", tag):
+            respond({}, 404)
+        respond({"name": tag, "commit": {"sha": git("rev-parse", tag)}})
+    if "/assets" in path:
+        if method == "DELETE":
+            assert path.endswith("/assets/22")
+            if not (root / "retried-delete").exists():
+                (root / "retried-delete").touch()
+                respond({}, 429)
+            (root / "gitea-22").unlink()
+            respond({}, 204)
+        assert path.endswith("/assets")  # both providers return the entire list
+        respond([{"id": i, "name": name, "browser_download_url": gitea_download + name}
+                 for i, name in [(7, "manual.txt"), (22, "tool.bin"), (11, "tool.bin")]
+                 if (root / f"gitea-{i}").exists()])
 
 if url.startswith("https://gitlab.com/"):
     path = unquote(url.removeprefix("https://gitlab.com/api/v4/projects/org%2Frepo"))

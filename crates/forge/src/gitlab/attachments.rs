@@ -68,7 +68,7 @@ impl GitLab {
                 ));
             }
             let transfer = |path: &Path, upload| {
-                transfer::file(&self.api, transfer::Format::GitLab, &url, path, upload)
+                transfer::file(&self.api, transfer::Format::GitLab, &url, path, upload).map(|_| ())
             };
             match transfer(&readback, false) {
                 Err(Error::Http(404))

@@ -949,6 +949,7 @@ suite = ["cli", "lib"]
                 "org/repo",
             ])
             .args(extra)
+            .env("GITEA_TOKEN", "fixture")
             .env("GITLAB_TOKEN", "fixture")
             .env("GNUPGHOME", repo.0.join("gnupg"))
             .env(
@@ -1185,6 +1186,32 @@ suite = ["cli", "lib"]
             fs::read(repo.0.join("assets-1/tool.bin")).unwrap(),
             b"build"
         );
+    }
+
+    #[test]
+    fn gitea_upload_removes_its_racing_copy_and_reads_the_winning_bytes() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "attachments.lib = ['manual.txt', 'tool.bin']\ncomponents.lib.tag-template = '{component}@{version}'",
+        );
+        let inputs = repo.0.join("artifacts");
+        fs::create_dir(&inputs).unwrap();
+        fs::write(inputs.join("manual.txt"), "usage").unwrap();
+        fs::write(inputs.join("tool.bin"), "losing build").unwrap();
+        let publish = || publish_with(&repo, &path, "17", &["--forge", "gitea"]);
+        let failed = publish();
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("conflicting digest"),
+            "{failed:?}"
+        );
+        assert_eq!(fs::read(repo.0.join("gitea-11")).unwrap(), b"winning build");
+        assert!(!repo.0.join("gitea-22").exists());
+        fs::write(inputs.join("tool.bin"), "winning build").unwrap();
+        let out = publish();
+        assert!(out.status.success(), "{out:?}");
+        let record: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("release-lib@0.1.0")).unwrap()).unwrap();
+        assert_eq!(record["draft"], false);
     }
 
     #[test]

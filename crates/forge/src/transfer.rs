@@ -24,7 +24,7 @@ pub(super) fn file(
     url: &str,
     path: &Path,
     upload: bool,
-) -> Result<(), Error> {
+) -> Result<Vec<u8>, Error> {
     let mut cmd = Command::new("curl");
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -65,9 +65,10 @@ pub(super) fn file(
             } else {
                 "POST"
             },
-            "--output",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
         ]);
+        if !matches!(provider, Format::Gitea) {
+            cmd.args(["--output", if cfg!(windows) { "NUL" } else { "/dev/null" }]);
+        }
         let path = path
             .to_str()
             .ok_or(Error::Invalid("Non-UTF8 evidence path"))?;
@@ -110,14 +111,18 @@ pub(super) fn file(
     if sent.is_err() || !output.status.success() {
         return Err(Error::Transport);
     }
-    let status: u16 = std::str::from_utf8(&output.stdout)
+    // Only multipart uploads return attachment metadata on stdout, before the status.
+    let mut body = output.stdout;
+    let end = body.len().checked_sub(3).ok_or(Error::Transport)?;
+    let status: u16 = std::str::from_utf8(&body[end..])
         .ok()
         .and_then(|s| s.parse().ok())
         .ok_or(Error::Transport)?;
     if !(200..300).contains(&status) {
         return Err(Error::Http(status));
     }
-    Ok(())
+    body.truncate(end);
+    Ok(body)
 }
 
 pub fn artifact_sha256(path: &Path) -> Result<String, Error> {

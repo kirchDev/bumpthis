@@ -45,6 +45,29 @@ struct Asset {
 }
 
 impl Asset {
+    fn gitea_download_url(&self, repository: &Repository) -> Result<String, Error> {
+        let url = self
+            .browser_download_url
+            .as_deref()
+            .ok_or(Error::InvalidResponse)?;
+        if let Some((base, path)) = url.split_once("/releases/download/") {
+            validated_base(base, repository.host(), None)?;
+            // The tag is a URL path segment and can include @ or percent-encoded bytes.
+            if !path.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@%".contains(&b))
+            }) {
+                return Err(Error::InvalidResponse);
+            }
+        } else {
+            // With duplicate names the list supplies an attachment-specific UUID URL.
+            validated_base(url, repository.host(), None)?;
+        }
+        Ok(url.to_owned())
+    }
+
     fn is_empty_starter(&self) -> bool {
         self.state.as_deref() == Some("starter") && self.size == Some(0)
     }
@@ -170,9 +193,15 @@ impl<'a> Drafts<'a> {
     }
 
     fn asset(&self, release: &DraftRelease, name: &str) -> Result<Option<Asset>, Error> {
-        self.pages(&format!("/releases/{}/assets", release.id), |a: &Asset| {
-            a.name == name
-        })
+        let path = format!("/releases/{}/assets", release.id);
+        if self.provider == Provider::Gitea {
+            let assets: Vec<Asset> = self.api.request("GET", &path, None)?;
+            return Ok(assets
+                .into_iter()
+                .filter(|a| a.name == name)
+                .min_by_key(|a| a.id));
+        }
+        self.pages(&path, |a: &Asset| a.name == name)
     }
 
     pub fn download(&self, release: &DraftRelease, name: &str, dest: &Path) -> Result<bool, Error> {
@@ -184,15 +213,7 @@ impl<'a> Drafts<'a> {
         }
         let url = match self.provider {
             Provider::GitHub => format!("{}/releases/assets/{}", self.api.endpoint, asset.id),
-            Provider::Gitea => validated_base(
-                asset
-                    .browser_download_url
-                    .as_deref()
-                    .ok_or(Error::InvalidResponse)?,
-                self.repo.host(),
-                None,
-            )?
-            .to_owned(),
+            Provider::Gitea => asset.gitea_download_url(self.repo)?,
         };
         crate::transfer::file(self.api, self.provider.into(), &url, dest, false)?;
         Ok(true)
@@ -235,13 +256,62 @@ impl<'a> Drafts<'a> {
                 return Err(Error::Http(status));
             }
         }
-        crate::transfer::file(
+        let response = match crate::transfer::file(
             self.api,
             self.provider.into(),
             &format!("{base}?name={}", encode(name)),
             file,
             true,
-        )
+        ) {
+            Ok(body) => body,
+            Err(error) => {
+                // A failed create can mean another publisher won or the response was lost.
+                return match self.asset(release, name)? {
+                    Some(asset) if !asset.is_empty_starter() => Ok(()),
+                    _ => Err(error),
+                };
+            }
+        };
+
+        if self.provider == Provider::Gitea {
+            let created: Asset =
+                serde_json::from_slice(&response).map_err(|_| Error::InvalidResponse)?;
+            if created.name != name {
+                return Err(Error::InvalidResponse);
+            }
+            for delay in [1, 2, 4] {
+                match self.reconcile_gitea_upload(release, name, created.id) {
+                    Err(Error::Http(429)) => {
+                        std::thread::sleep(std::time::Duration::from_secs(delay))
+                    }
+                    result => return result,
+                }
+            }
+            return self.reconcile_gitea_upload(release, name, created.id);
+        }
+        Ok(())
+    }
+
+    fn reconcile_gitea_upload(
+        &self,
+        release: &DraftRelease,
+        name: &str,
+        created: u64,
+    ) -> Result<(), Error> {
+        let winner = self
+            .asset(release, name)?
+            .ok_or(Error::Invalid("Uploaded attachment is missing"))?;
+        if winner.id < created {
+            let url = format!(
+                "{}/releases/{}/assets/{created}",
+                self.api.endpoint, release.id
+            );
+            let (status, _) = self.api.http.send("DELETE", &url, &self.api.token, None)?;
+            if !matches!(status, 204 | 404) {
+                return Err(Error::Http(status));
+            }
+        }
+        Ok(())
     }
 
     pub fn finish(
@@ -311,5 +381,29 @@ impl<'a> Drafts<'a> {
             created,
             notes_url: current.html_url,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gitea_attachment_urls_accept_encoded_tags_only_on_the_trusted_host() {
+        let repo = Repository::new("forge.test", "org/repo").unwrap();
+        for (host, valid) in [
+            ("forge.test", true),
+            ("other.test", false),
+            ("forge.test@other.test", false),
+        ] {
+            let url = format!(
+                "https://{host}/prefix/org/repo/releases/download/widget%2Fv1.2.3/tool.bin"
+            );
+            let asset: Asset = serde_json::from_value(
+                json!({"id": 1, "name": "tool.bin", "browser_download_url": url}),
+            )
+            .unwrap();
+            assert_eq!(asset.gitea_download_url(&repo).ok(), valid.then_some(url));
+        }
     }
 }
