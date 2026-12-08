@@ -1,3 +1,13 @@
+# 0.3.0 (2026-12-08)
+
+## Features
+
+- **changelog:** list updated dependencies when nothing else changed ([b23749f](https://github.com/kirchdev/bumpthis/commit/b23749fcab88704f5bdaf20e9ae29b89430f3737))
+
+## Bug fixes
+
+- **release:** continue when a new release is not listed yet ([c514998](https://github.com/kirchdev/bumpthis/commit/c51499820ee284e29c3000e2a7f334db4cb78712))
+
 # 0.2.0 (2026-12-08)
 
 ## Features

@@ -1,3 +1,9 @@
+# 0.3.0 (2026-12-08)
+
+## Bug fixes
+
+- **release:** continue when a new release is not listed yet ([c514998](https://github.com/kirchdev/bumpthis/commit/c51499820ee284e29c3000e2a7f334db4cb78712))
+
 # 0.2.0 (2026-12-08)
 
 ## Features
