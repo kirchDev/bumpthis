@@ -14,6 +14,10 @@
     "ComponentSettings": {
       "additionalProperties": false,
       "properties": {
+        "api-minimum": {
+          "description": "Use the Rust API check to set the minimum release bump for this SemVer library.",
+          "type": "boolean"
+        },
         "breaking-as-minor-before-one": {
           "description": "Use a minor bump for breaking changes below version 1.0.0.",
           "type": ["boolean", "null"]
@@ -240,6 +244,10 @@
     "$schema": {
       "description": "Editor schema URL. The loader never fetches it.",
       "type": "string"
+    },
+    "api-minimum": {
+      "description": "Use the Rust API check to set the minimum release bump for a single SemVer library.",
+      "type": "boolean"
     },
     "attachments": {
       "additionalProperties": {

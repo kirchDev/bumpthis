@@ -9,6 +9,7 @@ use bumpthis_forge::{Branch, IntegratedRelease, ObjectId, ReleasePulls};
 use std::collections::BTreeMap;
 
 pub(crate) struct Promotion {
+    pub api_checks: BTreeMap<String, String>,
     pub signoff: Option<String>,
     pub candidate: ObjectId,
     pub edits: bumpthis_forge::ReleaseEdits,
@@ -95,6 +96,7 @@ pub(crate) fn plan(
         owners,
     )?;
     Ok(Promotion {
+        api_checks: repo.api_checks,
         signoff: config.signoff,
         candidate: repo.commit,
         edits,

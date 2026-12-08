@@ -146,6 +146,7 @@ impl Plan {
         }
         let line = config.branch_line(branch)?;
         let build = BuildArgs {
+            check_api: true,
             date: Some(date.parse::<UtcDate>().map_err(|why| {
                 Diagnostic::new("release.invalid_date", why, "Supply --date YYYY-MM-DD.")
             })?),
@@ -283,10 +284,13 @@ pub(super) fn edits(
                 snapshot,
                 path,
                 accepted.get(&name).copied(),
-                version.as_str(),
-                prediction.changelog.changelog_date_format.as_deref(),
+                &name,
+                &prediction,
                 &mut section,
             )?;
+        }
+        if let Some(api) = &prediction.api_evidence {
+            section.push_str(&format!("\n{api}\n"));
         }
         pull_notes.push(pull_section(&config, &name, &section));
         notes.entry(path).or_default().push(section);
