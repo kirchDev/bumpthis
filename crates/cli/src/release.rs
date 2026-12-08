@@ -1,4 +1,6 @@
 mod notifications;
+mod preview;
+pub(crate) use preview::preview;
 pub(crate) mod promotion;
 mod registry;
 mod verification;
@@ -32,6 +34,9 @@ pub struct Args {
     /// Allow annotated tag and forge release creation.
     #[arg(long)]
     write: bool,
+    /// Show the ordered plan without making changes.
+    #[arg(long, conflicts_with = "write")]
+    pub(crate) dry_run: bool,
 }
 
 fn invalid(message: impl Into<String>) -> Diagnostic {
@@ -379,8 +384,14 @@ pub fn run(
     }
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
-    let release =
-        VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote, args.resend)?;
+    let release = VerifiedRelease::load(
+        client.as_ref(),
+        &base,
+        args.pr,
+        args.promote,
+        args.resend,
+        None,
+    )?;
     let notifications = release.publish_forge(client.as_ref())?;
     if !json {
         notifications.print();
@@ -429,6 +440,7 @@ impl VerifiedRelease {
         number: u64,
         promote: Option<u64>,
         resend: Vec<String>,
+        mut preview: Option<&mut crate::dry_run::Plan>,
     ) -> Result<Self, Diagnostic> {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
         let required: &[_] = if resend.is_empty() {
@@ -436,8 +448,11 @@ impl VerifiedRelease {
         } else {
             &[PullRequestMetadata, ReleaseLookup]
         };
-        client.require(required).map_err(forge_error)?;
+        crate::dry_run::Plan::capabilities(client, required, preview.as_deref_mut())?;
         let pull = client.merged_pull(number, base).map_err(forge_error)?;
+        if let Some(plan) = preview.as_deref_mut() {
+            plan.revision = Some(pull.integrated.as_str().into());
+        }
         let repo = client
             .git_remote()
             .map_err(forge_error)?
@@ -449,7 +464,14 @@ impl VerifiedRelease {
             packages,
             notifications,
         } = publications(client, &repo)?;
-        promotion::verify(client, base, &repo, promote, &releases[0].section.date)?;
+        promotion::verify(
+            client,
+            base,
+            &repo,
+            promote,
+            &releases[0].section.date,
+            preview,
+        )?;
         Ok(Self {
             repo,
             head: pull.head,

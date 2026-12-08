@@ -11,7 +11,7 @@ struct Pack {
     integrity: String,
 }
 
-pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+pub(super) fn validate(pkg: &Package) -> Result<(), Diagnostic> {
     let mut parts = pkg.name.split('/');
     let valid = |s: &str| {
         !s.is_empty()
@@ -29,6 +29,11 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
     if !valid_name {
         return Err(pkg.error("Invalid npm registry package name."));
     }
+    Ok(())
+}
+
+pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+    validate(pkg)?;
     let npm = |action: &str| {
         let mut cmd = Command::new("npm");
         cmd.current_dir(dir).arg(action);

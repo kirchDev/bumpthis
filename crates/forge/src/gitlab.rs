@@ -459,6 +459,20 @@ impl crate::ReleasePulls for GitLab {
             .unwrap_or_else(|| mr.sha.clone());
         crate::MergedPull::verified(mr.metadata()?, number, base, Some(integrated))
     }
+    fn inspect_tag(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
+        crate::publication::Publisher::tag_at(self, tag, target)
+    }
+
+    fn inspect_release(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        text: crate::ReleaseText<'_>,
+        prerelease: bool,
+    ) -> Result<bool, Error> {
+        crate::publication::inspect(self, tag, target, text, prerelease).map(|r| r.is_some())
+    }
+
     fn reconcile_version(
         &self,
         tag: &Tag,

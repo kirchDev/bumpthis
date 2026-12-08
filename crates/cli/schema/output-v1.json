@@ -39,6 +39,32 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "enum": ["release-pr-plan", "release-plan"] },
+          "data": {
+            "type": "object",
+            "required": ["revision", "steps"],
+            "properties": {
+              "revision": { "type": ["string", "null"] },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["action", "state"],
+                  "properties": {
+                    "action": { "type": "string" },
+                    "state": {
+                      "enum": ["done", "planned", "blocked", "not_verifiable"]
+                    },
+                    "content": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "pr-preview" },
           "data": {
             "type": "object",

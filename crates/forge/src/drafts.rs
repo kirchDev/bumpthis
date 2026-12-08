@@ -48,6 +48,28 @@ struct Asset {
     size: Option<u64>,
 }
 
+impl DraftRelease {
+    pub fn validate(
+        &self,
+        tag: &Tag,
+        target: &ObjectId,
+        text: crate::ReleaseText<'_>,
+        prerelease: bool,
+        verify_only: bool,
+    ) -> Result<(), Error> {
+        if self.tag_name != tag.as_str()
+            || !text.matches(tag, &self.name, self.body.as_deref().unwrap_or_default())
+            || self.prerelease != prerelease
+            || self.draft && (verify_only || self.target_commitish != target.as_str())
+        {
+            return Err(Error::Invalid(
+                "Existing release does not match the verified publication",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Asset {
     fn is_empty_starter(&self) -> bool {
         self.state.as_deref() == Some("starter") && self.size == Some(0)
@@ -101,6 +123,27 @@ impl<'a> Drafts<'a> {
         Ok(found)
     }
 
+    pub fn lookup(&self, tag: &Tag) -> Result<Option<DraftRelease>, Error> {
+        #[derive(Deserialize)]
+        struct Summary {
+            id: u64,
+            tag_name: String,
+        }
+
+        self.pages("/releases", |r: &Summary| r.tag_name == tag.as_str())?
+            .map(|r| {
+                self.api
+                    .request("GET", &format!("/releases/{}", r.id), None)
+            })
+            .transpose()
+    }
+
+    pub fn has_asset(&self, release: &DraftRelease, name: &str) -> Result<bool, Error> {
+        Ok(self.asset(release, name)?.is_some_and(|a| {
+            !(self.provider == Provider::GitHub && release.draft && a.is_empty_starter())
+        }))
+    }
+
     pub fn stage(
         &self,
         tag: &Tag,
@@ -112,19 +155,7 @@ impl<'a> Drafts<'a> {
         if mode != PublicationMode::VerifyOnly {
             self.forge.require(&[Capability::ReleaseCreate])?;
         }
-        #[derive(Deserialize)]
-        struct Summary {
-            id: u64,
-            tag_name: String,
-        }
-        let lookup = || -> Result<Option<DraftRelease>, Error> {
-            self.pages("/releases", |r: &Summary| r.tag_name == tag.as_str())?
-                .map(|r| {
-                    self.api
-                        .request("GET", &format!("/releases/{}", r.id), None)
-                })
-                .transpose()
-        };
+        let lookup = || self.lookup(tag);
         let existing = lookup()?;
         if !self.forge.tag_at(tag, target)? {
             if mode != PublicationMode::Publish {
@@ -155,21 +186,13 @@ impl<'a> Drafts<'a> {
                 }
             }
         };
-        if release.tag_name != tag.as_str()
-            || !text.matches(
-                tag,
-                &release.name,
-                release.body.as_deref().unwrap_or_default(),
-            )
-            || release.prerelease != prerelease
-            || release.draft
-                && (mode == PublicationMode::VerifyOnly
-                    || release.target_commitish != target.as_str())
-        {
-            return Err(Error::Invalid(
-                "Existing release does not match the verified publication",
-            ));
-        }
+        release.validate(
+            tag,
+            target,
+            text,
+            prerelease,
+            mode == PublicationMode::VerifyOnly,
+        )?;
         Ok(release)
     }
 

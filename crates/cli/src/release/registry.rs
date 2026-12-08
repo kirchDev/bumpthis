@@ -68,6 +68,33 @@ pub(super) fn plan(
 }
 
 impl Package {
+    pub(super) fn preview(&self, plan: &mut crate::dry_run::Plan) {
+        use crate::dry_run::State;
+        let name = format!("{}@{}", self.name, self.version.as_str());
+        plan.add(State::Planned, format!("Package {name}"));
+        let (state, detail) = match self.registry {
+            Registry::CratesIo => match crates_io::lookup(self) {
+                Ok(None) => (State::Planned, "publish to crates.io".into()),
+                Ok(Some(_)) => (
+                    State::NotVerifiable,
+                    "compare existing crates.io checksum after packaging".into(),
+                ),
+                Err(err) => (State::Blocked, err.message),
+            },
+            Registry::Npm if let Err(err) = npm::validate(self) => (State::Blocked, err.message),
+            Registry::Npm => (
+                State::NotVerifiable,
+                "inspect the configured npm registry and compare package integrity at publication"
+                    .into(),
+            ),
+        };
+        plan.add(state, format!("{name}: {detail}"));
+        plan.add(
+            State::NotVerifiable,
+            format!("Registry write permission for {name}"),
+        );
+    }
+
     fn error(&self, detail: &str) -> Diagnostic {
         invalid(format!("{}@{}: {detail}", self.name, self.version.as_str()))
     }

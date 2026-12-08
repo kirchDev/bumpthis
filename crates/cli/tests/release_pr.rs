@@ -12,6 +12,7 @@ fn release_pr_requires_opt_in_and_a_token_before_contacting_the_forge() {
     repo.commit("feat: first release");
     for (flags, code) in [
         (vec![], "release.opt_in"),
+        (vec!["--dry-run", "--write"], "cli.invalid_arguments"),
         (vec!["--write"], "release.forge"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
@@ -40,6 +41,7 @@ fn release_requires_explicit_opt_in_and_token() {
     let repo = Repo::new();
     for (flags, code) in [
         (vec![], "release.opt_in"),
+        (vec!["--dry-run", "--write"], "cli.invalid_arguments"),
         (vec!["--write"], "release.forge"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
@@ -76,6 +78,31 @@ mod lifecycle {
 
     fn release(repo: &Repo, path: &std::ffi::OsStr) -> std::process::Output {
         release_with(repo, path, &[])
+    }
+
+    #[test]
+    fn dry_run_previews_the_managed_files_without_creating_a_branch() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        let before = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--dry-run", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["command"], "release-pr-plan");
+        assert_eq!(doc["data"]["revision"], repo.git(&["rev-parse", "HEAD"]));
+        assert!(doc["data"]["steps"].to_string().contains("CHANGELOG.md"));
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(release(&repo, &path).status.success());
+        let again = release_with(&repo, &path, &["--dry-run"]);
+        assert!(again.status.success(), "{again:?}");
+        assert!(String::from_utf8_lossy(&again.stdout).contains("[done]"));
     }
 
     #[test]
@@ -168,10 +195,10 @@ mod lifecycle {
                 "org/repo",
                 "--target",
                 "main",
-                "--write",
                 "--date",
                 "2026-02-03",
             ])
+            .args((!extra.contains(&"--dry-run")).then_some("--write"))
             .args(extra)
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
@@ -940,7 +967,6 @@ suite = ["cli", "lib"]
             .current_dir(&repo.0)
             .args([
                 "release",
-                "--write",
                 "--pr",
                 number,
                 "--target",
@@ -948,6 +974,7 @@ suite = ["cli", "lib"]
                 "--project",
                 "org/repo",
             ])
+            .args((!extra.contains(&"--dry-run")).then_some("--write"))
             .args(extra)
             .env("GNUPGHOME", repo.0.join("gnupg"))
             .env(
@@ -972,6 +999,60 @@ suite = ["cli", "lib"]
             .env("GITHUB_TOKEN", "fixture")
             .output()
             .unwrap()
+    }
+
+    #[test]
+    fn dry_run_orders_publication_and_keeps_the_forge_and_registry_untouched() {
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::Squash,
+            "publish = { cli = 'npm', lib = 'npm' }",
+        );
+        executable(&repo, "npm", "#!/bin/sh\ntouch unexpected-npm\nexit 1\n");
+        let refs = repo.git(&["show-ref"]);
+        let out = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["command"], "release-plan");
+        assert_eq!(doc["data"]["revision"], pull["merge_commit_sha"]);
+        let steps = doc["data"]["steps"].as_array().unwrap();
+        let position = |prefix| {
+            steps
+                .iter()
+                .position(|s| s["action"].as_str().unwrap().starts_with(prefix))
+                .unwrap()
+        };
+        assert!(position("Annotated tag v") < position("Forge release v"));
+        assert!(position("Forge release v") < position("Package lib@"));
+        assert!(position("Package lib@") < position("Package cli@"));
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert!(!repo.0.join("writes").exists());
+        assert!(!repo.0.join("unexpected-npm").exists());
+        fs::write(repo.0.join("read-only"), "").unwrap();
+        let blocked = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+        assert!(!blocked.status.success());
+        let doc: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+        assert_eq!(doc["data"]["revision"], pull["merge_commit_sha"]);
+        assert!(doc["data"]["steps"].to_string().contains("ReleaseCreate"));
+    }
+
+    #[test]
+    fn dry_run_keeps_the_plan_with_a_known_blocker() {
+        let (repo, path, pull) =
+            merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
+        let out = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+        assert!(!out.status.success());
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["command"], "release-plan");
+        assert_eq!(doc["data"]["revision"], pull["merge_commit_sha"]);
+        assert!(
+            doc["data"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["state"] == "blocked"
+                    && s["action"].as_str().unwrap().contains("FINGERPRINT"))
+        );
+        assert!(!repo.0.join("writes").exists());
     }
 
     #[test]
@@ -1193,6 +1274,14 @@ notifications = { team = "slack" }"#,
             serde_json::from_slice::<Value>(&fs::read(&record).unwrap()).unwrap()["draft"].clone()
         };
         fs::write(repo.0.join("reject-cert"), "").unwrap();
+        let inspect = || publish_with(&repo, &path, "17", &["--dry-run"]);
+        let planned = inspect();
+        assert!(planned.status.success(), "{planned:?}");
+        let text = String::from_utf8(planned.stdout).unwrap();
+        assert!(text.contains("[planned] Attachment app.bin.sigstore.json"));
+        assert!(text.contains("[planned] Send notification to team"));
+        assert!(!repo.0.join("writes").exists());
+        assert!(!repo.0.join("slack-messages").exists());
         assert!(!publish(&repo, &path).status.success());
         assert_eq!(draft(), true);
         assert!(!repo.0.join("slack-messages").exists());
@@ -1200,6 +1289,11 @@ notifications = { team = "slack" }"#,
         let out = publish(&repo, &path);
         assert!(out.status.success(), "{out:?}");
         assert_eq!(draft(), false);
+        let completed = inspect();
+        assert!(completed.status.success(), "{completed:?}");
+        let text = String::from_utf8(completed.stdout).unwrap();
+        assert!(text.contains("[done] Attachment app.bin.sigstore.json"));
+        assert!(text.contains("[done] Skip automatic notification to team"));
         let stored = repo.0.join("assets-1");
         let statement: Value =
             serde_json::from_slice(&fs::read(stored.join("app.bin.intoto.json")).unwrap()).unwrap();

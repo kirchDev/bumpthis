@@ -22,6 +22,7 @@ pub(crate) fn plan(
     parent: &ObjectId,
     date: &str,
     owners: Option<&[String]>,
+    mut preview: Option<&mut crate::dry_run::Plan>,
 ) -> Result<Promotion, Diagnostic> {
     date.parse::<UtcDate>().map_err(invalid)?;
     let pull = client.merged_pull(number, branch).map_err(forge_error)?;
@@ -48,13 +49,24 @@ pub(crate) fn plan(
                 .artifacts
                 .contains_key(&publication.name)
         {
-            super::verification::reconcile(
-                client,
-                &repo,
-                &publication,
-                &candidate.verification,
-                bumpthis_forge::PublicationMode::VerifyOnly,
-            )?;
+            if let Some(plan) = preview.as_deref_mut() {
+                super::preview::publication(
+                    client,
+                    &repo,
+                    &publication,
+                    &candidate.verification,
+                    true,
+                    plan,
+                )?;
+            } else {
+                super::verification::reconcile(
+                    client,
+                    &repo,
+                    &publication,
+                    &candidate.verification,
+                    bumpthis_forge::PublicationMode::VerifyOnly,
+                )?;
+            }
         } else {
             client
                 .verify_candidate(&publication.tag, parent, publication.text())
@@ -107,6 +119,7 @@ pub(super) fn verify(
     repo: &IntegratedRelease,
     requested: Option<u64>,
     date: &str,
+    preview: Option<&mut crate::dry_run::Plan>,
 ) -> Result<(), Diagnostic> {
     if repo.promotion != requested {
         return Err(invalid(
@@ -114,7 +127,7 @@ pub(super) fn verify(
         ));
     }
     if let Some(number) = requested {
-        let promotion = plan(client, branch, number, &repo.parent, date, None)?;
+        let promotion = plan(client, branch, number, &repo.parent, date, None, preview)?;
         repo.verify_promotion(&promotion.candidate, &promotion.edits)
             .map_err(forge_error)?;
     }

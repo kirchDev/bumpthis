@@ -1,9 +1,8 @@
 use super::{Diagnostic, Package, Path};
 use std::process::Command;
 
-pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+fn validate(pkg: &Package) -> Result<(), Diagnostic> {
     let name = &pkg.name;
-    let version = pkg.version.as_str();
     if name.is_empty()
         || name.starts_with('-')
         || !name
@@ -12,6 +11,57 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
     {
         return Err(pkg.error("Invalid crates.io package name."));
     }
+    Ok(())
+}
+
+pub(super) fn lookup(pkg: &Package) -> Result<Option<String>, Diagnostic> {
+    let name = &pkg.name;
+    let version = pkg.version.as_str();
+    validate(pkg)?;
+    let url = format!("https://crates.io/api/v1/crates/{name}/{version}");
+
+    let out = pkg.checked(Command::new("curl").args([
+        "-q",
+        "--silent",
+        "--max-time",
+        "30",
+        "--user-agent",
+        concat!(
+            "bumpthis/",
+            env!("CARGO_PKG_VERSION"),
+            " (https://github.com/kirchDev/bumpthis)"
+        ),
+        "--write-out",
+        "\n%{http_code}",
+        "--url",
+        &url,
+    ]))?;
+    let (body, status) = std::str::from_utf8(&out)
+        .ok()
+        .and_then(|s| s.rsplit_once('\n'))
+        .ok_or_else(|| pkg.error("Invalid crates.io response."))?;
+    match status {
+        "404" => Ok(None),
+        "200" => {
+            let record: serde_json::Value =
+                serde_json::from_str(body).map_err(|_| pkg.error("Invalid crates.io metadata."))?;
+            let record = &record["version"];
+            if record["crate"] != *name || record["num"] != version {
+                return Err(pkg.error("Unexpected crates.io package identity."));
+            }
+            record["checksum"]
+                .as_str()
+                .map(|s| Some(s.to_owned()))
+                .ok_or_else(|| pkg.error("Missing crates.io checksum."))
+        }
+        _ => Err(pkg.error("crates.io version lookup failed.")),
+    }
+}
+
+pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+    let name = &pkg.name;
+    let version = pkg.version.as_str();
+    validate(pkg)?;
     let cargo = |action: &str| {
         let mut cmd = Command::new("cargo");
         cmd.current_dir(dir)
@@ -38,47 +88,12 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
         .and_then(|line| line.split_whitespace().next())
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| pkg.error("Cannot checksum the packaged crate."))?;
-    let url = format!("https://crates.io/api/v1/crates/{name}/{version}");
-    let lookup = || {
-        let out = pkg.checked(Command::new("curl").args([
-            "-q",
-            "--silent",
-            "--max-time",
-            "30",
-            "--user-agent",
-            concat!(
-                "bumpthis/",
-                env!("CARGO_PKG_VERSION"),
-                " (https://github.com/kirchDev/bumpthis)"
-            ),
-            "--write-out",
-            "\n%{http_code}",
-            "--url",
-            &url,
-        ]))?;
-        let (body, status) = std::str::from_utf8(&out)
-            .ok()
-            .and_then(|s| s.rsplit_once('\n'))
-            .ok_or_else(|| pkg.error("Invalid crates.io response."))?;
-        match status {
-            "404" => Ok(None),
-            "200" => {
-                let record: serde_json::Value = serde_json::from_str(body)
-                    .map_err(|_| pkg.error("Invalid crates.io metadata."))?;
-                let record = &record["version"];
-                if record["crate"] != *name || record["num"] != version {
-                    return Err(pkg.error("Unexpected crates.io package identity."));
-                }
-                record["checksum"]
-                    .as_str()
-                    .map(|s| Some(s.to_owned()))
-                    .ok_or_else(|| pkg.error("Missing crates.io checksum."))
-            }
-            _ => Err(pkg.error("crates.io version lookup failed.")),
-        }
-    };
-    pkg.reconcile(checksum, lookup, || {
-        pkg.checked(&mut cargo("publish"))?;
-        Ok(())
-    })
+    pkg.reconcile(
+        checksum,
+        || lookup(pkg),
+        || {
+            pkg.checked(&mut cargo("publish"))?;
+            Ok(())
+        },
+    )
 }

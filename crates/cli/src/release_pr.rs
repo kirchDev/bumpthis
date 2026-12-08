@@ -24,6 +24,9 @@ pub struct Args {
     /// Allow changes to the managed branch and its pull request.
     #[arg(long)]
     write: bool,
+    /// Show the ordered plan without making changes.
+    #[arg(long, conflicts_with = "write")]
+    pub(crate) dry_run: bool,
     #[command(flatten)]
     connection: Connection,
     #[command(flatten)]
@@ -214,7 +217,18 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Pass --write to manage the release pull request.",
         ));
     }
-    reconcile(args.connection, args.plan, json, args.promote, None)
+    reconcile(args.connection, args.plan, json, args.promote, None, None)
+}
+
+pub(crate) fn preview(args: Args, plan: &mut crate::dry_run::Plan) -> Result<(), Diagnostic> {
+    reconcile(
+        args.connection,
+        args.plan,
+        false,
+        args.promote,
+        None,
+        Some(plan),
+    )
 }
 
 type ConfirmPull =
@@ -226,6 +240,7 @@ pub(crate) fn reconcile(
     json: bool,
     promote: Option<u64>,
     confirm: Option<ConfirmPull>,
+    mut preview: Option<&mut crate::dry_run::Plan>,
 ) -> Result<(), Diagnostic> {
     let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
     let base = Branch::new(&connection.target).map_err(forge_error)?;
@@ -236,13 +251,15 @@ pub(crate) fn reconcile(
     }
     let head = Branch::new(&format!("bumpthis/release/{}", base.as_str())).map_err(forge_error)?;
     let client = connection.client().map_err(forge_error)?;
-    client
-        .require(&[
+    crate::dry_run::Plan::capabilities(
+        client.as_ref(),
+        &[
             Capability::ManagedBranch,
             Capability::ManagedPullRequest,
             Capability::PullRequestMetadata,
-        ])
-        .map_err(forge_error)?;
+        ],
+        preview.as_deref_mut(),
+    )?;
     let remote = client.git_remote().map_err(forge_error)?;
     let date = match args.date {
         Some(date) => date,
@@ -253,6 +270,9 @@ pub(crate) fn reconcile(
         let Some(snapshot) = remote.capture(&base, &head).map_err(forge_error)? else {
             continue;
         };
+        if let Some(plan) = preview.as_deref_mut() {
+            plan.revision = Some(snapshot.target.as_str().into());
+        }
         let observe = |expected: Option<&ObjectId>| {
             read_current_pull(
                 expected,
@@ -287,6 +307,7 @@ pub(crate) fn reconcile(
                 &snapshot.target,
                 &date,
                 Some(&args.workspace_owner),
+                preview.as_deref_mut(),
             )?;
             ((promotion.edits, promotion.pull_notes), promotion.signoff)
         } else {
@@ -318,6 +339,55 @@ pub(crate) fn reconcile(
                 signoff,
             )
         };
+        if let Some(plan) = preview {
+            use crate::dry_run::State;
+            if edits.is_empty() {
+                if let Some(pr) = &pull {
+                    plan.add(
+                        State::Planned,
+                        format!("Close release pull request #{}", pr.number),
+                    );
+                } else {
+                    plan.add(State::Done, "No release pending");
+                }
+            } else {
+                let current = snapshot
+                    .matches_plan(&edits, promote, signoff.as_deref(), &commands.instructions)
+                    .map_err(forge_error)?;
+                let paths: Vec<_> = edits.keys().map(String::as_str).collect();
+                let files = if let Some(previous) = &snapshot.previous {
+                    bumpthis_git::read_root_files(snapshot.path(), previous.as_str(), &paths)?
+                } else {
+                    Default::default()
+                };
+                for (path, content) in &edits {
+                    let matches = matches!(files.get(path), Some(bumpthis_git::RootFile::Regular(bytes)) if *bytes == content.as_bytes());
+                    plan.edit(State::from_done(matches), path, content);
+                }
+                plan.add(
+                    State::from_done(current),
+                    format!("Update managed branch {}", head.as_str()),
+                );
+                let body = pull_body(bumpthis_forge::MANAGED_MARKER, &notes);
+                let matches = pull.as_ref().is_some_and(|pr| pr.body == body);
+                plan.add(
+                    State::from_done(matches),
+                    format!(
+                        "{} pull request: {title}\n{body}",
+                        if pull.is_some() { "Refresh" } else { "Create" }
+                    ),
+                );
+            }
+            for reply in &commands.replies {
+                if !edits.is_empty() || (pull.is_some() && reply.starts_with("Ignored")) {
+                    plan.add(State::Planned, format!("Reply: {reply}"));
+                }
+            }
+            if !edits.is_empty() || pull.is_some() {
+                plan.add(State::NotVerifiable, "Forge write permissions");
+            }
+            return Ok(());
+        }
         let (state, number, expected) = if edits.is_empty() {
             if !snapshot
                 .current(&remote, snapshot.previous.as_ref())

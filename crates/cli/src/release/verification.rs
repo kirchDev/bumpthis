@@ -21,7 +21,7 @@ fn error(message: impl Into<String>) -> Diagnostic {
     )
 }
 
-fn setting(name: &str) -> Result<String, Diagnostic> {
+pub(super) fn setting(name: &str) -> Result<String, Diagnostic> {
     env::var(name)
         .ok()
         .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))

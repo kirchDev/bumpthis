@@ -68,6 +68,23 @@ fn cli_output_validates_against_schema_v1() {
     run(&["lint", "bad message"], 1, "lint", true, None);
     run(&["doctor", "--path", "missing"], 2, "doctor", false, None);
     run(&["next", "--component", "missing"], 2, "next", false, None);
+    let blocked = run(
+        &[
+            "release",
+            "--pr",
+            "1",
+            "--target",
+            "main",
+            "--project",
+            "invalid",
+            "--dry-run",
+        ],
+        2,
+        "release-plan",
+        true,
+        None,
+    );
+    assert_eq!(blocked["steps"][0]["state"], "blocked");
     run(&["--unknown"], 2, "bumpthis", false, None);
     for (message, path, status, expected) in [
         (

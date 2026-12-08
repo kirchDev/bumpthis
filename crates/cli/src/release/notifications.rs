@@ -78,6 +78,10 @@ pub(super) fn dispatch(
     )
 }
 
+pub(super) fn configured(name: &str, service: NotificationService) -> bool {
+    request(name, service, "").is_some()
+}
+
 fn request(
     name: &str,
     service: NotificationService,

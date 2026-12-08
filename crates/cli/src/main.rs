@@ -5,6 +5,7 @@ mod changelog;
 mod ci_output;
 mod components;
 mod doctor;
+mod dry_run;
 mod explain;
 mod impact;
 mod init;
@@ -152,10 +153,20 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("tui", error, cli.json),
         },
+        Some(Command::Release(args)) if args.dry_run => {
+            dry_run::Plan::run("release-plan", cli.json, |plan| {
+                release::preview(args, plan)
+            })
+        }
         Some(Command::Release(args)) => match release::run(args, cli.json, runner) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("release", error, cli.json),
         },
+        Some(Command::ReleasePr(args)) if args.dry_run => {
+            dry_run::Plan::run("release-pr-plan", cli.json, |plan| {
+                release_pr::preview(args, plan)
+            })
+        }
         Some(Command::ReleasePr(args)) => match release_pr::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failure("release-pr", error, cli.json),
