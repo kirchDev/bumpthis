@@ -465,10 +465,8 @@ impl crate::publication::Publisher for GitHub {
         target: &ObjectId,
         text: crate::ReleaseText<'_>,
         prerelease: bool,
-    ) -> Result<(), Error> {
-        self.api
-            .create_release(tag, target, text, prerelease)
-            .map(|_| ())
+    ) -> Result<Release, Error> {
+        self.api.create_release(tag, target, text, prerelease)
     }
     fn published_record(
         &self,

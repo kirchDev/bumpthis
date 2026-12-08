@@ -338,18 +338,16 @@ impl crate::publication::Publisher for Gitea {
         target: &ObjectId,
         text: crate::ReleaseText<'_>,
         prerelease: bool,
-    ) -> Result<(), Error> {
-        self.api
-            .create_release(
-                tag,
-                target,
-                crate::ReleaseText {
-                    latest: None,
-                    ..text
-                },
-                prerelease,
-            )
-            .map(|_| ())
+    ) -> Result<Release, Error> {
+        self.api.create_release(
+            tag,
+            target,
+            crate::ReleaseText {
+                latest: None,
+                ..text
+            },
+            prerelease,
+        )
     }
     fn published_record(
         &self,

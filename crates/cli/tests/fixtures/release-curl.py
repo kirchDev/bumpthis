@@ -149,8 +149,17 @@ if path.startswith("/git/tags/"):
 if path == "/git/refs" and method == "POST":
     git("update-ref", payload["ref"], payload["sha"], "0" * 40)
     respond({}, 422 if (root / "conflict").exists() else 201)
+def lagging(record):
+    """Hide a new record from the first read after its creation."""
+    marker = root / "read-lag" / record.name
+    if not marker.parent.exists() or marker.exists():
+        return False
+    marker.touch()
+    return True
+
+
 if path.startswith("/releases?"):
-    records = [json.loads(p.read_text()) for p in root.glob("release-*") if p.is_file()]
+    records = [json.loads(p.read_text()) for p in root.glob("release-*") if p.is_file() and not lagging(p)]
     respond(records if path.endswith("page=1") else [])
 starter = root / "starter-name"
 if path.startswith("/releases/assets/") and method == "DELETE":
@@ -178,7 +187,8 @@ if path.startswith("/releases/") and path.split("/")[-1].isdigit():
     respond({}, 404)
 if path.startswith("/releases/tags/"):
     record = root / ("release-" + path.split("/")[-1])
-    respond(json.loads(record.read_text()) if record.exists() else {}, 200 if record.exists() else 404)
+    found = record.exists() and not lagging(record)
+    respond(json.loads(record.read_text()) if found else {}, 200 if found else 404)
 if path == "/releases" and method == "POST":
     if (root / "interrupt").exists():
         respond({}, 503)
