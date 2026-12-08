@@ -37,18 +37,27 @@ pub(crate) fn resume(
             State::Planned,
             "Resume publication of the landed release commit",
         );
-        return release.preview_direct(client, plan);
+        return release.preview_direct(client, plan, preview::Scope::AllSteps);
     }
     release.publish_direct(client, json)
 }
 
 impl VerifiedRelease {
-    pub(crate) fn preview_direct(
+    pub(crate) fn preview_new_commit(
         &self,
         client: &dyn ReleasePulls,
         plan: &mut Plan,
     ) -> Result<(), Diagnostic> {
-        preview::existing(client, self, plan, preview::Scope::AllSteps)?;
+        self.preview_direct(client, plan, preview::Scope::NewCommit)
+    }
+
+    fn preview_direct(
+        &self,
+        client: &dyn ReleasePulls,
+        plan: &mut Plan,
+        scope: preview::Scope,
+    ) -> Result<(), Diagnostic> {
+        preview::existing(client, self, plan, scope)?;
         plan.add(
             State::Planned,
             format!(

@@ -487,10 +487,13 @@ pub(crate) fn reconcile(
             let repo = snapshot.direct_plan(commit).map_err(forge_error)?;
             let release = crate::release::direct::load(client.as_ref(), &base, repo)?;
             if let Some(plan) = preview {
-                if connection.github_app_signing.is_some() || connection.github_actions_signing {
+                if before_commit.is_some()
+                    || connection.github_app_signing.is_some()
+                    || connection.github_actions_signing
+                {
                     plan.add(
                         crate::dry_run::State::NotVerifiable,
-                        "GitHub signing determines the final release commit ID",
+                        "Final release commit ID",
                     );
                 }
                 plan.add(
@@ -500,7 +503,7 @@ pub(crate) fn reconcile(
                         base.as_str()
                     ),
                 );
-                return release.preview_direct(client.as_ref(), plan);
+                return release.preview_new_commit(client.as_ref(), plan);
             }
             release.check_direct_publication(client.as_ref())?;
             require_no_pull(client.as_ref(), &base, &head)?;

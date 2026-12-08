@@ -11,6 +11,8 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
     AllSteps,
+    /// All steps for a release commit that the write creates, with an ID unknown until then.
+    NewCommit,
     PublicationRequirements,
 }
 
@@ -63,10 +65,16 @@ pub(super) fn existing(
     let mut notify = false;
     let mut public_releases = 0;
     let mut missing_link = None;
+    let target = if scope == Scope::NewCommit {
+        "the new release commit"
+    } else {
+        release.repo.commit.as_str()
+    };
     for item in &release.releases {
         let outcome = publication(
             client,
             &release.repo,
+            target,
             item,
             &release.verification,
             resend,
@@ -103,7 +111,7 @@ pub(super) fn existing(
             }
         }
     }
-    if scope == Scope::AllSteps {
+    if scope != Scope::PublicationRequirements {
         for (name, &service) in &release.notifications {
             if resend && !release.resend.contains(name) {
                 continue;
@@ -129,12 +137,12 @@ pub(super) fn existing(
                 package.preview(&release.repo, plan);
             }
         }
-        if scope == Scope::AllSteps
+        if scope != Scope::PublicationRequirements
             && let Some(command) = release.publication_command(public_releases)
         {
             crate::release_commands::preview(plan, State::Planned, "After publication", command);
         }
-        if scope == Scope::AllSteps && release.should_comment(public_releases) {
+        if scope != Scope::PublicationRequirements && release.should_comment(public_releases) {
             if let Some(tag) = missing_link {
                 plan.add(
                     State::Done,
@@ -157,6 +165,7 @@ pub(super) fn existing(
 pub(super) fn publication(
     client: &dyn ReleasePulls,
     repo: &IntegratedRelease,
+    target: &str,
     item: &Publication,
     policy: &Verification,
     verify_only: bool,
@@ -182,7 +191,7 @@ pub(super) fn publication(
     };
     let readback = repo.path().join(".git/bumpthis-preview-attachment");
     let inspect_tag = |plan: &mut Plan| {
-        let tag_action = format!("Annotated tag {tag} at {}", repo.commit.as_str());
+        let tag_action = format!("Annotated tag {tag} at {target}");
         let tagged = if client.bitbucket_cloud().is_some() {
             repo.inspect_annotated_tag(&item.tag)
         } else {

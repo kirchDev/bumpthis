@@ -173,7 +173,7 @@ mod lifecycle {
         let cleanup = "[planned] Remove bumpthis/pending/main after successful publication";
         let actions = [
             "[planned] Remove .changeset/widget.md",
-            "[not verifiable] GitHub signing determines the final release commit ID",
+            "[not verifiable] Final release commit ID",
             "[planned] Push release commit to main and create bumpthis/pending/main atomically",
             "[planned] Annotated tag",
             "[planned] Forge release",
@@ -284,6 +284,9 @@ test -e "$1/allow-after"
                 "{action}: {report}"
             );
         }
+        // The generated file changes the commit, so its ID is unknown before the write.
+        assert!(report.contains("[not verifiable] Final release commit ID"));
+        assert!(report.contains("[planned] Annotated tag v0.1.0 at the new release commit\n"));
         assert!(!repo.0.join("generated-once").exists());
         assert!(!repo.0.join("after-attempts").exists());
 
@@ -301,6 +304,7 @@ test -e "$1/allow-after"
         let report = preview();
         assert!(!report.contains("Before release commit"));
         assert!(report.contains("After publication"));
+        assert!(report.contains(&format!("[done] Annotated tag v0.1.0 at {commit}")));
         assert_eq!(
             fs::read_to_string(&attempts).unwrap(),
             format!("{commit}\n")
