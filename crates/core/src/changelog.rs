@@ -1,14 +1,20 @@
 //! Markdown release notes derived from the same commit decisions as the version forecast.
 
+mod template;
+pub use template::{render_template, validate_template};
+
 use serde::Serialize;
 use std::{collections::HashMap, fmt::Write};
 
-use crate::{Bump, BumpReport, Commit, lint::TYPES, parse::parse};
+use crate::{Bump, BumpReport, Commit, Diagnostic, lint::TYPES, parse::parse};
 
 #[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct ChangelogOptions {
+    /// MiniJinja template for the body of each release's changelog entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_template: Option<String>,
     /// Ordered changelog sections and their commit types.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_sections: Option<Vec<Section>>,
@@ -55,6 +61,10 @@ pub struct Section {
 impl ChangelogOptions {
     pub fn inherit(&self, parent: &Self) -> Self {
         Self {
+            changelog_template: self
+                .changelog_template
+                .clone()
+                .or_else(|| parent.changelog_template.clone()),
             changelog_sections: self
                 .changelog_sections
                 .clone()
@@ -151,6 +161,15 @@ pub struct Changelog<'a, Id> {
     pub entries: Vec<ChangelogEntry<'a, Id>>,
 }
 
+impl<Id> Changelog<'_, Id> {
+    fn no_release() -> Self {
+        Self {
+            markdown: "No release pending.\n".into(),
+            entries: Vec::new(),
+        }
+    }
+}
+
 /// Split a Conventional Commits title like a commit header. Other prefixes, as in
 /// "Windows: fix paths", belong to the text.
 fn title_parts(title: &str) -> (Option<String>, String) {
@@ -178,28 +197,69 @@ pub fn render_grouped_changelog<'a, Id>(
     report: &'a BumpReport<Id>,
     membership: impl Fn(&Id) -> Option<(u64, Option<&'a str>)>,
 ) -> Changelog<'a, Id> {
-    configured_changelog(
-        version,
-        report,
-        &ChangelogOptions::default(),
-        membership,
-        |_| EntryDetails::default(),
-    )
+    let Some(version) = version else {
+        return Changelog::no_release();
+    };
+    let entries = changelog_entries(report, &ChangelogOptions::default(), membership, |_| {
+        EntryDetails::default()
+    });
+    Changelog {
+        markdown: default_markdown(version, &entries),
+        entries,
+    }
 }
 
-pub fn configured_changelog<'a, Id>(
+pub fn configured_changelog<'a, Id: Serialize>(
     version: Option<&str>,
     report: &'a BumpReport<Id>,
     options: &ChangelogOptions,
     membership: impl Fn(&Id) -> Option<(u64, Option<&'a str>)>,
     details: impl Fn(&Id) -> EntryDetails,
-) -> Changelog<'a, Id> {
-    let Some(version) = version else {
-        return Changelog {
-            markdown: "No release pending.\n".into(),
-            entries: Vec::new(),
-        };
+) -> Result<Changelog<'a, Id>, Diagnostic> {
+    render_entries(version, options, &[], &[], || {
+        changelog_entries(report, options, membership, details)
+    })
+}
+
+/// Render the prepared entries, dependency updates and manual notes as one release section.
+pub fn render_entries<'a, Id: Serialize + 'a>(
+    heading: Option<&str>,
+    options: &ChangelogOptions,
+    dependencies: &[(String, String)],
+    notes: &[String],
+    entries: impl FnOnce() -> Vec<ChangelogEntry<'a, Id>>,
+) -> Result<Changelog<'a, Id>, Diagnostic> {
+    let Some(heading) = heading else {
+        if let Some(source) = &options.changelog_template {
+            validate_template(source)?;
+        }
+        return Ok(Changelog::no_release());
     };
+    let entries = entries();
+    let markdown = if let Some(source) = &options.changelog_template {
+        render_template(source, heading, &entries, dependencies, notes)?
+    } else {
+        let mut markdown = default_markdown(heading, &entries);
+        if entries.is_empty() && !dependencies.is_empty() {
+            markdown.push_str("\n## Dependencies\n\n");
+            for (name, version) in dependencies {
+                writeln!(markdown, "- update {name} to {version}").unwrap();
+            }
+        }
+        for note in notes {
+            writeln!(markdown, "\n{note}").unwrap();
+        }
+        markdown
+    };
+    Ok(Changelog { markdown, entries })
+}
+
+pub fn changelog_entries<'a, Id>(
+    report: &'a BumpReport<Id>,
+    options: &ChangelogOptions,
+    membership: impl Fn(&Id) -> Option<(u64, Option<&'a str>)>,
+    details: impl Fn(&Id) -> EntryDetails,
+) -> Vec<ChangelogEntry<'a, Id>> {
     let mut entries = Vec::<ChangelogEntry<Id>>::new();
     let mut groups = HashMap::<u64, (usize, (bool, Bump))>::new();
     for decision in report.release_commits() {
@@ -259,9 +319,13 @@ pub fn configured_changelog<'a, Id>(
         entries.push(entry);
     }
     entries.sort_by_key(|entry| entry.rank);
+    entries
+}
+
+pub fn default_markdown<Id>(version: &str, entries: &[ChangelogEntry<Id>]) -> String {
     let mut markdown = format!("# {version}\n");
     let mut previous = None;
-    for entry in &entries {
+    for entry in entries {
         if previous != Some(&entry.section) {
             writeln!(markdown, "\n## {}\n", entry.section).unwrap();
             previous = Some(&entry.section);
@@ -284,5 +348,5 @@ pub fn configured_changelog<'a, Id>(
         }
         markdown.push('\n');
     }
-    Changelog { markdown, entries }
+    markdown
 }

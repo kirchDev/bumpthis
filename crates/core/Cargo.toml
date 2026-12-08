@@ -10,6 +10,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+minijinja = { version = "2", default-features = false, features = [
+  "debug",
+  "serde"
+] }
 serde = { version = "1", default-features = false, features = [
   "alloc",
   "derive"
