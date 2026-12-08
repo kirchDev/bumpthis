@@ -22,8 +22,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
-            jq -r '.[] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA and .base.ref == "main" and .head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == "bumpthis/release/main") | "pr=\(.number)"' >> "$GITHUB_OUTPUT"
+          # Every push to main merges a PR, but GitHub can list it a moment later.
+          for delay in 5 10 20 40 0; do
+            pulls=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+              jq -c '.[] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA and .base.ref == "main")')
+            [ -z "$pulls" ] || break
+            sleep "$delay"
+          done
+          if [ -z "$pulls" ]; then
+            echo "::error::No merged pull request found for $GITHUB_SHA. Rerun all jobs."
+            exit 1
+          fi
+          jq -r 'select(.head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == "bumpthis/release/main") | "pr=\(.number)"' <<< "$pulls" >> "$GITHUB_OUTPUT"
         shell: bash
 
   # Compile without credentials. The jobs below hold the Release App key.
