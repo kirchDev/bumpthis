@@ -1,4 +1,3 @@
-#[cfg(unix)]
 #[path = "support/forge.rs"]
 mod forge;
 mod support;
@@ -69,7 +68,6 @@ fn release_requires_explicit_opt_in_and_token() {
     }
 }
 
-#[cfg(unix)]
 mod lifecycle {
     use super::*;
     use std::fs;

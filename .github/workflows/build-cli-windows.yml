@@ -17,6 +17,11 @@ jobs:
           persist-credentials: false
       - name: Test the read-only CLI and MCP server with Git for Windows
         run: cargo test --locked --release --target $env:TARGET -p bumpthis --test mcp
+      - name: Test release workflows against local fixtures
+        run: >-
+          cargo test --locked --release --target $env:TARGET -p bumpthis --test release_pr --
+          dry_run_previews_the_managed_files direct_release_lands_the_plan
+          registry_recovery_publishes_dependencies crates_io_compares_the_release_archive
       - name: Package the tested executable
         shell: bash
         run: /usr/bin/tar --mtime=@0 --owner=0 --group=0 -czf "bumpthis-$TARGET.tar.gz" -C "target/$TARGET/release" bumpthis.exe
