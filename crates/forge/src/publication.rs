@@ -87,7 +87,7 @@ pub(super) trait Publisher: Forge {
         target: &ObjectId,
         text: ReleaseText<'_>,
         prerelease: bool,
-    ) -> Result<(), Error>;
+    ) -> Result<Release, Error>;
     /// False means absent. A different target is an error.
     fn tag_at(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error>;
     fn create_annotated_tag(&self, tag: &Tag, target: &ObjectId) -> Result<(), Error>;
@@ -150,14 +150,12 @@ pub(super) fn publish<F: Publisher>(
     }
     let created = forge.create_release(tag, target, text, prerelease);
     let succeeded = created.is_ok();
-    // A conflict or lost response can mean a concurrent publisher succeeded.
-    let record = forge
-        .published_record(tag, target, prerelease)?
-        .ok_or_else(|| {
-            created
-                .err()
-                .unwrap_or(Error::Invalid("Created release is missing"))
-        })?;
+    // A conflict or lost response can mean a concurrent publisher succeeded. The
+    // lookup can also lag behind a successful create response.
+    let record = match forge.published_record(tag, target, prerelease)? {
+        Some(record) => record,
+        None => created?,
+    };
     let record = compatible(record, tag, text)?;
     if !forge.tag_at(tag, target)? {
         return Err(Error::Invalid("Published release tag is missing"));

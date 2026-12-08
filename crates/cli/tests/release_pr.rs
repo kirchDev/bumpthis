@@ -844,10 +844,11 @@ suite = ["cli", "lib"]
                 "**Full changes:** [{range}](https://github.com/org/repo/compare/{range})\n"
             );
             let body = record["body"].as_str().unwrap();
-            assert!(
-                body == link || body.ends_with(&format!("\n\n{link}")),
-                "{body}"
-            );
+            assert!(body.ends_with(&format!("\n\n{link}")), "{body}");
+            // The CLI has no change of its own here.
+            let entry = "## Dependencies\n\n- update bumpthis-forge to 0.2.0\n";
+            assert_eq!(body.starts_with(entry), name == "bumpthis", "{body}");
+            assert_eq!(body.contains("Dependencies"), name == "bumpthis", "{body}");
             assert_eq!(body.contains("add another forge"), name == "bumpthis-forge");
         }
     }
@@ -1347,6 +1348,27 @@ notifications = { team = "slack" }"#,
         });
         let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
         assert_eq!(messages.lines().count(), 1);
+    }
+
+    #[test]
+    fn publishes_when_lookups_lag_behind_the_create_response() {
+        for draft in [false, true] {
+            let settings = format!("draft = {draft}");
+            let (repo, path, _) = merged_packages(MergeMethod::MergeCommit, &settings);
+            fs::create_dir(repo.0.join("read-lag")).unwrap();
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            for tag in ["v0.1.0", "lib-v0.1.0"] {
+                let record = format!("release-{tag}");
+                assert!(repo.0.join("read-lag").join(&record).exists(), "{tag}");
+                let record: Value =
+                    serde_json::from_slice(&fs::read(repo.0.join(record)).unwrap()).unwrap();
+                assert_eq!(record["draft"].as_bool().unwrap_or_default(), draft);
+            }
+            let writes = fs::read(repo.0.join("writes")).unwrap();
+            assert!(publish(&repo, &path).status.success());
+            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        }
     }
 
     #[test]

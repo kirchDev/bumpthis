@@ -525,7 +525,7 @@ impl crate::publication::Publisher for GitLab {
         target: &ObjectId,
         text: crate::ReleaseText<'_>,
         _prerelease: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Release, Error> {
         // Omitting ref requires the previously verified tag to exist.
         let record: GitLabRelease = self.api.request(
             "POST",
@@ -534,7 +534,8 @@ impl crate::publication::Publisher for GitLab {
                 "tag_name": tag.as_str(), "name": text.title, "description": text.body
             })),
         )?;
-        record.commit.check_target(tag, target)
+        record.commit.check_target(tag, target)?;
+        record.metadata(tag)
     }
     fn published_record(
         &self,
