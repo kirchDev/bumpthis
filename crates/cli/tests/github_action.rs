@@ -175,7 +175,7 @@ fn action_installs_the_checked_archive_for_the_runner_and_passes_through_status(
 
 #[test]
 fn preview_calculates_against_the_pr_base_with_paginated_renames() {
-    use serde_json::{Value, json};
+    use serde_json::json;
     let repo = Repo::new();
     commit_rules::configure(&repo);
     let config_file = repo.0.join("bumpthis.toml");
@@ -193,25 +193,7 @@ fn preview_calculates_against_the_pr_base_with_paginated_renames() {
     repo.git(&["checkout", "--detach", "-q", &base]);
     fs::write(&config_file, "").unwrap();
     fs::write(repo.0.join("rules.wasm"), b"untrusted working copy").unwrap();
-    let curl = repo.0.join("curl");
-    fs::write(
-        &curl,
-        r#"#!/bin/sh
-set -eu
-cat > /dev/null
-for url; do :; done
-case "$url" in
-  */pulls/43) cat pull ;;
-  */git/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) cat blob ;;
-  */files\?per_page=100\&page=1) cat first ;;
-  */files\?per_page=100\&page=2) cat second ;;
-  *) exit 1 ;;
-esac
-printf '\n200:50'
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    mock_preview_api(&repo);
     fs::write(
         repo.0.join("first"),
         json!(vec![json!({"filename":"docs/file"}); 100]).to_string(),
@@ -237,37 +219,7 @@ printf '\n200:50'
             .unwrap();
             fs::write(repo.0.join("second"),json!([{"filename":"ui/new","previous_filename":"api/old"},{"filename":".changeset/api.md","status":"added","sha":"a".repeat(40)}]).to_string()).unwrap();
         }
-        let pull = json!({"number":43,"state":"open","title":title,"base":{"sha":base,"ref":"dev"},"head":{"sha":"b".repeat(40)},"changed_files":count});
-        fs::write(repo.0.join("pull"), pull.to_string()).unwrap();
-        fs::write(
-            repo.0.join("event"),
-            json!({"pull_request":pull}).to_string(),
-        )
-        .unwrap();
-        fs::write(repo.0.join("output"), "").unwrap();
-        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
-            .args(["pr-preview", "calculate"])
-            .current_dir(&repo.0)
-            .env("GITHUB_SERVER_URL", "https://acme.ghe.com")
-            .env("GITHUB_API_URL", "https://api.acme.ghe.com")
-            .env("GITHUB_REPOSITORY", "org/repo")
-            .env("GITHUB_TOKEN", "test-token")
-            .env("GITHUB_EVENT_PATH", "event")
-            .env("GITHUB_STEP_SUMMARY", "summary")
-            .env("GITHUB_OUTPUT", "output")
-            .env(
-                "PATH",
-                std::env::join_paths(
-                    std::iter::once(repo.0.clone())
-                        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-                )
-                .unwrap(),
-            )
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let output = fs::read_to_string(repo.0.join("output")).unwrap();
-        let report: Value = serde_json::from_str(output.strip_prefix("report=").unwrap()).unwrap();
+        let report = preview_report(&repo, title, count);
         assert_eq!(report["state"], state, "{report}");
         assert!(
             report["summary"].as_str().unwrap().contains(detail),
@@ -277,4 +229,84 @@ printf '\n200:50'
             assert!(report["summary"].as_str().unwrap().contains("2.0.1"));
         }
     }
+}
+
+fn mock_preview_api(repo: &Repo) {
+    let curl = repo.0.join("curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/sh
+set -eu
+cat > /dev/null
+for url; do :; done
+case "$url" in
+  */pulls/43) cat pull ;;
+  */git/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) cat blob ;;
+  */files\?per_page=100\&page=1) cat first ;;
+  */files\?per_page=100\&page=2) cat second ;;
+  *) exit 1 ;;
+esac
+printf '\n200:50'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn preview_report(repo: &Repo, title: &str, count: usize) -> serde_json::Value {
+    use serde_json::{Value, json};
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let pull = json!({"number":43,"state":"open","title":title,"base":{"sha":base,"ref":"dev"},"head":{"sha":"b".repeat(40)},"changed_files":count});
+    fs::write(repo.0.join("pull"), pull.to_string()).unwrap();
+    fs::write(
+        repo.0.join("event"),
+        json!({"pull_request":pull}).to_string(),
+    )
+    .unwrap();
+    fs::write(repo.0.join("output"), "").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        .args(["pr-preview", "calculate"])
+        .current_dir(&repo.0)
+        .env("XDG_CACHE_HOME", repo.0.join("cache"))
+        .env("GITHUB_SERVER_URL", "https://acme.ghe.com")
+        .env("GITHUB_API_URL", "https://api.acme.ghe.com")
+        .env("GITHUB_REPOSITORY", "org/repo")
+        .env("GITHUB_TOKEN", "test-token")
+        .env("GITHUB_EVENT_PATH", "event")
+        .env("GITHUB_STEP_SUMMARY", "summary")
+        .env("GITHUB_OUTPUT", "output")
+        .env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(repo.0.clone())
+                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+            )
+            .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let output = fs::read_to_string(repo.0.join("output")).unwrap();
+    let report: Value = serde_json::from_str(output.strip_prefix("report=").unwrap()).unwrap();
+    report
+}
+
+#[test]
+fn preview_names_the_install_command_for_a_missing_base_plugin() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("bumpthis.toml"), format!(
+        "[plugins.legacy]\nkind='commit-rules'\nurl='https://example.org/rules.wasm'\nsha256='{}'",
+        "a".repeat(64)
+    )).unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure");
+    mock_preview_api(&repo);
+    fs::write(repo.0.join("first"), r#"[{"filename":"src/file"}]"#).unwrap();
+    let report = preview_report(&repo, "SEARCH+ enable", 1);
+    assert_eq!(report["state"], "error", "{report}");
+    let summary = report["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("legacy") && summary.contains("bumpthis plugin install"),
+        "{summary}"
+    );
 }

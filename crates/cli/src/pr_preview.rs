@@ -87,7 +87,7 @@ fn forecast(
     let (state, summary) = match result {
         Err(err) if matches!(err.code, "lint.invalid_message" | "lint.unknown_type") =>
             (State::Failure, "The title fails Conventional Commit lint. Edit it and the preview will refresh.".into()),
-        Err(err) if err.code.starts_with("plugin.") => (State::Error, format!("Preview unavailable: {}", escape(&err.message))),
+        Err(err) if err.code.starts_with("plugin.") => (State::Error, format!("Preview unavailable: {} {}", escape(&err.message), escape(&err.suggestion))),
         Err(err) => (State::Error, format!("Preview unavailable (<code>{}</code>).", escape(err.code))),
         Ok(_) if !complete => (State::Success, "Title passes. Forecast unavailable because GitHub returned an incomplete changed-file list.".into()),
         Ok(rows) if rows.is_empty() => (State::Success, "No configured component is affected.".into()),
