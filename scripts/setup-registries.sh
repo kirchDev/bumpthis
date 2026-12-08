@@ -25,7 +25,8 @@ wait_for_placeholder() {
   for ((attempt = 0; attempt < attempts; attempt++)); do
     [[ "$visible" != true ]] || return 0
     sleep "$delay"
-    visible=$(placeholder_visible)
+    # A short registry outage must not end the wait.
+    visible=$(placeholder_visible) || visible=false
   done
   if [[ "$visible" != true ]]; then
     echo "Timed out waiting for $package@0.0.0. Rerun this step when it is visible." >&2
@@ -38,7 +39,7 @@ wait_for_placeholder() {
 after_publish() {
   local status=$1
   if [[ "$status" == 130 || "$status" == 143 ]]; then exit "$status"; fi
-  visible=$(placeholder_visible)
+  visible=$(placeholder_visible) || visible=false
   if [[ "$status" == 0 ]]; then
     wait_for_placeholder
   elif [[ "$visible" != true ]]; then
