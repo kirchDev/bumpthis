@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use crate::{Commit, NonConventional};
 
 /// Ordered by release impact, so ties never depend on input order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Bump {
     #[default]
     None,
