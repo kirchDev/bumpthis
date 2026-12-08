@@ -162,6 +162,12 @@
         }
       ],
       "properties": {
+        "env": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "interpreter": {
           "type": ["string", "null"]
         },
@@ -177,8 +183,16 @@
       "type": "string"
     },
     "Registry": {
-      "enum": ["crates-io", "npm"],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": ["crates-io", "npm"],
+          "type": "string"
+        },
+        {
+          "pattern": "^plugin:.+$",
+          "type": "string"
+        }
+      ]
     },
     "ReleaseCommand": {
       "additionalProperties": false,

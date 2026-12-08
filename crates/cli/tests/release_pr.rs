@@ -2263,6 +2263,92 @@ echo again >> '{0}'
     }
 
     #[test]
+    fn pypi_preview_reconciles_wheel_and_sdist_at_local_index() {
+        let output = Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/pypi/release.py"
+            ))
+            .arg(env!("CARGO_BIN_EXE_bumpthis"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn plugin_settings(mapping: &str) -> String {
+        let interpreter = if cfg!(windows) { "python" } else { "python3" };
+        format!(
+            "publish = {{ {mapping} }}\nplugins.index = {{ kind='registry', interpreter='{interpreter}', path='index.py', sha256='399404dd91a88b51834f4e816faff1da45adc5df023acca88d6d0bad9c359174' }}"
+        )
+    }
+
+    #[test]
+    fn registry_plugin_dry_run_looks_up_then_release_publishes_dependencies_first() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            &plugin_settings("cli='plugin:index', lib='plugin:index'"),
+            |repo| {
+                fs::write(
+                    repo.0.join("index.py"),
+                    include_bytes!("fixtures/registry-plugin.py"),
+                )
+                .unwrap()
+            },
+        );
+        let calls = repo.0.join("registry-calls");
+        assert!(!calls.exists());
+        let preview = publish_with(&repo, &path, "17", &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert_eq!(
+            fs::read_to_string(&calls)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["lookup lib", "lookup cli"]
+        );
+        let release = publish(&repo, &path);
+        assert!(release.status.success(), "{release:?}");
+        let uploads: Vec<_> = fs::read_to_string(calls)
+            .unwrap()
+            .lines()
+            .filter(|s| s.starts_with("upload"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(uploads, ["upload lib", "upload cli"]);
+    }
+
+    #[test]
+    fn direct_release_publishes_with_the_registry_plugin() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            plugin_settings("'.'='plugin:index'"),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("index.py"),
+            include_bytes!("fixtures/registry-plugin.py"),
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml", "index.py"]);
+        repo.commit("chore: configure registry");
+        let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        let calls = repo.0.join("registry-calls");
+        assert_eq!(fs::read_to_string(&calls).unwrap().trim(), "lookup widget");
+        let release = release_with(&repo, &path, &["--direct"]);
+        assert!(release.status.success(), "{release:?}");
+        assert_eq!(
+            fs::read(repo.0.join("widget.artifact")).unwrap(),
+            b"package"
+        );
+    }
+
+    #[test]
     fn dry_run_orders_publication_and_keeps_the_forge_and_registry_untouched() {
         let (repo, path, pull) = merged_packages(
             MergeMethod::Squash,

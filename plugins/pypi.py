@@ -1,0 +1,126 @@
+"""bumpthis protocol 1 registry plugin for Python 3.11+."""
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import urlopen
+
+
+def python_version(version):
+    base, _, suffix = version.partition("-")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", base):
+        raise ValueError("unsupported public version")
+    if not suffix:
+        return base
+    if match := re.fullmatch(r"(alpha|beta|rc)\.([0-9]+)", suffix):
+        pre = {"alpha": "a", "beta": "b", "rc": "rc"}[match[1]]
+        return f"{base}{pre}{match[2]}"
+    if match := re.fullmatch(r"snapshot\.g([0-9a-f]{40}|[0-9a-f]{64})", suffix):
+        return f"{base}.dev1{int('1' + match[1], 16)}"
+    if match := re.fullmatch(r"nightly\.([0-9]{8})\.([1-9][0-9]*)", suffix):
+        return f"{base}.dev2{match[1]}{match[2].zfill(8)}"
+    raise ValueError("unsupported public version")
+
+
+def lookup(name, version):
+    base = os.environ.get("BUMPTHIS_PYPI_INDEX", "https://pypi.org").rstrip("/")
+    url = f"{base}/pypi/{quote(name, safe='')}/{quote(version, safe='')}/json"
+    try:
+        with urlopen(url, timeout=30) as reply:
+            return {f["filename"]: f["digests"]["sha256"] for f in json.load(reply)["urls"]}
+    except HTTPError as error:
+        if error.code == 404:
+            return {}
+        raise
+
+
+def set_version(path, original, converted):
+    text = path.read_text(encoding="utf-8")
+    document = tomllib.loads(text)
+    if document["project"]["version"] != original:
+        raise ValueError("project version differs from release")
+    if original == converted:
+        return
+    document["project"]["version"] = converted
+    # Match the scalar through the parsed document, preserving unrelated TOML.
+    for match in re.finditer(r"""(["'])""" + re.escape(original) + r"""\1""", text):
+        changed = text[:match.start()] + json.dumps(converted) + text[match.end():]
+        if tomllib.loads(changed) == document:
+            path.write_text(changed, encoding="utf-8")
+            return
+    raise ValueError("expected a static project.version string")
+
+
+def normalize_sdist(path):
+    # Some backends stamp gzip, tar headers and generated metadata at build time.
+    normalized = path.with_suffix(".tmp")
+    with tarfile.open(path, "r:gz") as src, normalized.open("wb") as raw:
+        with gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as zipped:
+            with tarfile.open(fileobj=zipped, mode="w|") as dst:
+                for member in sorted(src.getmembers(), key=lambda item: item.name):
+                    member.mtime = member.uid = member.gid = 0
+                    member.uname = member.gname = ""
+                    for key in ("mtime", "ctime", "atime"):
+                        member.pax_headers.pop(key, None)
+                    dst.addfile(member, src.extractfile(member) if member.isfile() else None)
+    normalized.replace(path)
+
+
+def build(request, version):
+    dest = Path(request["artifacts"])
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "project"
+        shutil.copytree(request["project"], project, ignore=shutil.ignore_patterns(".git"))
+        set_version(project / "pyproject.toml", request["version"], version)
+        env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "PYTHONPATH", "TMPDIR", "TEMP", "TMP")
+               if k in os.environ}
+        env["SOURCE_DATE_EPOCH"] = "315532800"
+        subprocess.run([sys.executable, "-B", "-m", "build", "--no-isolation",
+                        "--outdir", str(dest), str(project)], check=True,
+                       stdout=sys.stderr, env=env)
+    wheel, = dest.glob("*.whl")
+    sdist, = dest.glob("*.tar.gz")
+    name = re.sub(r"[-_.]+", "_", request["name"]).lower()
+    if not (wheel.name.lower().startswith(f"{name}-{version}-") and
+            sdist.name.lower() == f"{name}-{version}.tar.gz"):
+        raise ValueError("unexpected distribution identity")
+    normalize_sdist(sdist)
+    files = {}
+    for file in (sdist, wheel):
+        with file.open("rb") as stream:
+            files[file.name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return files
+
+
+def main():
+    message = json.load(sys.stdin)
+    if message["protocol"] != 1:
+        raise ValueError("unsupported protocol")
+    request = message["input"]
+    version = python_version(request["version"])
+    match request["action"]:
+        case "lookup":
+            output = lookup(request["name"], version)
+        case "build":
+            output = build(request, version)
+        case "upload":
+            subprocess.run([sys.executable, "-B", "-m", "twine", "upload",
+                            "--non-interactive", request["file"]], stdout=sys.stderr, check=True)
+            output = None
+        case _:
+            raise ValueError("unknown action")
+    json.dump({"protocol": 1, "output": output}, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

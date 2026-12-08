@@ -355,22 +355,11 @@ fn publications(
             .map(|main| *main == name && stable.is_some() && newer.is_empty());
         let manifests =
             version_files::release_manifests(root, snapshot.commit.as_str(), &config, &name)?;
-        if let Some(&registry) = config.publish.get(&name) {
-            let filename = match registry {
-                bumpthis_config::Registry::CratesIo => "Cargo.toml",
-                bumpthis_config::Registry::Npm => "package.json",
-            };
-            let manifest = manifests
-                .iter()
-                .find(|file| Path::new(file).ends_with(filename))
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "Published component '{name}' requires a {filename} package."
-                    ))
-                })?;
+        if let Some(target) = config.publish.get(&name) {
+            let manifest = registry::manifest(&name, target, &manifests)?;
             packages.insert(
                 name.clone(),
-                (manifest.clone(), section.version.clone(), registry),
+                (manifest, section.version.clone(), target.clone()),
             );
         }
         for manifest in manifests {
@@ -394,7 +383,14 @@ fn publications(
         .collect();
     let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
     version_files::verify_versions(&sources, &targets)?;
-    let packages = registry::plan(root, snapshot.commit.as_str(), &config, packages, &sources)?;
+    let packages = registry::plan(
+        root,
+        snapshot.commit.as_str(),
+        snapshot.parent.as_str(),
+        &config,
+        packages,
+        &sources,
+    )?;
     Ok(Publications {
         after_publication: config.release_commands.after_publication,
         release_comments: config.release_comments,

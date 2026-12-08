@@ -50,6 +50,8 @@ pub struct Plugin {
     pub kind: PluginKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interpreter: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
     #[serde(flatten)]
     pub source: Source,
 }
@@ -92,6 +94,18 @@ impl Plugin {
             return Err(error(
                 name,
                 "only registry programs may specify an interpreter name",
+            ));
+        }
+        if !self.env.is_empty()
+            && (self.kind != PluginKind::Registry
+                || self
+                    .env
+                    .iter()
+                    .any(|key| key.is_empty() || key.contains(['=', '\0'])))
+        {
+            return Err(error(
+                name,
+                "expected environment variable names for a registry program",
             ));
         }
         let downloads: Vec<_> = match &self.source {
