@@ -11,7 +11,7 @@ impl Scratch {
         &self.0
     }
 
-    fn create() -> Result<Self, Error> {
+    pub(super) fn create() -> Result<Self, Error> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let temp = std::env::temp_dir();
         let temp = std::path::absolute(&temp)

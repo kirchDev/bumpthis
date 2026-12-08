@@ -19,8 +19,8 @@ use bumpthis_core::{Diagnostic, Location};
 use bumpthis_git::{RootFile, head_commit, read_root_files, worktree_root};
 use settings::Settings;
 pub use settings::{
-    Component, Config, LintTypePolicy, NotificationService, Registry, Updater, Verification,
-    VersionFile,
+    Component, Config, LintTypePolicy, NotificationService, Registry, ReleaseCommand,
+    ReleaseCommands, Updater, Verification, VersionFile,
 };
 
 const NAMES: [&str; 3] = ["bumpthis.toml", "bumpthis.yaml", "bumpthis.json"];

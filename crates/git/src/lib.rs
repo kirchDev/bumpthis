@@ -12,7 +12,7 @@ pub use pull_requests::{MergeStrategy, PullRequests};
 mod revert;
 mod scratch;
 mod snapshot;
-pub use snapshot::ApiSnapshots;
+pub use snapshot::{ApiSnapshots, ReleaseCheckout};
 mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;

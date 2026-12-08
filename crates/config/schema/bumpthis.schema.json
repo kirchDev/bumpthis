@@ -120,6 +120,80 @@
       "enum": ["crates-io", "npm"],
       "type": "string"
     },
+    "ReleaseCommand": {
+      "additionalProperties": false,
+      "properties": {
+        "argv": {
+          "allOf": [
+            {
+              "items": [
+                {
+                  "minLength": 1
+                }
+              ]
+            }
+          ],
+          "description": "Program name followed by its literal arguments.",
+          "items": {
+            "pattern": "^[^\u0000]*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "env": {
+          "items": {
+            "pattern": "^[^=\u0000]+$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "paths": {
+          "items": {
+            "pattern": "^(?!(?:.*/)?(?:\\.{1,2}|\\.[gG][iI][tT])(?:/|$))[^/:\\\\\\x00]+(?:/[^/:\\\\\\x00]+)*$",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["argv"],
+      "type": "object"
+    },
+    "ReleaseCommands": {
+      "additionalProperties": false,
+      "properties": {
+        "after-publication": {
+          "allOf": [
+            {
+              "properties": {
+                "paths": {
+                  "maxItems": 0
+                }
+              }
+            }
+          ],
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReleaseCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before-commit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReleaseCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Section": {
       "additionalProperties": false,
       "properties": {
@@ -466,6 +540,14 @@
       "description": "Explicit stable version for the next release.",
       "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$",
       "type": ["string", "null"]
+    },
+    "release-commands": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ReleaseCommands"
+        }
+      ],
+      "description": "Custom commands for release preparation and publication."
     },
     "release-comments": {
       "description": "Comment on merged pull requests and their closed issues after publication.",

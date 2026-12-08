@@ -69,11 +69,87 @@ pub enum Updater {
     Podspec,
 }
 
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
+pub struct ReleaseCommands {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_commit: Option<ReleaseCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(extend("allOf" = [{"properties":{"paths":{"maxItems":0}}}])))]
+    pub after_publication: Option<ReleaseCommand>,
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseCommand {
+    /// Program name followed by its literal arguments.
+    #[cfg_attr(test, schemars(length(min = 1), extend("items" = {"type":"string","pattern":"^[^\u{0}]*$"}, "allOf" = [{"items":[{"minLength":1}]}])))]
+    pub argv: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(extend("items" = {"type":"string","pattern":"^[^=\u{0}]+$"})))]
+    pub env: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, schemars(extend("items" = {"type":"string","pattern":r"^(?!(?:.*/)?(?:\.{1,2}|\.[gG][iI][tT])(?:/|$))[^/:\\\x00]+(?:/[^/:\\\x00]+)*$"})))]
+    pub paths: Vec<String>,
+}
+
+impl ReleaseCommands {
+    fn validate(&self) -> Result<(), Diagnostic> {
+        let invalid = |message| {
+            Diagnostic::new(
+                "config.invalid_setting",
+                message,
+                "Check the release-commands configuration.",
+            )
+        };
+        for command in self.before_commit.iter().chain(&self.after_publication) {
+            if command.argv.first().is_none_or(String::is_empty)
+                || command.argv.iter().any(|a| a.contains('\0'))
+            {
+                return Err(invalid(
+                    "Expected a nonempty release command with a program name.",
+                ));
+            }
+            if command
+                .env
+                .iter()
+                .any(|name| name.is_empty() || name.contains(['=', '\0']))
+            {
+                return Err(invalid(
+                    "Expected environment variable names for the release command.",
+                ));
+            }
+            for path in &command.paths {
+                if path.contains(['\\', ':', '\0'])
+                    || path
+                        .split('/')
+                        .any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"))
+                {
+                    return Err(invalid(
+                        "Expected repository-relative release command paths.",
+                    ));
+                }
+            }
+        }
+        if self
+            .after_publication
+            .as_ref()
+            .is_some_and(|c| !c.paths.is_empty())
+        {
+            return Err(invalid("Only before-commit commands can declare paths."));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub draft: bool,
     pub major_tag: bool,
     pub signoff: Option<String>,
+    pub release_commands: ReleaseCommands,
     pub changeset_dir: String,
     pub comment_mention: String,
     pub prerelease_labels: BTreeMap<String, String>,
@@ -129,6 +205,7 @@ impl Default for Config {
             draft: false,
             major_tag: false,
             signoff: None,
+            release_commands: Default::default(),
             attachments: BTreeMap::new(),
             verification: Verification::default(),
             release_comments: false,
@@ -258,6 +335,9 @@ pub(crate) struct Settings {
         ))
     )]
     pub(super) signoff: Option<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    /// Custom commands for release preparation and publication.
+    release_commands: ReleaseCommands,
     /// Repository-relative directory containing changeset Markdown files.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
@@ -478,6 +558,7 @@ impl Settings {
             major_tag: config.major_tag,
             release_comments: config.release_comments,
             signoff: config.signoff.clone(),
+            release_commands: config.release_commands.clone(),
             changeset_dir: (config.changeset_dir != ".changeset")
                 .then(|| config.changeset_dir.clone()),
             comment_mention: (config.comment_mention != "/bumpthis")
@@ -590,7 +671,9 @@ impl Settings {
                 ));
             }
         }
+        self.release_commands.validate()?;
         let mut config = Config {
+            release_commands: self.release_commands,
             signoff,
             draft: self.draft,
             major_tag: self.major_tag,

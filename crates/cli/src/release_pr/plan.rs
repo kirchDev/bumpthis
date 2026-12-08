@@ -182,6 +182,14 @@ impl Plan {
             }
             if needs_checker {
                 plan.add(State::NotVerifiable, "File edits, managed branch and pull request depend on the checked release version");
+                if let Some(command) = &config.release_commands.before_commit {
+                    crate::release_commands::preview(
+                        plan,
+                        State::NotVerifiable,
+                        "Before release commit (if a release is pending)",
+                        command,
+                    );
+                }
                 plan.add(State::NotVerifiable, "Forge write permissions");
                 return Ok(None);
             }

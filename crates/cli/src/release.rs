@@ -217,6 +217,7 @@ impl Publication {
 }
 
 struct Publications {
+    after_publication: Option<bumpthis_config::ReleaseCommand>,
     release_comments: bool,
     verification: bumpthis_config::Verification,
     notifications: notifications::Targets,
@@ -231,6 +232,11 @@ fn publications(
     let root = snapshot.path();
     // Discovery and tag formats come from the release PR's original base.
     let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
+    if let Some(command) = &config.release_commands.before_commit {
+        snapshot
+            .verify_command_paths(&command.paths)
+            .map_err(forge_error)?;
+    }
     if client.bitbucket_cloud().is_some()
         && (config.draft
             || config.components.values().any(|c| c.draft)
@@ -389,6 +395,7 @@ fn publications(
     version_files::verify_versions(&sources, &targets)?;
     let packages = registry::plan(root, snapshot.commit.as_str(), &config, packages, &sources)?;
     Ok(Publications {
+        after_publication: config.release_commands.after_publication,
         release_comments: config.release_comments,
         verification: config.verification,
         releases,
@@ -431,6 +438,7 @@ pub fn run(
         })?;
     }
     if release.resend.is_empty() {
+        release.run_after_publication(urls.len())?;
         release.comment(client.as_ref(), &urls);
     }
     let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
@@ -454,6 +462,7 @@ pub fn run(
 }
 
 pub(crate) struct VerifiedRelease {
+    after_publication: Option<bumpthis_config::ReleaseCommand>,
     release_comments: bool,
     number: u64,
     base: Branch,
@@ -504,6 +513,7 @@ impl VerifiedRelease {
             ));
         }
         let Publications {
+            after_publication,
             release_comments,
             verification,
             releases,
@@ -519,6 +529,7 @@ impl VerifiedRelease {
             preview,
         )?;
         Ok(Self {
+            after_publication,
             release_comments,
             number,
             base: base.clone(),
@@ -530,6 +541,32 @@ impl VerifiedRelease {
             releases,
             packages,
         })
+    }
+
+    fn publication_command(
+        &self,
+        public_releases: usize,
+    ) -> Option<&bumpthis_config::ReleaseCommand> {
+        self.after_publication
+            .as_ref()
+            .filter(|_| self.resend.is_empty() && public_releases == self.releases.len())
+    }
+
+    pub fn run_after_publication(&self, public_releases: usize) -> Result<(), Diagnostic> {
+        if let Some(command) = self.publication_command(public_releases) {
+            let versions = self
+                .releases
+                .iter()
+                .map(|p| (p.name.clone(), p.section.version.to_string()))
+                .collect();
+            crate::release_commands::after_publication(
+                self.repo.path(),
+                self.repo.commit.as_str(),
+                command,
+                &versions,
+            )?;
+        }
+        Ok(())
     }
 
     pub fn has_packages(&self) -> bool {
