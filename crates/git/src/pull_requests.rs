@@ -34,6 +34,7 @@ struct PullGroup {
 
 #[derive(Debug, Default)]
 pub struct PullRequests {
+    parents: HashMap<String, Vec<String>>,
     /// Commit ID to PR number and the evidence for membership.
     members: HashMap<String, (u64, &'static str)>,
     groups: HashMap<u64, PullGroup>,
@@ -59,6 +60,48 @@ impl PullRequests {
     pub(super) fn add_proposal(&mut self, number: u64, evidence: &'static str) {
         self.members.insert(String::new(), (number, evidence));
         self.groups.entry(number).or_default();
+    }
+
+    pub fn pending(&self, id: &str) -> bool {
+        self.parents.contains_key(id)
+    }
+
+    /// Git proves a group through a classified PR or a merge's side ancestry
+    /// minus everything already reachable from its first parent.
+    pub fn proven_members<'a>(&'a self, id: &'a str) -> Option<HashSet<&'a str>> {
+        let parents = self.parents.get(id)?;
+        let number = self.members.get(id).and_then(|(number, _)| {
+            (self.groups[number].strategy != MergeStrategy::Unknown).then_some(*number)
+        });
+        if number.is_none() && parents.len() < 2 {
+            return None;
+        }
+        let mut members = HashSet::from([id]);
+        if let Some(number) = number {
+            members.extend(
+                self.members
+                    .iter()
+                    .filter(|(_, (n, _))| *n == number)
+                    .map(|(id, _)| id.as_str()),
+            );
+        }
+        if parents.len() > 1 {
+            let reachable = |roots: &'a [String]| {
+                let mut seen = HashSet::new();
+                let mut stack: Vec<_> = roots.iter().collect();
+                while let Some(node) = stack.pop() {
+                    if let Some(parents) = self.parents.get(node)
+                        && seen.insert(node.as_str())
+                    {
+                        stack.extend(parents);
+                    }
+                }
+                seen
+            };
+            let base = reachable(&parents[..1]);
+            members.extend(reachable(&parents[1..]).difference(&base).copied());
+        }
+        Some(members)
     }
 
     pub fn introducing_merge(&self, id: &str) -> Option<&str> {
@@ -168,7 +211,13 @@ impl PullRequests {
 }
 
 pub(super) fn detect(commits: &[Commit], head: Option<&str>) -> PullRequests {
-    let mut pulls = PullRequests::default();
+    let mut pulls = PullRequests {
+        parents: commits
+            .iter()
+            .map(|c| (c.id.clone(), c.parents.clone()))
+            .collect(),
+        ..Default::default()
+    };
     let graph: HashMap<_, _> = commits.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut visited = HashSet::new();
     let mut stack = Vec::from_iter(head.map(|id| (id, None)));

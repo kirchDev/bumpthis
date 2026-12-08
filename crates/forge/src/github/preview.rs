@@ -26,6 +26,14 @@ pub struct PreviewHead {
     pub sha: String,
 }
 
+#[derive(Deserialize)]
+pub struct PreviewFile {
+    pub filename: String,
+    pub previous_filename: Option<String>,
+    pub status: Option<String>,
+    sha: Option<String>,
+}
+
 impl GitHub {
     pub fn current_preview(&self, expected: &PreviewPull) -> Result<Option<PreviewPull>, Error> {
         let live: PreviewPull =
@@ -55,18 +63,37 @@ impl GitHub {
     }
 
     pub fn preview_paths(&self, pull: &PreviewPull) -> Result<Option<BTreeSet<String>>, Error> {
-        #[derive(Deserialize)]
-        struct File {
-            filename: String,
-            previous_filename: Option<String>,
-        }
-        let files: Vec<File> = self.preview_pages(&format!("/pulls/{}/files", pull.number))?;
-        Ok((files.len() == pull.changed_files).then(|| {
+        Ok(self.preview_files(pull)?.map(|files| {
             files
                 .into_iter()
                 .flat_map(|f| std::iter::once(f.filename).chain(f.previous_filename))
                 .collect()
         }))
+    }
+
+    pub fn preview_files(&self, pull: &PreviewPull) -> Result<Option<Vec<PreviewFile>>, Error> {
+        let files = self.preview_pages(&format!("/pulls/{}/files", pull.number))?;
+        Ok((files.len() == pull.changed_files).then_some(files))
+    }
+
+    /// Read the immutable Git blob named by the PR file listing.
+    pub fn preview_blob(&self, file: &PreviewFile) -> Result<Vec<u8>, Error> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        #[derive(Deserialize)]
+        struct Blob {
+            encoding: String,
+            content: String,
+        }
+        let sha = ObjectId::new(file.sha.as_deref().ok_or(Error::InvalidResponse)?)?;
+        let blob: Blob = self
+            .api
+            .request("GET", &format!("/git/blobs/{}", sha.as_str()), None)?;
+        if blob.encoding != "base64" {
+            return Err(Error::InvalidResponse);
+        }
+        STANDARD
+            .decode(blob.content.replace(['\r', '\n'], ""))
+            .map_err(|_| Error::InvalidResponse)
     }
 
     pub fn publish_preview(

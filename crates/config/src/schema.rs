@@ -68,6 +68,7 @@ fn schema_and_loader_agree_on_configuration_structure() {
             false,
             json!({"components":{"api":{"tag-template":"{version}-{version}"}}}),
         ),
+        (false, json!({"changeset-dir":"notes/../files"})),
         (false, json!({"comment-mention":"/bump this"})),
         (false, json!({"signoff":"Release Bot"})),
         (false, json!({"maintenance-branches":{"1.x":"1.x"}})),

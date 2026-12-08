@@ -35,7 +35,7 @@ impl PreviewCheckout {
     }
 
     pub fn prepare(&self, edits: &BTreeMap<String, String>) -> Result<(), Error> {
-        let tree = edited_tree(self.path(), &self.source, edits)?;
+        let tree = edited_tree(self.path(), &self.source, &super::write_edits(edits))?;
         let source = self.source.as_str();
         let timestamp = checked(git(self.path()).args(["show", "-s", "--format=%ct", source]))?;
         let date = format!("@{} +0000", timestamp.trim_end());
