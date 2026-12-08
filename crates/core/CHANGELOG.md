@@ -1,3 +1,15 @@
+# 0.5.0 (2026-12-08)
+
+## Features
+
+- **changelog:** support custom release note templates ([20ff0ef](https://github.com/kirchdev/bumpthis/commit/20ff0efec5f04b8d04d4abab0082e03060d073e6))
+- **config:** provide a JSON schema for the configuration ([26ea631](https://github.com/kirchdev/bumpthis/commit/26ea6316cca0f7b0774adaa491ac37535c61d4c3))
+- **git:** correct pending release entries from later commits ([c4dd3d4](https://github.com/kirchdev/bumpthis/commit/c4dd3d4600957e2c63d02a6cf52edbb1f4996fef))
+- **cli:** publish snapshot and nightly packages ([a62991b](https://github.com/kirchdev/bumpthis/commit/a62991bb83b766d79aa00af5709bdd07596ca396))
+- **release:** support committed change files ([dcecbb0](https://github.com/kirchdev/bumpthis/commit/dcecbb0bcbac5e018043fb0a84ba06f0244446a3))
+- translate other commit formats through plugins ([2e9c635](https://github.com/kirchdev/bumpthis/commit/2e9c635d083b755d93bc34e59ac1df1daa5ad619))
+- **cli:** install bumpthis from npm and crates.io ([50c096e](https://github.com/kirchdev/bumpthis/commit/50c096eb037f08dc128e78da77d92032db480f38))
+
 # 0.1.0 (2026-12-07)
 
 ## Features
