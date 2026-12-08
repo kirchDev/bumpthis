@@ -19,7 +19,7 @@ if url == "https://actions.invalid/token?job=1&audience=crates.io":
 if url == "https://crates.io/api/v1/trusted_publishing/tokens":
     method = sys.argv[sys.argv.index("--request") + 1]
     config = sys.stdin.read()
-    with (root / "token-requests").open("a") as log:
+    with (root / "token-requests").open("a", newline="\n") as log:
         if method == "POST":
             assert (root / "verified-crate").exists()
             assert "fixture-jwt" in config
@@ -128,7 +128,7 @@ for line in sys.stdin:
         payload = json.loads(json.loads(line.removeprefix("data-binary = ")))
 
 def git(*args, data=None):
-    return subprocess.check_output(["git", "-C", root, *args], input=data, text=True).strip()
+    return subprocess.check_output(["git", "-C", root, *args], input=data.encode() if data is not None else None).decode().strip()
 
 def respond(value, status=200):
     print(json.dumps(value))

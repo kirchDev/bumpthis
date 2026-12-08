@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -23,6 +24,9 @@ if (preview and args[0] == "pack") or ((preview or workspace) and args[0] in ("p
     os.environ["npm_config_offline"] = "true"
     os.environ["npm_config_cache"] = str(root / "npm-cache")
     os.environ["PATH"] = os.environ["PATH"].split(os.pathsep, 1)[1]
+    if os.name == "nt":
+        npm = Path(shutil.which("npm.cmd")).parent / "node_modules/npm/bin/npm-cli.js"
+        sys.exit(subprocess.call(["node", npm, *args]))
     os.execvp("npm", ["npm", *args])
 if args == ["prefix"]:
     print(Path.cwd())
@@ -36,8 +40,9 @@ if args[0] == "--version":
     sys.exit(0)
 if trusted:
     assert "NODE_AUTH_TOKEN" not in os.environ
+    assert "GITHUB_TOKEN" not in os.environ
     assert Path(os.environ["NPM_CONFIG_USERCONFIG"]).parent == Path.cwd()
-    assert f"--prefix={Path.cwd()}" in sys.argv
+    assert any(Path(arg.removeprefix("--prefix=")) == Path.cwd() for arg in sys.argv if arg.startswith("--prefix="))
     if args[0] == "publish":
         assert os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] == "fixture-identity"
         if (root / "reject-identity").exists():
@@ -105,7 +110,7 @@ elif args[0] == "publish":
         sys.exit(1)
     with record_path(name, pkg["version"]).open("x") as record:
         json.dump({**pkg, "dist": {"integrity": integrity(blob)}}, record)
-    with (root / "uploads").open("a") as log:
+    with (root / "uploads").open("a", newline="\n") as log:
         print(name, file=log)
 else:
     sys.exit(2)

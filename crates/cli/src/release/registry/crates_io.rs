@@ -78,14 +78,10 @@ pub(super) fn publish(
     let archive = artifacts
         .join("package")
         .join(format!("{name}-{version}.crate"));
-    let digest = pkg.checked(Command::new("sha256sum").arg(&archive))?;
-    let checksum = std::str::from_utf8(&digest)
-        .ok()
-        .and_then(|line| line.split_whitespace().next())
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| pkg.error("Cannot checksum the packaged crate."))?;
+    let checksum = bumpthis_forge::artifact_sha256(&archive)
+        .map_err(|_| pkg.error("Cannot checksum the packaged crate."))?;
     pkg.reconcile(
-        checksum,
+        &checksum,
         create,
         || lookup(pkg),
         || {

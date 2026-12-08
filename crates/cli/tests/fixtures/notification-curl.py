@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Replay each configured service's scratch response and capture its JSON request."""
 import json
-import os
+import runpy
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -9,7 +9,8 @@ from urllib.parse import urlsplit
 root = Path(__file__).resolve().parent.parent
 if "--url" in sys.argv:
     forge = root / "bin/forge-curl"
-    os.execv(forge, [str(forge), *sys.argv[1:]])
+    runpy.run_path(str(forge), run_name="__main__")
+    sys.exit(0)
 
 assert "--retry" not in sys.argv and "--location" not in sys.argv
 assert all(".invalid" not in arg and "matrix-fixture" not in arg for arg in sys.argv)

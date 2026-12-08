@@ -12,6 +12,10 @@ struct Pack {
     integrity: String,
 }
 
+fn npm_command() -> Command {
+    Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+}
+
 pub(super) fn validate(pkg: &Package) -> Result<(), Diagnostic> {
     let mut parts = pkg.name.split('/');
     let valid = |s: &str| {
@@ -37,6 +41,21 @@ pub(super) struct Registry {
     project: PathBuf,
     scope_key: Option<String>,
     overrides: BTreeMap<String, String>,
+}
+
+fn validate_url(url: &str) -> Result<(), &'static str> {
+    let invalid = "Invalid npm publish registry.";
+    let (scheme, address) = url.split_once("://").ok_or(invalid)?;
+    let authority = address.split('/').next().unwrap_or_default();
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || authority.is_empty()
+        || authority.contains('@')
+        || url.contains(['?', '#', '\\'])
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(invalid);
+    }
+    Ok(())
 }
 
 pub(super) fn registry(
@@ -68,6 +87,7 @@ pub(super) fn registry(
     for key in scope_key.as_deref().into_iter().chain(["registry"]) {
         if let Some(value) = config.get(key) {
             let url = value.as_str().ok_or("Invalid npm publish registry.")?;
+            validate_url(url)?;
             overrides.insert(key.to_owned(), url.to_owned());
         }
     }
@@ -88,7 +108,7 @@ pub(super) fn publish(
     validate(pkg)?;
     let dir = root.join(&pkg.dir);
     let npm = |action: &str| {
-        let mut cmd = Command::new("npm");
+        let mut cmd = npm_command();
         cmd.current_dir(&dir).arg(action);
         cmd
     };
@@ -230,7 +250,7 @@ pub(super) fn publish(
 }
 
 fn trusted_command(action: &str, artifacts: &Path) -> Command {
-    let mut cmd = Command::new("npm");
+    let mut cmd = npm_command();
     cmd.arg(action);
     // npm can fall back to a configured token after an OIDC rejection.
     // Use an empty project prefix and separate, absent config files.
@@ -243,9 +263,10 @@ fn trusted_command(action: &str, artifacts: &Path) -> Command {
         .env("NPM_CONFIG_CACHE", artifacts.join("npm-cache"));
     for (key, value) in env::vars_os() {
         let name = key.to_string_lossy();
-        if name == "PATH"
-            || name == "CI"
-            || name == "TMPDIR"
+        #[cfg(windows)]
+        let name = name.to_ascii_uppercase();
+        if matches!(name.as_ref(), "PATH" | "CI" | "TMPDIR")
+            || cfg!(windows) && matches!(name.as_ref(), "SYSTEMROOT" | "TEMP" | "TMP")
             || (action == "publish"
                 && (name.starts_with("GITHUB_") && name != "GITHUB_TOKEN"
                     || name.starts_with("RUNNER_")
@@ -323,7 +344,7 @@ impl Registry {
                 Some(url) => url.clone(),
                 None => {
                     let out = pkg.checked(
-                        Command::new("npm")
+                        npm_command()
                             .current_dir(project)
                             .args(["config", "get", key, "--workspaces=false"])
                             .arg(format!("--cache={}", cache.display()))
@@ -338,6 +359,7 @@ impl Registry {
             if value.contains("${") {
                 return Err(pkg.error("Cannot resolve npm package registry."));
             }
+            validate_url(&value).map_err(|why| pkg.error(why))?;
             if pkg.oidc && value.trim_end_matches('/') != NPM_REGISTRY.trim_end_matches('/') {
                 return Err(
                     pkg.error("Trusted npm publishing requires https://registry.npmjs.org/.")

@@ -1536,6 +1536,37 @@ fn more_lockfiles_yarn_classic_tracks_file_dependency_without_workspaces() {
 }
 
 #[test]
+fn nested_poetry_lock_updates_the_owner_content_hash() {
+    let old = "9a4858eb45a6066bb703f92d8c02e169257ac2c6a01031fed082d5ac6a0ceda8";
+    let new = "12b89000115315946690aae6960b6e15a2ec65debc36f4903b699b9c6ab49154";
+    let lock = include_str!("fixtures/more-lockfiles/poetry.lock").replace(
+        "content-hash = \"abcdef\"",
+        &format!("content-hash = \"{old}\""),
+    );
+    let repo = repository(&[
+        (
+            "lib/pyproject.toml",
+            "[project]\nname='lib'\nversion='1.0.0'\n",
+        ),
+        (
+            "app/pyproject.toml",
+            "[project]\nname='app'\nversion='0.1.0'\ndependencies=['lib==1.0.0']\n",
+        ),
+        ("app/poetry.lock", &lock),
+    ]);
+    let out = repo.run("update-versions", &["lib/pyproject.toml=2.0.0"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        repo.git(&["show", ":app/pyproject.toml"])
+            .contains("lib==2.0.0")
+    );
+    assert_eq!(
+        repo.git(&["show", ":app/poetry.lock"]),
+        lock.replace(old, new).replace("1.0.0", "2.0.0").trim_end()
+    );
+}
+
+#[test]
 fn more_lockfiles_poetry_preserves_markers_on_conditional_requirements() {
     let lock = include_str!("fixtures/more-lockfiles/poetry.lock").replace(
         r#"lib = "^1.0.0""#,

@@ -40,8 +40,31 @@ pub fn preview(
 
 fn execute(dir: &Path, command: &ReleaseCommand, versions: &Versions) -> Result<(), Diagnostic> {
     let (program, args) = command.argv.split_first().expect("validated command");
-    let mut child = Command::new(program);
+    #[cfg(windows)]
+    if Path::new(program)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    {
+        return Err(invalid(
+            "Windows batch files require an explicit command interpreter in argv.",
+        ));
+    }
+    let executable = Path::new(program);
+    let executable = if executable
+        .parent()
+        .is_some_and(|p| !p.as_os_str().is_empty())
+    {
+        dir.join(executable)
+    } else {
+        executable.to_owned()
+    };
+    let mut child = Command::new(executable);
     child.current_dir(dir).args(args).env_clear();
+    if cfg!(windows)
+        && let Some(root) = env::var_os("SystemRoot")
+    {
+        child.env("SystemRoot", root);
+    }
     for name in std::iter::once("PATH").chain(command.env.iter().map(String::as_str)) {
         if let Some(value) = env::var_os(name) {
             child.env(name, value);

@@ -40,7 +40,7 @@ fn endpoint() -> Result<String, &'static str> {
 
 pub fn generate(path: &Path, canonical: &str) -> Result<String, &'static str> {
     let preview = fs::read_to_string(path).map_err(|_| "could not read the reviewed preview")?;
-    if preview != canonical {
+    if preview.replace("\r\n", "\n") != canonical {
         return Err("preview differs from the current release notes");
     }
     let endpoint = endpoint()?;

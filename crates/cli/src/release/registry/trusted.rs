@@ -88,12 +88,13 @@ pub(super) fn publish_crate(pkg: &Package, upload: &mut Command) -> Result<(), D
     let body = json!({"jwt": jwt}).to_string();
     let config = format!("data-binary = {}\n", json!(body));
     let token = field(request("POST", TOKENS, config), "token").ok_or_else(|| pkg.error(SETUP))?;
-    let result = pkg.checked(upload
-        .arg("--config")
-        .arg(r#"registry.credential-provider="cargo:token-from-stdout printenv BUMPTHIS_CRATES_IO_TOKEN""#)
-        .env("BUMPTHIS_CRATES_IO_TOKEN", &token)
-        .env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-        .env_remove("CARGO_REGISTRY_TOKEN"));
+    let result = pkg.checked(
+        upload
+            .arg("--config")
+            .arg(r#"registry.credential-provider="cargo:token""#)
+            .env("CARGO_REGISTRY_TOKEN", &token)
+            .env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+    );
     if request("DELETE", TOKENS, bearer(&token)).is_none() {
         eprintln!(
             "warning: could not revoke the temporary crates.io token for {}.",

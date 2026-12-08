@@ -1,4 +1,3 @@
-#[cfg(unix)]
 #[path = "support/forge.rs"]
 mod forge;
 mod support;
@@ -69,7 +68,6 @@ fn release_requires_explicit_opt_in_and_token() {
     }
 }
 
-#[cfg(unix)]
 mod lifecycle {
     use super::*;
     use std::fs;
@@ -121,8 +119,42 @@ mod lifecycle {
     }
 
     #[test]
+    fn relative_hook_runs_from_the_private_checkout() {
+        let (repo, path) = direct_fixture();
+        let program = if cfg!(windows) { "whoami.exe" } else { "true" };
+        let source = if cfg!(windows) {
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32/whoami.exe")
+        } else {
+            std::path::PathBuf::from("/usr/bin/true")
+        };
+        fs::create_dir(repo.0.join("tools")).unwrap();
+        let hook = repo.0.join("tools").join(program);
+        fs::copy(source, &hook).unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), format!(
+            "[release-commands.before-commit]\nargv = ['tools/{program}']\npaths = ['generated.txt']\n"
+        )).unwrap();
+        repo.git(&["add", "tools", "bumpthis.toml"]);
+        repo.commit("chore: configure relative hook");
+        fs::remove_file(hook).unwrap();
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
     fn direct_release_lands_the_plan_and_publishes_once() {
         let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"[release-commands.before-commit]
+argv = ["git", "log", "-1", "--format=release & revision %H", "--output=release record.txt"]
+paths = ["release record.txt"]
+"#,
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: record the release source");
+        let source = repo.git(&["rev-parse", "HEAD"]);
         let before = repo.git(&["show-ref"]);
         let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
         assert!(preview.status.success(), "{preview:?}");
@@ -130,6 +162,10 @@ mod lifecycle {
         let result = release_with(&repo, &path, &["--direct", "--json"]);
         assert!(result.status.success(), "{result:?}");
         let commit = repo.git(&["rev-parse", "main"]);
+        assert_eq!(
+            repo.git(&["show", "main:release record.txt"]),
+            format!("release & revision {source}")
+        );
         assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), commit);
         assert!(
             repo.git(&["show", "main:CHANGELOG.md"])
@@ -222,12 +258,17 @@ mod lifecycle {
 [publish]
 '.' = 'npm'
 [release-commands.before-commit]
-argv = ["sh", "generate.sh", "{0}"]
+argv = ["sh", "generate.sh", {0}]
 paths = ["generated.txt"]
 [release-commands.after-publication]
-argv = ["sh", "after.sh", "{0}"]
+argv = ["sh", "after.sh", {0}]
 "#,
-                repo.0.display()
+                json!(
+                    repo.0
+                        .to_str()
+                        .unwrap()
+                        .replace(std::path::MAIN_SEPARATOR, "/")
+                )
             ),
         )
         .unwrap();
@@ -434,7 +475,7 @@ test -e "$1/allow-after"
         let canonical = String::from_utf8(changelog.stdout).unwrap();
         let summary = "> **Generated summary:** First release of widget.";
         let accepted = canonical.replacen('\n', &format!("\n\n{summary}\n"), 1);
-        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+        fs::write(repo.0.join("accepted.md"), accepted.replace('\n', "\r\n")).unwrap();
         let flags = ["--direct", "--accept-summary", "accepted.md"];
         fs::write(repo.0.join("interrupt"), "").unwrap();
         let first = release_with(&repo, &path, &flags);
@@ -529,10 +570,16 @@ test -e "$1/allow-after"
             format!(
                 r#"
 [release-commands.before-commit]
-argv = ["sh", "generate.sh", "{}"]
+argv = ["sh", "generate.sh", {}]
 paths = ["release.txt", "revision.txt", "stamp.txt"]
 "#,
-                repo.0.join("command-ran").display()
+                json!(
+                    repo.0
+                        .join("command-ran")
+                        .to_str()
+                        .unwrap()
+                        .replace(std::path::MAIN_SEPARATOR, "/")
+                )
             ),
         )
         .unwrap();
@@ -652,7 +699,7 @@ release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("bumpthis.toml"),
-            r#"release-commands.before-commit = { argv = ["touch", "ignored.log"] }"#,
+            r#"release-commands.before-commit = { argv = ["git", "log", "-1", "--output=ignored.log"] }"#,
         )
         .unwrap();
         fs::write(
@@ -1311,7 +1358,7 @@ changelog-template = """
     }
 
     fn release_with(repo: &Repo, path: &std::ffi::OsStr, extra: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        forge::cli(repo)
             .current_dir(&repo.0)
             .args([
                 "release-pr",
@@ -1856,18 +1903,16 @@ suite = ["cli", "lib"]
             fs::copy(root.join(file), repo.0.join(file)).unwrap();
         }
         // Start a fresh history even when the real repository has released before.
-        for entry in fs::read_dir(root.join("crates")).unwrap() {
-            let member = entry.unwrap();
-            let dir = repo.0.join("crates").join(member.file_name());
-            fs::create_dir_all(&dir).unwrap();
-            let copied = Command::new("cp")
-                .arg("-R")
-                .arg(member.path().join("Cargo.toml"))
-                .arg(member.path().join("src"))
-                .arg(dir)
-                .status()
-                .unwrap();
-            assert!(copied.success());
+        let sources = Command::new("git")
+            .current_dir(&root)
+            .args(["ls-files", "crates/*/Cargo.toml", "crates/*/src/**"])
+            .output()
+            .unwrap();
+        assert!(sources.status.success(), "{sources:?}");
+        for file in std::str::from_utf8(&sources.stdout).unwrap().lines() {
+            let dest = repo.0.join(file);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            fs::copy(root.join(file), dest).unwrap();
         }
         repo.git(&["add", "."]);
         repo.commit("chore: configure the workspace");
@@ -2059,7 +2104,11 @@ suite = ["cli", "lib"]
     fn local_action_binary_exports_the_verified_release_document() {
         let (repo, path, _) = merged_group(MergeMethod::Squash);
         let output = repo.0.join("outputs");
-        let run = Command::new("bash")
+        let bash = std::env::split_paths(&path)
+            .map(|dir| dir.join(format!("bash{}", std::env::consts::EXE_SUFFIX)))
+            .find(|file| file.is_file())
+            .unwrap();
+        let run = Command::new(bash)
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../integrations/github/action.sh"
@@ -2070,7 +2119,7 @@ suite = ["cli", "lib"]
             .env("GITHUB_PATH", repo.0.join("paths"))
             .env("GITHUB_OUTPUT", &output)
             .env_remove("BUMPTHIS_VERSION")
-            .env("BUMPTHIS_BINARY_PATH", env!("CARGO_BIN_EXE_bumpthis"))
+            .env("BUMPTHIS_BINARY_PATH", forge::cli(&repo).get_program())
             .env(
                 "BUMPTHIS_COMMAND",
                 "release --write --pr 17 --target main --project org/repo --json",
@@ -2107,7 +2156,7 @@ suite = ["cli", "lib"]
         number: &str,
         extra: &[&str],
     ) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bumpthis"));
+        let mut cmd = forge::cli(repo);
         cmd.env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
         if repo.0.join("fixture-identity").exists() {
             cmd.env("GITHUB_ACTIONS", "true")
@@ -2154,7 +2203,14 @@ suite = ["cli", "lib"]
                 "https://discord.invalid/fixture",
             )
             .env("PATH", path)
-            .env("GITHUB_TOKEN", "fixture");
+            .env(
+                if cfg!(windows) {
+                    "GITHUB_Token"
+                } else {
+                    "GITHUB_TOKEN"
+                },
+                "fixture",
+            );
         cmd
     }
 
@@ -2179,7 +2235,10 @@ if ! test -f '{0}'; then
 fi
 echo again >> '{0}'
 "#,
-                        attempts.display()
+                        attempts
+                            .to_str()
+                            .unwrap()
+                            .replace(std::path::MAIN_SEPARATOR, "/")
                     ),
                 )
                 .unwrap();
@@ -2290,6 +2349,36 @@ echo again >> '{0}'
     }
 
     #[test]
+    fn npm_preflight_rejects_private_url_parts_without_echoing_them() {
+        for (registry, key) in [
+            ("https://marker@registry.invalid/", Some("registry")),
+            (
+                "https://registry.invalid/#marker",
+                Some("@example:registry"),
+            ),
+            ("https://registry.invalid/?marker", None),
+        ] {
+            let (repo, path, _) =
+                merged_packages_with(MergeMethod::Squash, "publish.lib = 'npm'", |repo| {
+                    let mut package = json!({"name":"@example/lib","version":"0.0.0"});
+                    if let Some(key) = key {
+                        package["publishConfig"] = json!({key: registry});
+                    }
+                    fs::write(repo.0.join("lib/package.json"), package.to_string()).unwrap();
+                });
+            let mut cmd = publish_command(&repo, &path, "17", &["--dry-run", "--json"]);
+            if key.is_none() {
+                cmd.env("npm_config_registry", registry);
+            }
+            let out = cmd.output().unwrap();
+            for stream in [&out.stdout, &out.stderr] {
+                assert!(!String::from_utf8_lossy(stream).contains("marker"));
+            }
+            assert_blocked(out, "Invalid npm publish registry");
+        }
+    }
+
+    #[test]
     fn preflight_blocks_a_non_string_registry_in_the_committed_manifest() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'").unwrap();
@@ -2356,8 +2445,29 @@ echo again >> '{0}'
         let (repo, path, pull) =
             merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
         let home = repo.0.join("gnupg");
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+        let builder = &mut fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
+        builder.create(&home).unwrap();
+        // Git for Windows ships an MSYS GnuPG that expects a POSIX GNUPGHOME.
+        #[cfg(windows)]
+        let home = {
+            let cygpath = std::env::split_paths(&path)
+                .map(|dir| dir.join("cygpath.exe"))
+                .find(|exe| exe.is_file())
+                .unwrap();
+            let out = Command::new(cygpath).arg("-u").arg(home).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+        };
+        #[cfg(not(windows))]
+        let home = home.to_str().unwrap().to_owned();
+        let publish_signed = || {
+            publish_command(&repo, &path, "17", &[])
+                .env("GNUPGHOME", &home)
+                .output()
+                .unwrap()
+        };
         let gpg = |args: &[&str]| {
             let out = Command::new("gpg")
                 .env("GNUPGHOME", &home)
@@ -2390,20 +2500,17 @@ echo again >> '{0}'
             ("1111111111111111111111111111111111111111", false),
         ] {
             fs::write(repo.0.join("fingerprint"), key).unwrap();
-            let out = publish(&repo, &path);
+            let out = publish_signed();
             assert_eq!(out.status.success(), ok, "{out:?}");
             if key.is_empty() {
                 assert!(repo.git(&["tag", "--list"]).is_empty());
             }
         }
         for tag in ["v0.1.0", "lib-v0.1.0"] {
-            repo.git_with_env(
-                &["verify-tag", tag],
-                &[("GNUPGHOME", home.to_str().unwrap())],
-            );
+            repo.git_with_env(&["verify-tag", tag], &[("GNUPGHOME", home.as_ref())]);
             fs::write(repo.0.join("fingerprint"), fingerprint).unwrap();
             repo.git(&["tag", "-f", tag, pull["merge_commit_sha"].as_str().unwrap()]);
-            assert!(!publish(&repo, &path).status.success());
+            assert!(!publish_signed().status.success());
         }
     }
 
@@ -2539,14 +2646,17 @@ echo again >> '{0}'
         let dir = repo.0.join("artifacts");
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("manual.txt"), "guide").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let input = dir.join("manual.txt");
-        let permissions = fs::metadata(&input).unwrap().permissions();
-        fs::set_permissions(&input, fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::File::open(&input).is_err() {
-            assert_blocked(inspect(), "Cannot read artifact input 'manual.txt'");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let input = dir.join("manual.txt");
+            let permissions = fs::metadata(&input).unwrap().permissions();
+            fs::set_permissions(&input, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::File::open(&input).is_err() {
+                assert_blocked(inspect(), "Cannot read artifact input 'manual.txt'");
+            }
+            fs::set_permissions(&input, permissions).unwrap();
         }
-        fs::set_permissions(&input, permissions).unwrap();
         let state = || {
             let out = inspect();
             assert!(out.status.success(), "{out:?}");
@@ -3374,7 +3484,11 @@ fi
         fs::write(repo.0.join("fail-cli"), "").unwrap();
         let first = publish(&repo, &path);
         assert!(!first.status.success());
-        assert_eq!(fs::read_to_string(repo.0.join("uploads")).unwrap(), "lib\n");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("uploads")).unwrap(),
+            "lib\n",
+            "{first:?}"
+        );
         let tag = repo.git(&["rev-parse", "v0.1.0"]);
         let writes = fs::read(repo.0.join("writes")).unwrap();
         fs::remove_file(repo.0.join("fail-cli")).unwrap();
@@ -3983,7 +4097,7 @@ fi
         let canonical = String::from_utf8(preview.stdout).unwrap();
         let marker = "\n> **Generated summary:** Filter the result list.\n";
         let accepted = canonical.replacen('\n', &format!("\n{marker}"), 1);
-        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+        fs::write(repo.0.join("accepted.md"), accepted.replace('\n', "\r\n")).unwrap();
 
         let path = mock_forge(&repo);
         let location = "bumpthis/release/main:CHANGELOG.md";

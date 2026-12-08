@@ -249,8 +249,8 @@ pub fn plan_lockfiles(
         let mut version = "unknown".to_owned();
         let owner = |name| {
             let key = Path::new(&path).with_file_name(name);
-            let key = key.to_str()?;
-            Some((sources.get(key)?.as_str(), edits.get(key)?.as_str()))
+            let key = key.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+            Some((sources.get(&key)?.as_str(), edits.get(&key)?.as_str()))
         };
         let result = match Path::new(&path).file_name().and_then(|n| n.to_str()) {
             Some("pnpm-lock.yaml") => {
