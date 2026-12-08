@@ -844,10 +844,11 @@ suite = ["cli", "lib"]
                 "**Full changes:** [{range}](https://github.com/org/repo/compare/{range})\n"
             );
             let body = record["body"].as_str().unwrap();
-            assert!(
-                body == link || body.ends_with(&format!("\n\n{link}")),
-                "{body}"
-            );
+            assert!(body.ends_with(&format!("\n\n{link}")), "{body}");
+            // The CLI has no change of its own here.
+            let entry = "## Dependencies\n\n- update bumpthis-forge to 0.2.0\n";
+            assert_eq!(body.starts_with(entry), name == "bumpthis", "{body}");
+            assert_eq!(body.contains("Dependencies"), name == "bumpthis", "{body}");
             assert_eq!(body.contains("add another forge"), name == "bumpthis-forge");
         }
     }

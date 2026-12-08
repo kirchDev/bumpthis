@@ -229,6 +229,20 @@ pub fn component_predictions(
     {
         prediction.select_build(path, build, upstream.get(name))?;
     }
+    for (name, inputs) in &config.dependencies {
+        let updated = inputs
+            .iter()
+            .filter_map(|input| {
+                Some((
+                    input.clone(),
+                    predictions.get(input)?.version_text()?.into(),
+                ))
+            })
+            .collect();
+        if let Some(prediction) = predictions.get_mut(name) {
+            prediction.updated_dependencies = updated;
+        }
+    }
     Ok((predictions, history.unassigned().clone()))
 }
 
@@ -239,6 +253,8 @@ pub struct Prediction {
     pub changelog: bumpthis_core::changelog::ChangelogOptions,
     pub deciding_member: Option<String>,
     pub dependency_paths: Vec<Vec<String>>,
+    /// Components this one depends on that release with it, with their next versions.
+    pub updated_dependencies: Vec<(String, String)>,
     pub detection: Vec<String>,
     pub state: ReleaseState,
     /// The version the bump applies to: the component's last release, or the
@@ -399,6 +415,7 @@ impl Prediction {
             candidate: None,
             deciding_member: None,
             dependency_paths: Vec::new(),
+            updated_dependencies: Vec::new(),
             detection: Vec::new(),
             state,
             baseline,

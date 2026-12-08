@@ -250,6 +250,15 @@ pub(super) fn notes<'a>(
         }
     }
     if heading.is_some() {
+        // Without changes of its own, the component releases for its dependencies.
+        if changelog.entries.is_empty() && !prediction.updated_dependencies.is_empty() {
+            changelog.markdown.push_str("\n## Dependencies\n\n");
+            for (name, version) in &prediction.updated_dependencies {
+                changelog
+                    .markdown
+                    .push_str(&format!("- update {name} to {version}\n"));
+            }
+        }
         for note in &overrides.notes {
             changelog.markdown.push('\n');
             changelog.markdown.push_str(note);
