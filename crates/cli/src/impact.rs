@@ -99,10 +99,24 @@ pub(crate) fn preview(
     message: &str,
     paths: Option<&[PathBuf]>,
 ) -> Result<Vec<ComponentImpact>, Diagnostic> {
-    let (_, warning) = lint::checked_message(message)?;
+    preview_changes(args, message, paths, &ChangeFileUpdates::new(), true)
+}
+
+pub type ChangeFileUpdates = BTreeMap<String, Option<Vec<u8>>>;
+
+pub(crate) fn preview_changes(
+    args: &RepositoryArgs,
+    message: &str,
+    paths: Option<&[PathBuf]>,
+    updates: &ChangeFileUpdates,
+    lint_title: bool,
+) -> Result<Vec<ComponentImpact>, Diagnostic> {
     let preview = bumpthis_config::load_preview(&args.path)?;
     let config = &preview.config;
-    let _advisory = lint::apply_type_policy(warning, config.lint_type_policy)?;
+    if lint_title {
+        let (_, warning) = lint::checked_message(message)?;
+        lint::apply_type_policy(warning, config.lint_type_policy)?;
+    }
     let line = args.maintenance.resolve(&args.path, config)?;
     let mut forecasts = BTreeMap::new();
     let mut before = BTreeSet::new();
@@ -111,7 +125,39 @@ pub(crate) fn preview(
     let mut history = component_history(&args.path, config)?;
     let is_correction = bumpthis_core::overrides::trailer(message, "Bumpthis-Corrects").is_some();
     let path_owners = history.affected_roots(paths.unwrap_or_default());
-    let proposals = affected_history(args, config, &mut history, message, paths, line.as_ref())?;
+    let files = crate::prediction::change_files(
+        &args.path,
+        config,
+        bumpthis_git::head_commit(&args.path)?.as_deref(),
+    )?;
+    let mut projected_files = files.clone();
+    let mut change_components = BTreeSet::new();
+    for (path, bytes) in updates {
+        let prior = projected_files
+            .iter()
+            .position(|f| &f.path == path)
+            .map(|i| projected_files.remove(i));
+        if let Some(prior) = &prior {
+            change_components.extend(prior.components.keys().cloned());
+        }
+        if let Some(bytes) = bytes {
+            let mut file = bumpthis_config::changesets::ChangeFile::parse(path, bytes, config)?;
+            if let Some(prior) = prior {
+                file.origin = prior.origin;
+            }
+            change_components.extend(file.components.keys().cloned());
+            projected_files.push(file);
+        }
+    }
+    let proposals = affected_history(
+        args,
+        config,
+        &mut history,
+        message,
+        paths,
+        line.as_ref(),
+        &change_components,
+    )?;
     let last: BTreeMap<_, _> = proposals
         .iter()
         .filter_map(|p| Some((p.name, p.state.last_release.as_ref()?.version.clone())))
@@ -133,8 +179,14 @@ pub(crate) fn preview(
             |version| crate::prediction::version_for_scheme(version, &state, scheme, None);
         let patch = projected(patch)?;
         let baseline = baseline.cloned();
-        let current =
-            Prediction::from_state(state, config, component, &Default::default(), family)?;
+        let current = Prediction::from_state(
+            state,
+            config,
+            component,
+            &Default::default(),
+            family,
+            &files,
+        )?;
         let forced_before = current.overrides.forced.is_some();
         let mut touched = change.is_some();
         let (after_version, bump, forced_after) = if let Some(change) = change {
@@ -156,14 +208,28 @@ pub(crate) fn preview(
                     || current.state.corrections.contributing_sources
                         != state.corrections.contributing_sources;
             }
-            let projected =
-                Prediction::from_state(state, config, component, &Default::default(), family)?;
+            let projected = Prediction::from_state(
+                state,
+                config,
+                component,
+                &Default::default(),
+                family,
+                &projected_files,
+            )?;
             let bump = projected
                 .report
                 .commits
                 .last()
                 .expect("proposal included")
                 .bump;
+            let bump = projected_files
+                .iter()
+                .filter(|f| updates.contains_key(&f.path))
+                .filter_map(|f| f.components.get(name))
+                .copied()
+                .max()
+                .unwrap_or_default()
+                .max(bump);
             (
                 projected.version,
                 bump,
@@ -300,6 +366,7 @@ fn affected_history<'a>(
     message: &'a str,
     paths: Option<&[PathBuf]>,
     line: Option<&VersionLine>,
+    change_components: &BTreeSet<String>,
 ) -> Result<Vec<ComponentProposal<'a>>, Diagnostic> {
     let mut rows = Vec::new();
     if let Some(paths) = paths {
@@ -327,7 +394,12 @@ fn affected_history<'a>(
             )?;
             let revert = bumpthis_core::revert_markers::revert_markers(message).is_some();
             for (name, settings) in &config.components {
-                let mut change = affected.get(name.as_str()).copied();
+                let mut change = affected.get(name.as_str()).copied().or_else(|| {
+                    change_components.contains(name).then_some(ProposedChange {
+                        kind: bumpthis_git::CommitKind::OverrideOnly,
+                        release_as: None,
+                    })
+                });
                 let related = has_related_components(config);
                 if change.is_none() && !related && !revert {
                     continue;

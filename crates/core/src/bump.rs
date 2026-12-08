@@ -99,6 +99,7 @@ pub enum Rule {
     OverrideOnly,
     CommitOverride,
     ReplacedByOverride,
+    ReplacedByChangeset,
     Cancelled,
     RevertInRange,
     RevertReleased,
@@ -116,6 +117,7 @@ impl Rule {
             Rule::UnmappedType => "unmapped type",
             Rule::NonConventional => "non-conventional",
             Rule::CommitOverride => "commit override",
+            Rule::ReplacedByChangeset => "replaced by change file",
             Rule::ReplacedByOverride => "replaced by commit override",
             Rule::OverrideOnly => "release override outside component paths",
             Rule::IgnoredMerge => "ignored merge",
@@ -157,6 +159,7 @@ impl<Id> BumpReport<Id> {
                 c.rule,
                 Rule::IgnoredMerge
                     | Rule::OverrideOnly
+                    | Rule::ReplacedByChangeset
                     | Rule::ReplacedByOverride
                     | Rule::Cancelled
                     | Rule::RevertInRange

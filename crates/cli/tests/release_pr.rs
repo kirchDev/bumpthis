@@ -124,6 +124,52 @@ changelog-template = """
     }
 
     #[test]
+    fn stable_change_files_are_consumed_once_and_publication_resumes_from_the_merge() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::create_dir(repo.0.join(".changeset")).unwrap();
+        fs::write(
+            repo.0.join(".changeset/widget.md"),
+            "---\n'.': minor\n---\n\nWidget release.\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), "draft = false\n").unwrap();
+        repo.git(&["add", ".changeset", "package.json", "bumpthis.toml"]);
+        repo.commit("chore: widget");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let prepared = release_with(
+            &repo,
+            &path,
+            &["--github-app-signing", "41898282+github-actions"],
+        );
+        assert!(prepared.status.success(), "{prepared:?}");
+        merge_prepared(&repo, MergeMethod::Squash);
+        assert!(!repo.0.join(".changeset/widget.md").exists());
+        for _ in 0..2 {
+            let out = publish_with(
+                &repo,
+                &path,
+                "17",
+                &["--github-app-signing", "41898282+github-actions"],
+            );
+            assert!(out.status.success(), "{out:?}");
+        }
+        let notes = fs::read_to_string(repo.0.join("CHANGELOG.md")).unwrap();
+        assert_eq!(notes.matches("Widget release.").count(), 1);
+        assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0");
+        assert!(
+            String::from_utf8(repo.run("next", &[]).stdout)
+                .unwrap()
+                .contains("0.1.1")
+        );
+    }
+
+    #[test]
     fn invalid_templates_stop_before_opening_a_release_pull() {
         for (template, expected) in [
             ("text\n{% if %}", "line 2"),
@@ -2007,6 +2053,12 @@ esac
             "major-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
         )
         .unwrap();
+        fs::create_dir(repo.0.join(".changeset")).unwrap();
+        fs::write(
+            repo.0.join(".changeset/widget.md"),
+            "---\n'.': minor\n---\n\nIntroduce widget.\n",
+        )
+        .unwrap();
         repo.git(&["add", "."]);
         repo.commit("feat: introduce widget");
         let path = mock_forge(&repo);
@@ -2018,6 +2070,7 @@ esac
         assert!(!release(&repo, &path).status.success());
         assert_eq!(repo.git(&["rev-parse", head]), prepared);
         repo.git(&["merge", "--ff-only", head]);
+        assert!(repo.0.join(".changeset/widget.md").is_file());
         let pull = json!({
             "number":17,"title":"chore: release main","body":"Managed by bumpthis for main.",
             "state":"closed","merged_at":"2026-02-04","merge_commit_sha":prepared,
@@ -2033,7 +2086,7 @@ esac
                 serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0-rc.1")).unwrap())
                     .unwrap();
             assert_eq!(record["prerelease"], true);
-            assert!(record["body"].as_str().unwrap().starts_with("## "));
+            assert_eq!(record["body"].as_str().unwrap().trim(), "Introduce widget.");
             assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0-rc.1");
             assert_eq!(repo.git(&["rev-parse", "v0.1.0-rc.1^{}"]), prepared);
         }
@@ -2057,7 +2110,7 @@ esac
             let prepared = repo.git(&["rev-parse", head]);
             assert_eq!(
                 repo.git(&["diff", "--name-only", "HEAD", head]),
-                "CHANGELOG.md\npackage-lock.json\npackage.json"
+                ".changeset/widget.md\nCHANGELOG.md\npackage-lock.json\npackage.json"
             );
             if advance_before_merge {
                 fs::write(repo.0.join("code"), "untested code").unwrap();

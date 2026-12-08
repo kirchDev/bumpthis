@@ -242,7 +242,7 @@ pub(super) fn edits(
     date: &str,
     owners: &[String],
     summaries: &super::summaries::Summaries,
-) -> Result<(BTreeMap<String, String>, Vec<String>), Diagnostic> {
+) -> Result<(bumpthis_forge::ReleaseEdits, Vec<String>), Diagnostic> {
     let root = snapshot.path();
     let target = snapshot.target.as_str();
     let Plan {
@@ -393,7 +393,7 @@ pub(crate) fn release_edits(
     component_versions: &BTreeMap<String, ReleaseVersion>,
     notes: BTreeMap<&str, Vec<String>>,
     owners: Option<&[String]>,
-) -> Result<BTreeMap<String, String>, Diagnostic> {
+) -> Result<bumpthis_forge::ReleaseEdits, Diagnostic> {
     let mut versions = BTreeMap::new();
     for (name, version) in component_versions {
         for manifest in version_files::release_manifests(root, target, config, name)? {
@@ -443,6 +443,51 @@ pub(crate) fn release_edits(
             }
         }
         edits.insert(path.into(), text);
+    }
+    let mut edits: bumpthis_forge::ReleaseEdits = edits
+        .into_iter()
+        .map(|(path, text)| (path, Some(text)))
+        .collect();
+    for file in bumpthis_config::changesets::read(root, target, config)? {
+        let remaining: Vec<_> = file
+            .components
+            .keys()
+            .filter(|name| {
+                !component_versions
+                    .get(*name)
+                    .is_some_and(|v| v.candidate_channel().is_none())
+            })
+            .collect();
+        if !remaining.is_empty() {
+            if remaining.len() == file.components.len() {
+                continue;
+            }
+            // A shared file can outlive a stable release of one recipient
+            // when another recipient is still on a candidate.
+            let tags = bumpthis_git::tags_in_range(root, target, Some(&file.origin))?;
+            let mut pending = false;
+            for name in remaining {
+                let component = config.components.get(name);
+                let template = component.map_or(&config.tag_template, |c| &c.tag_template);
+                let format = bumpthis_git::TagFormat::for_component(
+                    component.map(|_| name.as_str()),
+                    Some(template),
+                )?;
+                if !tags.iter().any(|tag| format.version(tag).is_some()) {
+                    pending = true;
+                    break;
+                }
+            }
+            if pending {
+                continue;
+            }
+        }
+        if edits.insert(file.path.clone(), None).is_some() {
+            return Err(invalid(format!(
+                "Change file '{}' conflicts with another release edit.",
+                file.path
+            )));
+        }
     }
     Ok(edits)
 }

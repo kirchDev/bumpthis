@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 pub(crate) struct Promotion {
     pub signoff: Option<String>,
     pub candidate: ObjectId,
-    pub edits: BTreeMap<String, String>,
+    pub edits: bumpthis_forge::ReleaseEdits,
     pub pull_notes: Vec<String>,
 }
 

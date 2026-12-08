@@ -182,3 +182,58 @@ pub fn workspace_paths(
         })
         .collect()
 }
+
+/// List direct children of the changeset directory in a pinned tree.
+pub fn changeset_paths(root: &Path, revision: &str, dir: &str) -> Result<Vec<String>, Error> {
+    let list = output_bytes(git(
+        root,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "--full-tree",
+            "--name-only",
+            "-z",
+            revision,
+            "--",
+            &format!("{dir}/"),
+        ],
+    )?)?;
+    list.split(|b| *b == 0)
+        .filter(|p| p.ends_with(b".md"))
+        .map(|bytes| {
+            str::from_utf8(bytes)
+                .map(String::from)
+                .map_err(|e| invalid_object(e.to_string(), revision))
+        })
+        .filter(|p| !matches!(p, Ok(path) if path.ends_with("/README.md")))
+        .collect()
+}
+
+/// Return the adding commit and the latest edit of the surviving file.
+pub fn file_history(root: &Path, revision: &str, path: &str) -> Result<(String, String), Error> {
+    let root = worktree_root(root)?;
+    let latest = |filter| {
+        output_text(git(
+            &root,
+            &[
+                "--literal-pathspecs",
+                "log",
+                "-1",
+                "--format=%H",
+                "--no-renames",
+                "--diff-merges=combined",
+                "--no-patch",
+                filter,
+                revision,
+                "--",
+                path,
+            ],
+        )?)
+        .map(|s| s.trim_end().to_owned())
+    };
+    let origin = latest("--diff-filter=A")?;
+    if origin.is_empty() {
+        return Err(invalid_object("missing file origin", revision));
+    }
+    Ok((origin, latest("--diff-filter=AMT")?))
+}

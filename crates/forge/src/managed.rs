@@ -290,7 +290,7 @@ impl IntegratedRelease {
     pub fn verify_promotion(
         &self,
         candidate: &ObjectId,
-        edits: &BTreeMap<String, String>,
+        edits: &ReleaseEdits,
     ) -> Result<(), Error> {
         let prior =
             checked(git(self.path()).args(["rev-parse", &format!("{}^1", self.commit.as_str())]))?;
@@ -419,7 +419,7 @@ impl ReleaseSnapshot {
         edits: &BTreeMap<String, String>,
         promotion: Option<u64>,
     ) -> Result<ObjectId, Error> {
-        let tree = edited_tree(self.path(), &self.target, edits)?;
+        let tree = edited_tree(self.path(), &self.target, &write_edits(edits))?;
         managed_commit(
             self.path(),
             &self.base,
@@ -485,12 +485,18 @@ fn write_object(root: &Path, kind: &str, text: &str) -> Result<ObjectId, Error> 
     ObjectId::new(hash.trim_end())
 }
 
+/// Complete contents for added or updated paths, or None to remove a tracked file.
+pub type ReleaseEdits = BTreeMap<String, Option<String>>;
+
+pub(super) fn write_edits(files: &BTreeMap<String, String>) -> ReleaseEdits {
+    files
+        .iter()
+        .map(|(path, text)| (path.clone(), Some(text.clone())))
+        .collect()
+}
+
 /// Write exact blobs in a private index, preserving existing modes and rejecting symlinks.
-fn edited_tree(
-    root: &Path,
-    parent: &ObjectId,
-    edits: &BTreeMap<String, String>,
-) -> Result<ObjectId, Error> {
+fn edited_tree(root: &Path, parent: &ObjectId, edits: &ReleaseEdits) -> Result<ObjectId, Error> {
     // Publication may subsequently check out the verified commit for packaging.
     let index = || {
         let mut cmd = git(root);
@@ -537,6 +543,10 @@ fn edited_tree(
                 }
             }
         }
+        let Some(text) = text else {
+            checked(index().args(["update-index", "--force-remove", "--", path]))?;
+            continue;
+        };
         let blob = write_object(root, "blob", text)?;
         checked(index().args([
             "update-index",

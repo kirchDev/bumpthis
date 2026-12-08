@@ -112,7 +112,12 @@ pub fn selected_prediction(
         return Ok(predictions.remove(name).expect("configured component"));
     }
     let state = args.selected_history(config, format, component, line)?;
-    let mut prediction = Prediction::from_state(state, config, component, build, None)?;
+    let files = change_files(
+        &args.path,
+        config,
+        state.target.as_ref().map(|t| t.id.as_str()),
+    )?;
+    let mut prediction = Prediction::from_state(state, config, component, build, None, &files)?;
     prediction.select_build(&args.path, build, None)?;
     Ok(prediction)
 }
@@ -126,11 +131,12 @@ pub fn component_predictions(
     explain: Option<&str>,
     build: &BuildArgs,
 ) -> Result<ComponentPredictions, Diagnostic> {
+    let files = change_files(path, config, bumpthis_git::head_commit(path)?.as_deref())?;
     let mut predictions = BTreeMap::new();
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
         let state = read_release_state_in_line(path, &format, line)?;
-        let mut prediction = Prediction::from_state(state, config, None, build, None)?;
+        let mut prediction = Prediction::from_state(state, config, None, build, None, &files)?;
         prediction.select_build(path, build, None)?;
         predictions.insert(".".into(), prediction);
         return Ok((predictions, BTreeSet::new()));
@@ -156,6 +162,7 @@ pub fn component_predictions(
                 config.components.get(name),
                 build,
                 baselines.get(name),
+                &files,
             )?,
         );
     }
@@ -346,6 +353,17 @@ fn build_candidate<'a>(
     Ok(Some(SelectedBuild { version, reason }))
 }
 
+pub(crate) fn change_files(
+    path: &Path,
+    config: &Config,
+    revision: Option<&str>,
+) -> Result<Vec<bumpthis_config::changesets::ChangeFile>, Diagnostic> {
+    revision
+        .map(|id| bumpthis_config::changesets::read(path, id, config))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
 impl Prediction {
     pub fn from_state(
         state: ReleaseState,
@@ -353,6 +371,7 @@ impl Prediction {
         component: Option<&Component>,
         build: &BuildArgs,
         family: Option<&StableVersion>,
+        files: &[bumpthis_config::changesets::ChangeFile],
     ) -> Result<Self, Diagnostic> {
         let baseline = family
             .or(state.last_release.as_ref().map(|r| &r.version))
@@ -362,7 +381,7 @@ impl Prediction {
         });
         let mut report = state.bump(current.stage(), config.rules_for(component));
         let overrides =
-            overrides::Overrides::apply(&state, &mut report, config, component, &current)?;
+            overrides::Overrides::apply(&state, &mut report, config, component, &current, files)?;
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !forced.version.precedence(highest).is_gt()
         {
@@ -446,6 +465,7 @@ impl Prediction {
                     )
             })
             .map(|c| c.id.as_str())
+            .chain(self.overrides.change_inputs.iter().map(String::as_str))
             .chain(upstream.into_iter().flatten().map(String::as_str))
     }
 

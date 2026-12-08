@@ -19,8 +19,8 @@ pub use bumpthis_core::Diagnostic as Error;
 use bumpthis_core::Location;
 pub use bumpthis_core::{StableVersion, VersionLine};
 pub use files::{
-    RootFile, discover_worktree, line_origin, read_root_files, resolve_commit, workspace_paths,
-    worktree_root,
+    RootFile, changeset_paths, discover_worktree, file_history, line_origin, read_root_files,
+    resolve_commit, workspace_paths, worktree_root,
 };
 pub use paths::{ComponentHistory, ProposedChange};
 use std::cmp::Ordering;
@@ -378,17 +378,27 @@ pub fn reachable_tags(path: &Path) -> Result<Vec<String>, Error> {
 
 /// List tags reachable from this commit, independently of the current checkout.
 pub fn reachable_tags_at(path: &Path, commit: &str) -> Result<Vec<String>, Error> {
-    let tags = output_bytes(git(
-        path,
-        &[
-            "for-each-ref",
-            "--sort=refname",
-            "--format=%(refname:strip=2)",
-            "--merged",
-            commit,
-            "refs/tags/",
-        ],
-    )?)?;
+    tags_in_range(path, commit, None)
+}
+
+/// Tags reachable at the revision and, optionally, containing an input commit.
+pub fn tags_in_range(
+    path: &Path,
+    revision: &str,
+    contains: Option<&str>,
+) -> Result<Vec<String>, Error> {
+    let mut args = vec![
+        "for-each-ref",
+        "--sort=refname",
+        "--format=%(refname:strip=2)",
+        "--merged",
+        revision,
+    ];
+    if let Some(id) = contains {
+        args.extend(["--contains", id]);
+    }
+    args.push("refs/tags/");
+    let tags = output_bytes(git(path, &args)?)?;
     Ok(tags
         .split(|&b| b == b'\n')
         .filter(|tag| !tag.is_empty())
