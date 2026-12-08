@@ -20,18 +20,22 @@ pub fn executable(repo: &Repo, name: &str, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-#[cfg(windows)]
 fn install_launcher(script: &std::path::Path) {
     use std::{process::Command, sync::OnceLock};
     static LAUNCHER: OnceLock<Vec<u8>> = OnceLock::new();
     let bytes = LAUNCHER.get_or_init(|| {
-        let exe = script.with_file_name("launcher.exe");
+        let exe = script.with_file_name(format!("launcher{}", std::env::consts::EXE_SUFFIX));
         let source = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/windows-launcher.rs"
+            "/tests/fixtures/forge-launcher.rs"
         );
+        let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(format!("git{}", std::env::consts::EXE_SUFFIX)))
+            .find(|exe| exe.is_file())
+            .expect("Git on PATH");
         assert!(
             Command::new("rustc")
+                .env("FIXTURE_REAL_GIT", real_git)
                 .arg(source)
                 .arg("-o")
                 .arg(&exe)
@@ -41,7 +45,10 @@ fn install_launcher(script: &std::path::Path) {
         );
         fs::read(exe).unwrap()
     });
-    fs::write(script.with_extension("exe"), bytes).unwrap();
+    let exe = script.with_extension(std::env::consts::EXE_EXTENSION);
+    fs::write(&exe, bytes).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(exe, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 pub fn cli(_repo: &Repo) -> std::process::Command {
@@ -64,32 +71,7 @@ pub fn mock_forge(repo: &Repo) -> std::ffi::OsString {
         repo.0.join("bin/bumpthis.exe"),
     )
     .unwrap();
-    executable(
-        repo,
-        "git",
-        r#"#!/bin/sh
-root=${0%/bin/git}
-export GIT_ALLOW_PROTOCOL=file
-if command -v cygpath >/dev/null 2>&1; then
-  root=$(cygpath -au "$root")
-  export PATH=${PATH#*"$root/bin":}
-  root=$(cygpath -am "$root")
-  export MSYS2_ARG_CONV_EXCL='*'
-else
-  export PATH=${PATH#*:}
-fi
-case " $* " in
-  *" fetch "*) echo fetch >> "$root/fetches" ;;
-  *" push "*)
-    if [ -f "$root/racing-head" ]; then
-      git -C "$root" update-ref refs/heads/bumpthis/release/main "$(cat "$root/racing-head")"
-      mv "$root/racing-head" "$root/raced"
-      git -C "$root" -c user.name=Tester -c user.email=test@example.invalid commit --allow-empty -qm "feat: racing change"
-    fi ;;
-esac
-exec git -c "url.$root.insteadOf=https://github.com/org/repo.git" -c "url.$root.insteadOf=https://bitbucket.org/org/repo.git" -c "url.$root.insteadOf=https://gitlab.com/org/repo.git" -c "url.$root.insteadOf=https://codeberg.org/org/repo.git" "$@"
-"#,
-    );
+    install_launcher(&repo.0.join("bin/git"));
     executable(repo, "curl", include_str!("../fixtures/release-pr-curl.sh"));
     std::env::join_paths(
         std::iter::once(repo.0.join("bin"))

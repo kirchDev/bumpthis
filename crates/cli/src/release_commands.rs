@@ -40,6 +40,15 @@ pub fn preview(
 
 fn execute(dir: &Path, command: &ReleaseCommand, versions: &Versions) -> Result<(), Diagnostic> {
     let (program, args) = command.argv.split_first().expect("validated command");
+    #[cfg(windows)]
+    if Path::new(program)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    {
+        return Err(invalid(
+            "Windows batch files require an explicit command interpreter in argv.",
+        ));
+    }
     let mut child = Command::new(program);
     child.current_dir(dir).args(args).env_clear();
     if cfg!(windows)
