@@ -294,3 +294,19 @@ fn squashed_pull_request_titles_render_like_commit_headers() {
     );
     assert_eq!(doc["data"]["entries"][0]["scope"], "search");
 }
+
+#[test]
+fn template_controls_sections_and_entries_below_the_version() {
+    let repo = Repo::new();
+    std::fs::write(repo.0.join("bumpthis.toml"), r#"changelog-template = """
+{% for section in sections %}{{ section.name }}
+{% for entry in section.entries %}{% if entry.scope %}[{{ entry.scope }}] {% endif %}{{ entry.subject }}
+{% endfor %}{% endfor %}"""
+changelog-sentence-case = true
+"#).unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("fix(api): retry");
+    let out = repo.run("changelog", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"# 0.1.0\n\nBug fixes\n[api] Retry\n");
+}

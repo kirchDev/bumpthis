@@ -132,9 +132,6 @@ impl Summaries {
         if let Some(text) = text {
             summary::insert(markdown, &text);
         }
-        if let Some(api) = &prediction.api_evidence {
-            markdown.push_str(&format!("\n{api}\n"));
-        }
         Ok(())
     }
 }
