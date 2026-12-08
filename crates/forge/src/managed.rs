@@ -159,8 +159,11 @@ fn branch_ref(branch: &Branch) -> String {
 
 fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.env_clear()
-        .env("PATH", env::var_os("PATH").unwrap_or_default())
+    cmd.env_clear();
+    if let Some(root) = env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+        cmd.env("SystemRoot", root);
+    }
+    cmd.env("PATH", env::var_os("PATH").unwrap_or_default())
         .env("HOME", dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap_or(dir))

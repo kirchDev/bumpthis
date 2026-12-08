@@ -42,6 +42,11 @@ fn execute(dir: &Path, command: &ReleaseCommand, versions: &Versions) -> Result<
     let (program, args) = command.argv.split_first().expect("validated command");
     let mut child = Command::new(program);
     child.current_dir(dir).args(args).env_clear();
+    if cfg!(windows)
+        && let Some(root) = env::var_os("SystemRoot")
+    {
+        child.env("SystemRoot", root);
+    }
     for name in std::iter::once("PATH").chain(command.env.iter().map(String::as_str)) {
         if let Some(value) = env::var_os(name) {
             child.env(name, value);

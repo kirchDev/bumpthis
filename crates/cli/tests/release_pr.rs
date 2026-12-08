@@ -1309,7 +1309,7 @@ changelog-template = """
     }
 
     fn release_with(repo: &Repo, path: &std::ffi::OsStr, extra: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        forge::cli(repo)
             .current_dir(&repo.0)
             .args([
                 "release-pr",
@@ -2105,7 +2105,7 @@ suite = ["cli", "lib"]
         number: &str,
         extra: &[&str],
     ) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bumpthis"));
+        let mut cmd = forge::cli(repo);
         cmd.env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
         if repo.0.join("fixture-identity").exists() {
             cmd.env("GITHUB_ACTIONS", "true")
@@ -2354,8 +2354,10 @@ echo again >> '{0}'
         let (repo, path, pull) =
             merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
         let home = repo.0.join("gnupg");
-        use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&home).unwrap();
         let gpg = |args: &[&str]| {
             let out = Command::new("gpg")
                 .env("GNUPGHOME", &home)
@@ -2537,14 +2539,17 @@ echo again >> '{0}'
         let dir = repo.0.join("artifacts");
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("manual.txt"), "guide").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        let input = dir.join("manual.txt");
-        let permissions = fs::metadata(&input).unwrap().permissions();
-        fs::set_permissions(&input, fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::File::open(&input).is_err() {
-            assert_blocked(inspect(), "Cannot read artifact input 'manual.txt'");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let input = dir.join("manual.txt");
+            let permissions = fs::metadata(&input).unwrap().permissions();
+            fs::set_permissions(&input, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::File::open(&input).is_err() {
+                assert_blocked(inspect(), "Cannot read artifact input 'manual.txt'");
+            }
+            fs::set_permissions(&input, permissions).unwrap();
         }
-        fs::set_permissions(&input, permissions).unwrap();
         let state = || {
             let out = inspect();
             assert!(out.status.success(), "{out:?}");
@@ -3372,7 +3377,11 @@ fi
         fs::write(repo.0.join("fail-cli"), "").unwrap();
         let first = publish(&repo, &path);
         assert!(!first.status.success());
-        assert_eq!(fs::read_to_string(repo.0.join("uploads")).unwrap(), "lib\n");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("uploads")).unwrap(),
+            "lib\n",
+            "{first:?}"
+        );
         let tag = repo.git(&["rev-parse", "v0.1.0"]);
         let writes = fs::read(repo.0.join("writes")).unwrap();
         fs::remove_file(repo.0.join("fail-cli")).unwrap();

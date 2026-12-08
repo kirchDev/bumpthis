@@ -128,7 +128,7 @@ for line in sys.stdin:
         payload = json.loads(json.loads(line.removeprefix("data-binary = ")))
 
 def git(*args, data=None):
-    return subprocess.check_output(["git", "-C", root, *args], input=data, text=True).strip()
+    return subprocess.check_output(["git", "-C", root, *args], input=data.encode() if data is not None else None).decode().strip()
 
 def respond(value, status=200):
     print(json.dumps(value))

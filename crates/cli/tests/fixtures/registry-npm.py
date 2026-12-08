@@ -105,7 +105,7 @@ elif args[0] == "publish":
         sys.exit(1)
     with record_path(name, pkg["version"]).open("x") as record:
         json.dump({**pkg, "dist": {"integrity": integrity(blob)}}, record)
-    with (root / "uploads").open("a") as log:
+    with (root / "uploads").open("a", newline="\n") as log:
         print(name, file=log)
 else:
     sys.exit(2)

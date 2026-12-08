@@ -12,6 +12,10 @@ struct Pack {
     integrity: String,
 }
 
+fn npm_command() -> Command {
+    Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+}
+
 pub(super) fn validate(pkg: &Package) -> Result<(), Diagnostic> {
     let mut parts = pkg.name.split('/');
     let valid = |s: &str| {
@@ -88,7 +92,7 @@ pub(super) fn publish(
     validate(pkg)?;
     let dir = root.join(&pkg.dir);
     let npm = |action: &str| {
-        let mut cmd = Command::new("npm");
+        let mut cmd = npm_command();
         cmd.current_dir(&dir).arg(action);
         cmd
     };
@@ -230,7 +234,7 @@ pub(super) fn publish(
 }
 
 fn trusted_command(action: &str, artifacts: &Path) -> Command {
-    let mut cmd = Command::new("npm");
+    let mut cmd = npm_command();
     cmd.arg(action);
     // npm can fall back to a configured token after an OIDC rejection.
     // Use an empty project prefix and separate, absent config files.
@@ -243,7 +247,11 @@ fn trusted_command(action: &str, artifacts: &Path) -> Command {
         .env("NPM_CONFIG_CACHE", artifacts.join("npm-cache"));
     for (key, value) in env::vars_os() {
         let name = key.to_string_lossy();
-        if name == "PATH"
+        if name.eq_ignore_ascii_case("PATH")
+            || cfg!(windows)
+                && ["SystemRoot", "TEMP", "TMP"]
+                    .iter()
+                    .any(|key| name.eq_ignore_ascii_case(key))
             || name == "CI"
             || name == "TMPDIR"
             || (action == "publish"
@@ -323,7 +331,7 @@ impl Registry {
                 Some(url) => url.clone(),
                 None => {
                     let out = pkg.checked(
-                        Command::new("npm")
+                        npm_command()
                             .current_dir(project)
                             .args(["config", "get", key, "--workspaces=false"])
                             .arg(format!("--cache={}", cache.display()))

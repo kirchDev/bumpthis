@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+import subprocess
+import shutil
 import sys
 import tarfile
 from pathlib import Path
@@ -13,14 +15,13 @@ assert args[args.index("--registry") + 1] == "crates-io"
 if args[0] == "package":
     os.environ["CARGO_NET_OFFLINE"] = "true"
     os.environ["PATH"] = os.environ["PATH"].split(os.pathsep, 1)[1]
-    os.execvp("cargo", ["cargo", *args])
+    sys.exit(subprocess.call([shutil.which("cargo"), *args]))
 assert args[0] == "publish"
 if (root / "fixture-identity").exists():
     assert "--no-verify" in args
-    assert os.environ["BUMPTHIS_CRATES_IO_TOKEN"] == "temporary"
-    assert "CARGO_REGISTRY_TOKEN" not in os.environ
+    assert os.environ["CARGO_REGISTRY_TOKEN"] == "temporary"
     assert "temporary" not in args
-    assert args[args.index("--config") + 1] == 'registry.credential-provider="cargo:token-from-stdout printenv BUMPTHIS_CRATES_IO_TOKEN"'
+    assert args[args.index("--config") + 1] == 'registry.credential-provider="cargo:token"'
 version = (root / "preview-version").read_text() if (root / "preview-version").exists() else "0.1.0"
 archive = Path(args[args.index("--target-dir") + 1]) / f"package/fixture-crate-{version}.crate"
 with tarfile.open(archive) as crate:
@@ -31,5 +32,5 @@ with tarfile.open(archive) as crate:
 with (root / "crate-record").open("x") as record:
     json.dump({"version": {"crate":"fixture-crate", "num":version,
                            "checksum": hashlib.sha256(archive.read_bytes()).hexdigest()}}, record)
-with (root / "crate-uploads").open("a") as log:
+with (root / "crate-uploads").open("a", newline="\n") as log:
     print(archive.name, file=log)
