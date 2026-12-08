@@ -105,12 +105,13 @@ fn run_offline(directory: &Path, args: &[&str]) -> Output {
     #[cfg(not(target_os = "linux"))]
     let mut command = Command::new(binary);
 
-    let output = command
-        .env_clear()
-        .current_dir(directory)
-        .args(args)
-        .output()
-        .unwrap();
+    command.env_clear();
+    // Windows has no default search path that contains Git.
+    #[cfg(windows)]
+    for key in ["PATH", "SystemRoot"] {
+        command.env(key, std::env::var_os(key).unwrap());
+    }
+    let output = command.current_dir(directory).args(args).output().unwrap();
     assert_success(args, &output);
     #[cfg(target_os = "linux")]
     {
