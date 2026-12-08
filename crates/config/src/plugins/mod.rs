@@ -323,6 +323,7 @@ mod tests {
         let plugin = Plugin {
             kind: PluginKind::CommitRules,
             interpreter: None,
+            env: Vec::new(),
             source: Source::Local {
                 path: "rules.wasm".into(),
                 sha256: hex::encode(Sha256::digest(&module)),
