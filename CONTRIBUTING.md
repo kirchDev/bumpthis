@@ -38,20 +38,20 @@ Run `pnpm check:distribution` to pack the six crates, install the CLI from those
 
 ### One-time registry setup
 
-An owner runs these live setup commands once. The distribution change can merge into `dev` before setup. Wait to merge its managed release PR on `main` until all twelve packages exist and their trusted publishers are configured. Check that the first registry release includes the CLI and its five internal crates. A `0.0.0` placeholder cannot satisfy a dependency on an internal crate version already released on GitHub.
+An owner runs the setup from the repository root in an interactive Bash terminal with `curl` and `jq` installed. Repeat any step to resume after an interruption. The distribution change can merge into `dev` before setup. Wait to merge its managed release PR on `main` until all twelve packages exist and their trusted publishers are configured. Check that the first registry release includes the CLI and its five internal crates. A `0.0.0` placeholder cannot satisfy a dependency on an internal crate version already released on GitHub.
 
 #### crates.io
 
-Use a checkout of `dev` with the distribution change and all six Cargo versions still at `0.0.0`. Sign in to crates.io with an owner credential via `cargo login`, then publish in dependency order.
+Use a checkout of `dev` with the distribution change and all six Cargo versions still at `0.0.0`. Sign in to crates.io with an owner credential and publish the placeholders in dependency order.
 
 ```bash
-set -e
-for crate in bumpthis-core bumpthis-git bumpthis-config bumpthis-forge bumpthis-mcp bumpthis; do
-  cargo publish --locked --registry crates-io --package "$crate"
-done
+cargo login
+bash scripts/setup-registries.sh cargo
 ```
 
-In each crate's **Settings → Trusted Publishing**, add a **GitHub Actions** publisher with these values. [crates.io trusted publishing](https://crates.io/docs/trusted-publishing)
+The script skips versions already in the public index and waits for each new entry. crates.io allows an initial burst of five new crate names and refills one slot every ten minutes. If Cargo reports HTTP 429, wait until the retry time printed by Cargo, then rerun the same command. [crates.io rate limits](https://crates.io/docs/rate-limits)
+
+In each crate's **Settings → Trusted Publishing**, check for a matching **GitHub Actions** publisher and add it if it is missing. [crates.io trusted publishing](https://crates.io/docs/trusted-publishing)
 
 | Field             | Value         |
 | ----------------- | ------------- |
@@ -62,7 +62,7 @@ In each crate's **Settings → Trusted Publishing**, add a **GitHub Actions** pu
 
 #### npm
 
-Use npm **11.15.0 or later** for `npm trust`, and sign in with an owner account that has 2FA enabled. The placeholder uses the `bootstrap` tag. The workflow assigns `latest` with the first stable release. [npm trust CLI](https://docs.npmjs.com/cli/v11/commands/npm-trust/)
+Use npm **11.15.0 or later** for `npm trust` and sign in with an owner account that has 2FA enabled. Expect browser 2FA prompts when signing in, publishing and configuring trust. [npm trust CLI](https://docs.npmjs.com/cli/v11/commands/npm-trust/)
 
 ```bash
 npm --version
@@ -71,26 +71,19 @@ npm install -g 'npm@^11.15.0'
 npm login --registry https://registry.npmjs.org
 ```
 
-```bash
-set -e
-registry=https://registry.npmjs.org
-scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
-packages=(@kirchdev/bumpthis-{linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x64} bumpthis)
-for package in "${packages[@]}"; do
-  jq -n --arg name "$package" '{name: $name, version: "0.0.0", license: "MIT",
-    repository: {type: "git", url: "git+https://github.com/kirchDev/bumpthis.git"}}' > "$scratch/package.json"
-  npm publish "$scratch" --registry "$registry" --access public --tag bootstrap --ignore-scripts
-done
+Publish the placeholders. The script skips versions already visible and waits for each new one to appear in the public registry. npm may assign `latest` to the `0.0.0` placeholder alongside `bootstrap`. A bare install can receive this placeholder without an executable until the first stable release.
 
-for package in "${packages[@]}"; do
-  npm trust github "$package" --registry "$registry" --repo kirchDev/bumpthis \
-    --file release.yml --environment release --allow-publish
-  npm trust list "$package" --registry "$registry"
-done
+```bash
+bash scripts/setup-registries.sh npm
 ```
 
-Arrange the first successful npm workflow publish within two days of adding the trusted publishers so the registry can bind them to the repository. If a configuration expires, revoke its ID with `npm trust revoke --id <id> <package>` and add it again. [npm trusted publisher expiry](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
+When the first workflow publish is ready to run within two days, configure the trusted publishers. The script waits for public package records, skips matching configurations and prompts you to confirm each new one.
+
+```bash
+bash scripts/setup-registries.sh npm-trust
+```
+
+The first successful publish binds each trusted publisher to the repository. If a configuration expires, find its ID with `npm trust list <package>`, revoke it with `npm trust revoke --id <id> <package>` if it is still listed, and repeat the trust step. [npm trusted publisher expiry](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
 
 ### Cut a release
 
@@ -101,6 +94,8 @@ The publish job runs in the GitHub environment `release`, which accepts only `ma
 3. The push for that merge builds the Linux, macOS and Windows CLI archives, `SHA256SUMS` and SPDX documents. Follow the run in **Actions → Release**. After the build, the local Action runs `bumpthis release` with the merged PR number. It verifies the managed commit, tags it and attaches the binaries, checksums and signed evidence before making the CLI release public.
 4. The publish job sends the released crates to crates.io. The npm job packs the verified archives from that run and publishes the launcher last. The image workflow receives the CLI tag from the successful release result.
 5. To resume an interrupted run, choose **Re-run failed jobs** on the original run. Publication reuses the staged build inputs, checks the existing tags, assets, signatures and package checksums, and completes missing writes.
+
+Use `alpha`, `beta` or `rc` as the prerelease channel when releasing bumpthis. If the npm job reports that `latest` is behind, an owner runs the `npm dist-tag add` command printed by the job and reruns the failed job.
 
 Self-release is this repository's exception to the shared-workflow rule. CI, CodeQL and promotion still call `kirchDev/workflows`.
 

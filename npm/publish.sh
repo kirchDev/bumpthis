@@ -18,31 +18,76 @@ integrity() {
     else "missing" end'
 }
 
+wait_for_integrity() {
+  local attempt
+  for ((attempt = 0; attempt < 80; attempt++)); do
+    [[ "$actual" == missing ]] || return 0
+    sleep 15
+    record=$(packument)
+    actual=$(integrity <<< "$record")
+  done
+}
+
+highest_stable() {
+  jq -r --arg candidate "${1:-}" '
+    def core: split("+")[0];
+    [(.versions | keys[]), .["dist-tags"].latest, $candidate]
+    | map(strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+($|\\+)")))
+    | max_by(core | split(".") | map(tonumber)) // ""' <<< "$record"
+}
+
+check_latest() {
+  local latest highest
+  latest=$(jq -r '.["dist-tags"].latest // ""' <<< "$record")
+  highest=$(highest_stable)
+  # npm may give the placeholder only the bootstrap tag.
+  if [[ -z "$latest" && "$highest" == 0.0.0 ]]; then
+    return 0
+  fi
+  if [[ "${latest%%+*}" != "${highest%%+*}" && -n "$highest" ]]; then
+    echo "npm latest for $name is ${latest:-missing}, but the highest stable version is $highest." >&2
+    echo "An owner can repair it with: npm dist-tag add $name@$highest latest" >&2
+    exit 1
+  fi
+}
+
 for manifest in bumpthis-{linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x64}.json bumpthis.json; do
   fields=$(jq -er '.[0] | [.name, .version, .filename, .integrity] | @tsv' "$manifest")
   IFS=$'\t' read -r name version tarball expected <<< "$fields"
   record=$(packument)
   actual=$(integrity <<< "$record")
   if [[ "$actual" == missing ]]; then
+    check_latest
     core=${version%%+*}
     if [[ "$core" == *-* ]]; then
       tag=${core#*-}
       tag=${tag%%.*}
       [[ "$tag" != latest ]] || { echo 'Prereleases cannot use the latest tag' >&2; exit 1; }
     else
-      # Use an explicit tag at upload. Reruns only read existing versions,
-      # and older stable uploads leave latest on the higher stable release.
-      tag=$(jq -r --arg version "$core" '
-        def parts: split(".") | map(tonumber);
-        if any(.versions | keys[] | split("+")[0] | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"));
-               parts > ($version | parts)) then "maintenance" else "latest" end' <<< "$record")
+      highest=$(highest_stable "$core")
+      if [[ "${highest%%+*}" == "$core" ]]; then
+        tag=latest
+      else
+        tag=maintenance
+      fi
     fi
-    npm publish "./$tarball" --registry="$registry" --access public --ignore-scripts --tag "$tag"
-    actual=$(packument | integrity)
+    publish_status=0
+    npm publish "./$tarball" --registry="$registry" --access public --ignore-scripts --tag "$tag" || publish_status=$?
+    record=$(packument)
+    actual=$(integrity <<< "$record")
+    if [[ "$actual" == missing ]]; then
+      echo "Waiting for $name@$version to appear in npm"
+      wait_for_integrity
+    fi
+    if [[ "$actual" == missing ]]; then
+      echo "Timed out waiting for $name@$version in npm" >&2
+      exit "$((publish_status == 0 ? 1 : publish_status))"
+    fi
   fi
   if [[ "$actual" != "$expected" ]]; then
     echo "npm integrity mismatch for $name@$version" >&2
     exit 1
   fi
+  check_latest
   echo "Verified $name@$version"
 done
