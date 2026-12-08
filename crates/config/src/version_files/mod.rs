@@ -325,6 +325,15 @@ pub fn plan_versions(
     targets: &BTreeMap<String, ReleaseVersion>,
     workspace_owners: Option<&[String]>,
 ) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
+    plan_versions_with_published_npm(sources, targets, workspace_owners, &BTreeMap::new())
+}
+
+pub fn plan_versions_with_published_npm(
+    sources: &BTreeMap<String, String>,
+    targets: &BTreeMap<String, ReleaseVersion>,
+    workspace_owners: Option<&[String]>,
+    published_npm: &BTreeMap<std::path::PathBuf, ReleaseVersion>,
+) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
     let mut groups = BTreeMap::<_, Versions>::new();
     for path in targets.keys() {
         if !sources.contains_key(path) {
@@ -349,7 +358,10 @@ pub fn plan_versions(
                     format!("Both {other} and {path} declare package {name}."),
                 ));
             }
-            if let Some(new) = targets.get(path) {
+            if let Some(new) = targets
+                .get(path)
+                .or_else(|| published_npm.get(std::path::Path::new(path)))
+            {
                 versions.insert(name, ReleaseTarget { path, version: new });
             }
         }

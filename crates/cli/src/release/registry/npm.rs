@@ -75,24 +75,35 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
     .map_err(|_| pkg.error("Invalid npm manifest."))?;
     let config = &manifest["publishConfig"];
     let mut registry_args = Vec::new();
-    let mut keys = vec!["registry".to_owned()];
-    if let Some((scope, _)) = pkg.name.split_once('/') {
-        keys.push(format!("{scope}:registry"));
-    }
-    for key in keys {
-        if let Some(value) = config.get(&key) {
+    let scope_key = pkg
+        .name
+        .split_once('/')
+        .map(|(scope, _)| format!("{scope}:registry"));
+    for key in ["registry"].into_iter().chain(scope_key.as_deref()) {
+        if let Some(value) = config.get(key) {
             let registry = value
                 .as_str()
                 .ok_or_else(|| pkg.error("Invalid npm publish registry."))?;
             registry_args.push(format!("--{key}={registry}"));
         }
     }
-    if pkg.oidc {
-        check_registry(pkg, dir, config, &registry_args)?;
-        registry_args = vec![format!("--registry={NPM_REGISTRY}")];
+    let mut registry_dir = dir.to_owned();
+    if pkg.oidc || pkg.version.preview_channel().is_some() {
+        let (root, url) = effective_registry(pkg, dir, scope_key.as_deref(), &registry_args)?;
+        if pkg.oidc {
+            check_trusted_registry(pkg, config, scope_key.as_deref(), &url)?;
+            registry_args = vec![format!("--registry={NPM_REGISTRY}")];
+        } else {
+            registry_dir = root;
+            registry_args = vec![format!("--registry={url}")];
+            if let Some(key) = &scope_key {
+                registry_args.push(format!("--{key}={url}"));
+            }
+        }
     }
     let registry_command = |action: &str| {
         let mut cmd = npm(action);
+        cmd.current_dir(&registry_dir);
         if pkg.oidc {
             // npm can fall back to a configured token after an OIDC rejection.
             // Use an empty project prefix and separate, absent config files.
@@ -221,30 +232,38 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
 const UNREADABLE_PACKAGE: &str = "Cannot read npm package metadata anonymously. If the package does not exist yet, publish its first version once with a registry credential and configure a trusted publisher. If it is private, use token-based publishing.";
 const NPM_REGISTRY: &str = "https://registry.npmjs.org/";
 
-fn check_registry(
+fn check_trusted_registry(
     pkg: &Package,
-    dir: &Path,
     config: &serde_json::Value,
-    overrides: &[String],
+    scope_key: Option<&str>,
+    url: &str,
 ) -> Result<(), Diagnostic> {
-    let scope_key = pkg
-        .name
-        .split_once('/')
-        .map(|(scope, _)| format!("{scope}:registry"));
     if let Some(keys) = config.as_object()
         && keys.keys().any(|key| {
             !matches!(key.as_str(), "registry" | "access" | "tag" | "provenance")
-                && Some(key) != scope_key.as_ref()
+                && Some(key.as_str()) != scope_key
         })
     {
         return Err(pkg.error("Trusted npm publishing accepts only registry, access, tag and provenance in publishConfig."));
     }
+    if url.trim_end_matches('/') != NPM_REGISTRY.trim_end_matches('/') {
+        return Err(pkg.error("Trusted npm publishing requires https://registry.npmjs.org/."));
+    }
+    Ok(())
+}
+
+fn effective_registry(
+    pkg: &Package,
+    dir: &Path,
+    scope_key: Option<&str>,
+    overrides: &[String],
+) -> Result<(std::path::PathBuf, String), Diagnostic> {
     // A member's effective .npmrc belongs to its npm workspace root.
     let prefix = pkg.checked(Command::new("npm").current_dir(dir).arg("prefix"))?;
     let root = std::str::from_utf8(&prefix)
         .map_err(|_| pkg.error("Invalid npm project prefix."))?
         .trim_end_matches(['\r', '\n']);
-    for key in scope_key.iter().map(String::as_str).chain(["registry"]) {
+    for key in scope_key.into_iter().chain(["registry"]) {
         let out = pkg.checked(
             Command::new("npm")
                 .current_dir(root)
@@ -252,13 +271,10 @@ fn check_registry(
                 .args(overrides),
         )?;
         let url = std::str::from_utf8(&out).unwrap_or("").trim();
-        if key != "registry" && matches!(url, "undefined" | "null" | "") {
+        if matches!(url, "undefined" | "null" | "") {
             continue;
         }
-        if url.trim_end_matches('/') == NPM_REGISTRY.trim_end_matches('/') {
-            return Ok(());
-        }
-        break;
+        return Ok((root.into(), url.to_owned()));
     }
-    Err(pkg.error("Trusted npm publishing requires https://registry.npmjs.org/."))
+    Err(pkg.error("Cannot resolve npm package registry."))
 }

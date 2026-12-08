@@ -20,10 +20,22 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
     let remote = Repo::new();
     repo.git(&["remote", "add", "origin", remote.0.to_str().unwrap()]);
     fs::write(repo.0.join("bumpthis.toml"), "publish = { app = 'npm', lib = 'npm' }\ncomponents.app.path = 'app'\ncomponents.lib.path = 'lib'\n").unwrap();
+    fs::write(
+        repo.0.join("package.json"),
+        r#"{"private":true,"workspaces":["app","lib"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join(".npmrc"),
+        "@example:registry=https://registry.invalid/\n",
+    )
+    .unwrap();
     for name in ["app", "lib"] {
         fs::create_dir(repo.0.join(name)).unwrap();
         let mut package = json!({"name":name,"version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}});
         if name == "app" {
+            package.as_object_mut().unwrap().remove("publishConfig");
+            package["name"] = json!("@example/app");
             package["dependencies"] = json!({"lib":"workspace:*"});
         }
         fs::write(repo.0.join(name).join("package.json"), package.to_string()).unwrap();
@@ -62,9 +74,10 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
     ] {
         let out = run(channel);
         assert!(out.status.success(), "{out:?}");
-        let record: Value =
-            serde_json::from_slice(&fs::read(repo.0.join(format!("npm-app-{version}"))).unwrap())
-                .unwrap();
+        let record: Value = serde_json::from_slice(
+            &fs::read(repo.0.join(format!("npm-@example-app-{version}"))).unwrap(),
+        )
+        .unwrap();
         assert_eq!(record["dependencies"]["lib"], version);
         assert!(run(channel).status.success());
         if channel == "snapshot" {
@@ -75,7 +88,7 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
     }
     assert_eq!(
         fs::read_to_string(repo.0.join("uploads")).unwrap(),
-        "lib\napp\nlib\napp\n"
+        "lib\n@example/app\nlib\n@example/app\n"
     );
     repo.git(&["fetch", "--tags", "origin"]);
     assert_eq!(stable(), before);
@@ -103,9 +116,29 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
     );
     assert_eq!(
         fs::read_to_string(repo.0.join("uploads")).unwrap(),
-        "lib\napp\nlib\napp\n"
+        "lib\n@example/app\nlib\n@example/app\n"
     );
     assert_eq!(repo.git(&["diff", "HEAD"]), "");
+
+    for name in ["lib", "app"] {
+        repo.git(&["tag", &format!("{name}-v1.0.0")]);
+    }
+    fs::write(repo.0.join("app/feature"), "fix").unwrap();
+    repo.git(&["add", "app/feature"]);
+    repo.commit("fix: change app only");
+    let app_head = repo.git(&["rev-parse", "HEAD"]);
+    fs::write(repo.0.join("preview-source"), &app_head).unwrap();
+    let out = run("snapshot");
+    assert!(out.status.success(), "{out:?}");
+    let record: Value = serde_json::from_slice(
+        &fs::read(
+            repo.0
+                .join(format!("npm-@example-app-1.0.1-snapshot.g{app_head}")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["dependencies"]["lib"], "1.0.0");
 }
 
 #[test]
@@ -113,18 +146,23 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
 fn cargo_snapshot_rebuilds_the_same_crate_on_retry() {
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
     let repo = Repo::new();
-    fs::create_dir(repo.0.join("src")).unwrap();
+    fs::create_dir_all(repo.0.join("lib/src")).unwrap();
     fs::write(
         repo.0.join("bumpthis.toml"),
-        "publish = { '.' = 'crates-io' }\n",
+        "components.lib.path = 'lib'\npublish.lib = 'crates-io'\n",
     )
     .unwrap();
     fs::write(
         repo.0.join("Cargo.toml"),
-        "[package]\nname='fixture-crate'\nversion='0.0.0'\nedition='2024'\n",
+        "[workspace]\nmembers=['lib']\nresolver='3'\n[workspace.package]\nversion='0.0.0'\n",
     )
     .unwrap();
-    fs::write(repo.0.join("src/lib.rs"), "pub const VALUE: u8 = 44;\n").unwrap();
+    fs::write(
+        repo.0.join("lib/Cargo.toml"),
+        "[package]\nname='fixture-crate'\nversion.workspace=true\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::write(repo.0.join("lib/src/lib.rs"), "pub const VALUE: u8 = 44;\n").unwrap();
     repo.git(&["add", "."]);
     repo.commit("feat: introduce fixture");
     let version = format!("0.1.0-snapshot.g{}", repo.git(&["rev-parse", "HEAD"]));
@@ -156,4 +194,28 @@ fn cargo_snapshot_rebuilds_the_same_crate_on_retry() {
         fs::read_to_string(repo.0.join("crate-uploads")).unwrap(),
         format!("fixture-crate-{version}.crate\n")
     );
+}
+
+#[test]
+fn preview_enforces_the_source_maintenance_line_before_reserving_tags() {
+    let repo = Repo::init(&["-b", "main"]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[maintenance-branches]\nmain = '[1.0.0, 2.0.0)'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.commit("feat!: replace api");
+    for extra in [vec![], vec!["--branch", "main"]] {
+        if !extra.is_empty() {
+            repo.git(&["checkout", "--detach"]);
+        }
+        let mut args = vec!["nightly", "--json"];
+        args.extend(extra);
+        let out = repo.run("publish-preview", &args);
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "release.out_of_line", "{out:?}");
+    }
 }

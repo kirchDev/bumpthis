@@ -394,31 +394,14 @@ pub(crate) fn release_edits(
     notes: BTreeMap<&str, Vec<String>>,
     owners: Option<&[String]>,
 ) -> Result<BTreeMap<String, String>, Diagnostic> {
-    let mut versions = BTreeMap::new();
-    for (name, version) in component_versions {
-        for manifest in version_files::release_manifests(root, target, config, name)? {
-            versions.insert(manifest, version.clone());
-        }
-    }
-    if component_versions.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let formats = versions
-        .keys()
-        .filter_map(|path| path.rsplit('/').next())
-        .collect();
-    let mut sources = manifest_sources(root, target, &formats)?;
-    let mut edits = version_files::plan_versions(&sources, &versions, owners)?;
-    version_files::plan_release_version_files(
+    let (sources, mut edits) = version_edits(
         root,
-        target,
         target,
         config,
         component_versions,
-        &mut sources,
-        &mut edits,
+        owners,
+        &BTreeMap::new(),
     )?;
-    version_files::plan_lockfiles(root, target, &versions, &mut sources, &mut edits)?;
     for (path, sections) in notes {
         if sources.contains_key(path) || edits.contains_key(path) {
             return Err(invalid(format!(
@@ -445,4 +428,47 @@ pub(crate) fn release_edits(
         edits.insert(path.into(), text);
     }
     Ok(edits)
+}
+
+type Files = BTreeMap<String, String>;
+
+pub(crate) fn version_edits(
+    root: &Path,
+    target: &str,
+    config: &Config,
+    component_versions: &BTreeMap<String, ReleaseVersion>,
+    owners: Option<&[String]>,
+    published_npm: &BTreeMap<std::path::PathBuf, ReleaseVersion>,
+) -> Result<(Files, Files), Diagnostic> {
+    let mut versions = BTreeMap::new();
+    for (name, version) in component_versions {
+        for manifest in version_files::release_manifests(root, target, config, name)? {
+            versions.insert(manifest, version.clone());
+        }
+    }
+    if component_versions.is_empty() {
+        return Ok((BTreeMap::new(), BTreeMap::new()));
+    }
+    let formats = versions
+        .keys()
+        .filter_map(|path| path.rsplit('/').next())
+        .collect();
+    let mut sources = manifest_sources(root, target, &formats)?;
+    let mut edits = version_files::plan_versions_with_published_npm(
+        &sources,
+        &versions,
+        owners,
+        published_npm,
+    )?;
+    version_files::plan_release_version_files(
+        root,
+        target,
+        target,
+        config,
+        component_versions,
+        &mut sources,
+        &mut edits,
+    )?;
+    version_files::plan_lockfiles(root, target, &versions, &mut sources, &mut edits)?;
+    Ok((sources, edits))
 }

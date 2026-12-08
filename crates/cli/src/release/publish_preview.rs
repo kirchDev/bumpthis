@@ -1,7 +1,7 @@
 use super::registry;
 use crate::{
     prediction::{BuildArgs, component_predictions},
-    release_pr::{forge_error, plan::release_edits},
+    release_pr::{forge_error, plan::version_edits},
 };
 use bumpthis_config::{Registry, version_files};
 use bumpthis_core::{BuildChannel, Diagnostic, ReleaseVersion, UtcDate};
@@ -21,6 +21,8 @@ enum Channel {
 #[derive(clap::Args)]
 pub struct Args {
     channel: Channel,
+    #[command(flatten)]
+    maintenance: crate::repository::LineArgs,
     /// Source checkout with full history and tags.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -50,12 +52,21 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         }),
         date: args.date,
     };
-    let (predictions, _) = component_predictions(root, &config, None, None, &build)?;
+    let line = args.maintenance.resolve(&source, &config)?;
+    let (predictions, _) = component_predictions(root, &config, line.as_ref(), None, &build)?;
+    let mut published_npm = BTreeMap::new();
     let mut versions = BTreeMap::new();
     let mut pending = BTreeMap::new();
     let mut tags = Vec::new();
     for (name, prediction) in &predictions {
+        prediction.check_line(line.as_ref())?;
         let Some(text) = prediction.version_text() else {
+            if let (Some(component), Some(release)) =
+                (config.components.get(name), &prediction.state.last_release)
+            {
+                let dir = component.path.strip_prefix(".").unwrap_or(&component.path);
+                published_npm.insert(dir.join("package.json"), release.version.clone().into());
+            }
             continue;
         };
         let version = ReleaseVersion::parse_preview(text)
@@ -84,8 +95,8 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         }
         versions.insert(name.clone(), version);
     }
-    let edits = release_edits(root, head, &config, &versions, BTreeMap::new(), None)?;
-    let packages = registry::plan(root, head, &config, pending, &edits)?;
+    let (sources, edits) = version_edits(root, head, &config, &versions, None, &published_npm)?;
+    let packages = registry::plan(root, head, &config, pending, &sources)?;
     if !packages.is_empty() {
         checkout.prepare(&edits).map_err(forge_error)?;
     }

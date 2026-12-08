@@ -6,11 +6,19 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 args = [arg for arg in sys.argv[1:] if not arg.startswith("--prefix=")]
 trusted = "--registry=https://registry.npmjs.org/" in args
+if (root / "preview-source").exists() and args[0] in ("prefix", "config", "pack"):
+    if args[0] == "pack":
+        assert subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip() == (root / "preview-source").read_text()
+    os.environ["npm_config_offline"] = "true"
+    os.environ["npm_config_cache"] = str(root / "npm-cache")
+    os.environ["PATH"] = os.environ["PATH"].split(os.pathsep, 1)[1]
+    os.execvp("npm", ["npm", *args])
 if args == ["prefix"]:
     print(Path.cwd())
     sys.exit(0)
@@ -40,25 +48,25 @@ def integrity(blob):
 
 def record_path(name, version):
     suffix = "" if version == "0.1.0" else "-" + version
-    return root / ("npm-" + name + suffix)
+    return root / ("npm-" + name.replace("/", "-") + suffix)
 
 if args[0] == "pack":
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     verified = [json.loads(p.read_text())["merge_commit_sha"] for p in (root / "pull.json", root / "promotion.json") if p.exists()]
-    if (root / "preview-source").exists():
-        assert subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip() == (root / "preview-source").read_text()
-    else:
-        assert revision in verified
+    assert revision in verified
     data = Path("package.json").read_bytes()
     package = json.loads(data)
-    filename = package["name"] + "-" + package["version"] + ".tgz"
+    filename = package["name"].lstrip("@").replace("/", "-") + "-" + package["version"] + ".tgz"
     (Path(args[args.index("--pack-destination") + 1]) / filename).write_bytes(data)
     print(json.dumps([{**package, "filename": filename, "integrity": integrity(data)}]))
 elif args[0] == "view":
     assert trusted or "--registry=https://registry.invalid/" in args
     name, version = args[1].rsplit("@", 1)
-    if version in ("nightly", "snapshot") and (root / ("tag-" + name + "-" + version)).exists():
-        print(json.dumps((root / ("tag-" + name + "-" + version)).read_text()))
+    if name.startswith("@example/"):
+        assert "--@example:registry=https://registry.invalid/" in args
+        assert (Path.cwd() / ".npmrc").exists()
+    if version in ("nightly", "snapshot") and (root / ("tag-" + name.replace("/", "-") + "-" + version)).exists():
+        print(json.dumps((root / ("tag-" + name.replace("/", "-") + "-" + version)).read_text()))
         sys.exit(0)
     record = record_path(name, version)
     if not record.exists():
@@ -67,13 +75,21 @@ elif args[0] == "view":
     print(record.read_text())
 elif args[0] == "publish":
     assert trusted or "--registry=https://registry.invalid/" in args
-    blob = next(Path(arg) for arg in args if arg.endswith(".tgz")).read_bytes()
-    pkg = json.loads(blob)
+    archive = next(Path(arg) for arg in args if arg.endswith(".tgz"))
+    blob = archive.read_bytes()
+    if (root / "preview-source").exists():
+        with tarfile.open(archive) as packed:
+            pkg = json.load(packed.extractfile("package/package.json"))
+    else:
+        pkg = json.loads(blob)
     name = pkg["name"]
+    if name.startswith("@example/"):
+        assert "--@example:registry=https://registry.invalid/" in args
+        assert (Path.cwd() / ".npmrc").exists()
     if (root / "preview-source").exists():
         channel = pkg["version"].split("-")[1].split(".")[0]
         assert "--tag=" + channel in args
-        (root / ("tag-" + name + "-" + channel)).write_text(pkg["version"])
+        (root / ("tag-" + name.replace("/", "-") + "-" + channel)).write_text(pkg["version"])
     elif pkg["version"] == "0.1.0-rc.1":
         assert "--tag=rc" in args
     else:

@@ -162,12 +162,22 @@ impl Package<'_> {
                         versions.get_key_value(name)
                     };
                     if let Some((package, target)) = target {
+                        if target.version.preview_channel().is_none()
+                            && workspace.is_none()
+                            && local.is_none()
+                        {
+                            continue;
+                        }
                         let pinned = if package == key {
                             target.version.to_string()
                         } else {
                             format!("npm:{package}@{}", target.version)
                         };
                         edit.replace(span, &value, 0..value.len(), &pinned)?;
+                    } else if new.is_some() && workspace.is_some() {
+                        return Err(format!(
+                            "No release version for workspace dependency '{key}'."
+                        ));
                     }
                     continue;
                 }
