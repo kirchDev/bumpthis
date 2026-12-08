@@ -3,6 +3,7 @@ name = "bumpthis-mcp"
 version = "0.0.0"
 description = "MCP server exposing bumpthis to agents."
 license = "MIT"
+publish = ["crates-io"]
 edition.workspace = true
 repository.workspace = true
 

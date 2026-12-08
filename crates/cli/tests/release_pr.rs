@@ -2034,14 +2034,13 @@ suite = ["cli", "lib"]
     fn rehearses_the_first_workspace_release_from_the_repository_configuration() {
         let repo = Repo::init(&["-b", "main"]);
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for file in [
-            "Cargo.toml",
-            "Cargo.lock",
-            "rust-toolchain.toml",
-            "bumpthis.toml",
-        ] {
+        for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
             fs::copy(root.join(file), repo.0.join(file)).unwrap();
         }
+        // This rehearsal exercises the forge. Registry publication has its own fixtures.
+        let config = fs::read_to_string(root.join("bumpthis.toml")).unwrap();
+        let (forge_config, _) = config.split_once("\n[publish]\n").unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), forge_config).unwrap();
         // Start a fresh history even when the real repository has released before.
         let sources = Command::new("git")
             .current_dir(&root)

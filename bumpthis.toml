@@ -3,6 +3,7 @@ bump-dependents = true
 changelog-commit-links = true
 # People install the CLI. The other crates are its parts.
 latest-release = "bumpthis"
+trusted-publishing = true
 
 # Released crates take the next version of one shared line. The others keep theirs.
 [version-families]
@@ -47,3 +48,11 @@ bumpthis = [
   "bumpthis.schema.json",
   "SHA256SUMS"
 ]
+
+[publish]
+bumpthis = "crates-io"
+bumpthis-config = "crates-io"
+bumpthis-core = "crates-io"
+bumpthis-forge = "crates-io"
+bumpthis-git = "crates-io"
+bumpthis-mcp = "crates-io"
