@@ -2827,6 +2827,8 @@ fi
         assert!(allowed.status.success(), "{allowed:?}");
         fs::write(repo.0.join("old-npm"), "").unwrap();
         assert_blocked(preview(), "requires npm 11.5.1 or later");
+        // The configured cache, set by the fixture, can lie in the caller's checkout.
+        assert!(!repo.0.join("npm-cache").exists());
         assert!(!repo.0.join("unexpected-npm-action").exists());
         assert!(!repo.0.join("token-requests").exists());
         assert!(!repo.0.join("uploads").exists());

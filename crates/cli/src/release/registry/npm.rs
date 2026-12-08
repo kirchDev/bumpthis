@@ -125,7 +125,7 @@ pub(super) fn publish(
     }
     let spec = format!("{}@{}", pkg.name, pkg.version.as_str());
     let registry_dir = root.join(&registry.project);
-    let url = registry.resolve(pkg, &registry_dir)?;
+    let url = registry.resolve(pkg, &registry_dir, artifacts)?;
     let mut registry_args = vec![format!("--registry={url}")];
     if !pkg.oidc
         && let Some(key) = &registry.scope_key
@@ -303,20 +303,32 @@ impl Registry {
         repo: &bumpthis_forge::IntegratedRelease,
     ) -> Result<String, Diagnostic> {
         repo.checkout().map_err(crate::release_pr::forge_error)?;
-        self.resolve(pkg, &repo.path().join(&self.project))
+        self.resolve(
+            pkg,
+            &repo.path().join(&self.project),
+            &repo.path().join(".git"),
+        )
     }
 
-    fn resolve(&self, pkg: &Package, project: &Path) -> Result<String, Diagnostic> {
+    fn resolve(
+        &self,
+        pkg: &Package,
+        project: &Path,
+        artifacts: &Path,
+    ) -> Result<String, Diagnostic> {
+        // npm logs even config reads. A configured cache can lie in the caller's checkout.
+        let cache = artifacts.join("npm-cache");
         for key in self.scope_key.as_deref().into_iter().chain(["registry"]) {
             let value = match self.overrides.get(key) {
                 Some(url) => url.clone(),
                 None => {
-                    let out = pkg.checked(Command::new("npm").current_dir(project).args([
-                        "config",
-                        "get",
-                        key,
-                        "--workspaces=false",
-                    ]))?;
+                    let out = pkg.checked(
+                        Command::new("npm")
+                            .current_dir(project)
+                            .args(["config", "get", key, "--workspaces=false"])
+                            .arg(format!("--cache={}", cache.display()))
+                            .arg(format!("--logs-dir={}", cache.join("_logs").display())),
+                    )?;
                     String::from_utf8_lossy(&out).trim().to_owned()
                 }
             };
