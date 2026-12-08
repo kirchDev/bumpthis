@@ -140,6 +140,47 @@ mod lifecycle {
     }
 
     #[test]
+    fn dry_run_blocks_on_api_minimum_inputs_before_starting_the_checker() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum = true").unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: expose API");
+        let path = mock_forge(&repo);
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\nexit 101\n",
+        );
+        let check = |code: &str| {
+            let before = repo.git(&["show-ref"]);
+            let out = release_with(&repo, &path, &["--dry-run", "--json"]);
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(
+                doc["data"]["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|step| step["state"] == "blocked"
+                        && step["action"].as_str().unwrap().contains(code)),
+                "{doc}"
+            );
+            assert_eq!(repo.git(&["show-ref"]), before);
+            assert!(!repo.0.join("bin/invoked").exists());
+        };
+        check("api.no_baseline");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.git(&["rm", "Cargo.toml"]);
+        repo.commit("chore: remove manifest");
+        check("api.missing_manifest");
+    }
+
+    #[test]
     fn managed_release_uses_and_explains_the_checked_api_minimum() {
         checked_api_release(false);
     }

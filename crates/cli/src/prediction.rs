@@ -123,21 +123,17 @@ pub fn selected_prediction(
 
 type ComponentPredictions = (BTreeMap<String, Prediction>, BTreeSet<PathBuf>);
 
-pub fn component_predictions(
+type ReleaseStates<'a> = (BTreeMap<&'a str, ReleaseState>, BTreeSet<PathBuf>);
+
+pub(crate) fn release_states<'a>(
     path: &Path,
-    config: &Config,
+    config: &'a Config,
     line: Option<&VersionLine>,
-    explain: Option<&str>,
-    build: &BuildArgs,
-) -> Result<ComponentPredictions, Diagnostic> {
-    let mut predictions = BTreeMap::new();
+) -> Result<ReleaseStates<'a>, Diagnostic> {
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
         let state = read_release_state_in_line(path, &format, line)?;
-        let mut prediction = Prediction::checked(path, state, config, None, build, None)?;
-        prediction.select_build(path, build, None)?;
-        predictions.insert(".".into(), prediction);
-        return Ok((predictions, BTreeSet::new()));
+        return Ok((BTreeMap::from([(".", state)]), BTreeSet::new()));
     }
     let mut history = component_history(path, config)?;
     let mut states = BTreeMap::new();
@@ -148,6 +144,18 @@ pub fn component_predictions(
             history.read_in_line(&format, &settings.path, line)?,
         );
     }
+    Ok((states, history.unassigned().clone()))
+}
+
+pub fn component_predictions(
+    path: &Path,
+    config: &Config,
+    line: Option<&VersionLine>,
+    explain: Option<&str>,
+    build: &BuildArgs,
+) -> Result<ComponentPredictions, Diagnostic> {
+    let mut predictions = BTreeMap::new();
+    let (states, unassigned) = release_states(path, config, line)?;
     let baselines = linked::family_baselines(config, |name| {
         states[name].last_release.as_ref().map(|r| &r.version)
     });
@@ -248,7 +256,7 @@ pub fn component_predictions(
             prediction.updated_dependencies = updated;
         }
     }
-    Ok((predictions, history.unassigned().clone()))
+    Ok((predictions, unassigned))
 }
 
 pub struct Prediction {
