@@ -420,7 +420,7 @@ pub(crate) fn reconcile(
                 } else if json {
                     crate::output::success(
                         "release",
-                        serde_json::json!({"state":"idle","tags":[]}),
+                        serde_json::json!({"number":null,"commit":snapshot.target.as_str(),"tags":[],"releases":[]}),
                     );
                 } else {
                     println!("No release pending.");

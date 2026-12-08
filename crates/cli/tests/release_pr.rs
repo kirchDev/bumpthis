@@ -138,10 +138,16 @@ mod lifecycle {
         assert!(repo.git(&["show", "main:package.json"]).contains("0.1.0"));
         let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(doc["data"]["commit"], commit);
+        let schema = serde_json::from_str(include_str!("../schema/output-v1.json")).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(validator.is_valid(&doc), "{doc}");
         assert!(repo.0.join("release-v0.1.0").exists());
         assert_eq!(repo.git(&["branch", "--list", "bumpthis/*"]), "");
-        let again = release_with(&repo, &path, &["--direct"]);
+        let again = release_with(&repo, &path, &["--direct", "--json"]);
         assert!(again.status.success(), "{again:?}");
+        let idle: Value = serde_json::from_slice(&again.stdout).unwrap();
+        assert!(validator.is_valid(&idle), "{idle}");
+        assert_eq!(idle["data"]["tags"], json!([]));
         assert_eq!(repo.git(&["rev-parse", "main"]), commit);
     }
 

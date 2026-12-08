@@ -93,7 +93,7 @@
             "type": "object",
             "required": ["number", "commit", "tags", "releases"],
             "properties": {
-              "number": { "type": "integer" },
+              "number": { "type": ["integer", "null"] },
               "commit": { "type": "string" },
               "tags": { "type": "array", "items": { "type": "string" } },
               "releases": {
