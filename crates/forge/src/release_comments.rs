@@ -9,6 +9,7 @@ pub enum ReleasedItem {
 }
 
 pub enum ReleaseComments<'a> {
+    Bitbucket(&'a crate::BitbucketCloud),
     GitHub(&'a GitHub),
     GitLab(&'a GitLab, u64),
 }
@@ -16,6 +17,7 @@ pub enum ReleaseComments<'a> {
 impl ReleaseComments<'_> {
     fn discussion(&self, number: u64) -> Result<Discussion<'_>, Error> {
         match self {
+            Self::Bitbucket(forge) => forge.discussion(number),
             Self::GitHub(forge) => forge.discussion(number),
             Self::GitLab(forge, _) => forge.discussion(number),
         }
@@ -27,6 +29,7 @@ impl ReleaseComments<'_> {
 
     pub fn pull(&self, commit: &ObjectId) -> Result<Option<u64>, Error> {
         match self {
+            Self::Bitbucket(forge) => forge.released_pull(commit),
             Self::GitHub(forge) => Ok(forge.merged_pull_details(commit)?.map(|p| p.number)),
             Self::GitLab(_, project) => {
                 let rows = self.pages(&format!(
@@ -68,6 +71,7 @@ impl ReleaseComments<'_> {
     ) -> Result<(), Error> {
         let discussion = self.discussion(pull)?;
         match self {
+            Self::Bitbucket(_) => {}
             Self::GitHub(_) => {
                 let (owner, repo) = discussion
                     .project
@@ -132,18 +136,26 @@ impl ReleaseComments<'_> {
         Ok(())
     }
 
-    fn comment_path(&self, item: ReleasedItem) -> (u64, String) {
-        match (self, item) {
+    fn comment_path(&self, item: ReleasedItem) -> Result<(u64, String), Error> {
+        Ok(match (self, item) {
+            (Self::Bitbucket(_), ReleasedItem::Pull(n)) => {
+                (n, format!("/pullrequests/{n}/comments"))
+            }
+            (Self::Bitbucket(_), ReleasedItem::Issue(_)) => {
+                return Err(Error::Invalid(
+                    "Bitbucket supports release comments on pull requests only",
+                ));
+            }
             (Self::GitLab(..), ReleasedItem::Pull(n)) => (n, format!("/merge_requests/{n}/notes")),
             (Self::GitLab(..), ReleasedItem::Issue(n)) => (n, format!("/issues/{n}/notes")),
             (_, ReleasedItem::Pull(n) | ReleasedItem::Issue(n)) => {
                 (n, format!("/issues/{n}/comments"))
             }
-        }
+        })
     }
 
     pub fn delivered(&self, item: ReleasedItem, author: &str, marker: &str) -> Result<bool, Error> {
-        let (number, path) = self.comment_path(item);
+        let (number, path) = self.comment_path(item)?;
         Ok(self
             .discussion(number)?
             .comments_at(&path)?
@@ -159,7 +171,7 @@ impl ReleaseComments<'_> {
         message: &str,
     ) -> Result<(), Error> {
         if !self.delivered(item, author, marker)? {
-            let (number, path) = self.comment_path(item);
+            let (number, path) = self.comment_path(item)?;
             self.discussion(number)?
                 .reply_at(&path, &format!("{message}\n\n{marker}"))?;
         }
