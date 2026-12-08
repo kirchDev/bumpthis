@@ -100,6 +100,17 @@ pub(super) fn plan(
 }
 
 impl Package {
+    pub(super) fn is_published(&self, repo: &IntegratedRelease) -> Result<bool, Diagnostic> {
+        match &self.registry {
+            Destination::CratesIo => Ok(crates_io::lookup(self)?.is_some()),
+            Destination::Npm(_) if self.oidc => npm::published_version(self),
+            Destination::Npm(registry) => registry
+                .as_ref()
+                .map_err(|why| self.error(why))?
+                .contains_version(self, repo),
+        }
+    }
+
     fn registry_get(&self, url: &str) -> Result<(String, String), Diagnostic> {
         let out = self.checked(Command::new("curl").args([
             "-q",

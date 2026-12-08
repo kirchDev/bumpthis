@@ -54,6 +54,16 @@ fn install_publishes_only_verified_downloads_and_list_stays_offline() {
             .output()
             .unwrap()
     };
+    fs::File::create(&content)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    let oversized = cmd("install");
+    assert!(
+        String::from_utf8_lossy(&oversized.stderr).contains("size limit"),
+        "{oversized:?}"
+    );
+    assert!(!cache.exists());
     fs::write(&content, "changed").unwrap();
     assert!(!cmd("install").status.success());
     assert!(!cache.exists());
@@ -64,4 +74,27 @@ fn install_publishes_only_verified_downloads_and_list_stays_offline() {
     assert_eq!(fs::read(&file).unwrap(), b"abc");
     fs::write(file, b"tampered").unwrap();
     assert_eq!(cmd("list").status.code(), Some(1));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn offline_and_install_reject_a_linked_cache_entry() {
+    use std::{os::unix::fs::symlink, process::Command};
+    let repo = Repo::new();
+    fs::write(repo.0.join("bumpthis.toml"),format!("[plugins.packages]\nkind='registry'\nurl='https://example.invalid/program'\nsha256='{PIN}'")).unwrap();
+    let cache = repo.0.join("cache");
+    let directory = cache.join("bumpthis/plugins");
+    fs::create_dir_all(&directory).unwrap();
+    let outside = repo.0.join("program");
+    fs::write(&outside, b"abc").unwrap();
+    symlink(outside, directory.join(PIN)).unwrap();
+    for action in ["list", "install"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .env("XDG_CACHE_HOME", &cache)
+            .args(["plugin", action])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{action} accepted a cache link");
+    }
 }

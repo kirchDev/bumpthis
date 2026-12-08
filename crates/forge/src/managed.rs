@@ -11,6 +11,7 @@ use std::{
 };
 
 mod direct;
+pub use direct::PendingDirect;
 mod preview;
 pub use preview::PreviewCheckout;
 mod signed;
@@ -20,6 +21,7 @@ pub struct GitRemote<'a> {
     pub repository: Repository,
     url: String,
     username: String,
+    pub(crate) sequential_direct: bool,
     token: &'a Token,
     /// The API and the app identity GitHub signs managed commits for.
     pub(super) signing: Option<(&'a crate::http::Rest, &'a crate::AppIdentity)>,
@@ -45,6 +47,7 @@ impl<'a> GitRemote<'a> {
             token,
             username,
             signing: None,
+            sequential_direct: false,
         })
     }
 
@@ -128,6 +131,11 @@ impl<'a> GitRemote<'a> {
             target.as_str(),
         ]);
         if let Some(id) = &previous {
+            fetch.arg(id.as_str());
+        }
+        if self.sequential_direct
+            && let Some(id) = refs.get(&direct::pending_ref(base))
+        {
             fetch.arg(id.as_str());
         }
         let result = checked(&mut fetch);

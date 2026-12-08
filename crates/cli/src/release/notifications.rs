@@ -23,7 +23,7 @@ pub(super) enum Outcome {
 pub(crate) struct Report(BTreeMap<String, Outcome>);
 
 impl Report {
-    pub fn print(&self) {
+    pub fn print(&self, can_resend: bool) {
         for (target, outcome) in &self.0 {
             let status = match outcome {
                 Outcome::Sent => "sent".to_owned(),
@@ -31,9 +31,10 @@ impl Report {
                 Outcome::Unknown => {
                     "delivery unknown; resending may duplicate this message".to_owned()
                 }
-                Outcome::Skipped => format!(
+                Outcome::Skipped if can_resend => format!(
                     "skipped. Please check the destination and use --resend {target} if the announcement is missing"
                 ),
+                Outcome::Skipped => "skipped. Please check the destination and send the announcement manually if it is missing".to_owned(),
             };
             eprintln!("Notification {target}: {status}.");
         }
@@ -55,7 +56,9 @@ pub(super) fn dispatch(
                 .notes_url
                 .as_deref()
                 .filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))?;
-            Some(format!("Released {} — {url}", tag.as_str()))
+            let mut lines = vec![format!("Released {} — {url}", tag.as_str())];
+            lines.extend(record.attachment_urls.iter().cloned());
+            Some(lines.join("\n"))
         })
         .collect();
     let message = lines.map(|lines| lines.join("\n"));

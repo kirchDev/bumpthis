@@ -1185,3 +1185,31 @@ fn rejects_a_plugin_edit_that_reads_back_as_the_wrong_version() {
     );
     assert!(edits.is_empty());
 }
+
+#[test]
+fn wasm_source_size_is_checked_before_its_pin() {
+    let repo = Repository::new();
+    let file = fs::File::create(repo.0.join("rules.wasm")).unwrap();
+    file.set_len(8 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        format!(
+            "[plugins.rules]\nkind='commit-rules'\npath='rules.wasm'\nsha256='{}'",
+            "0".repeat(64)
+        ),
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "feat: rules"]);
+    let config = bumpthis_config::load_at_revision(&repo.0, "HEAD").unwrap();
+    for revision in [None, Some("HEAD")] {
+        let err = config.plugins["rules"]
+            .verified_bytes("rules", &repo.0, revision)
+            .unwrap_err();
+        assert!(
+            err.message.contains("rules") && err.message.contains("size limit"),
+            "{err}"
+        );
+    }
+}

@@ -1,3 +1,5 @@
+use std::io::{self, Write};
+
 use super::error;
 use bumpthis_core::Diagnostic;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -13,9 +15,30 @@ struct Answer<T> {
 }
 
 #[derive(Serialize)]
-struct Request<'a> {
+struct Request<T> {
     protocol: u32,
-    input: &'a Value,
+    input: T,
+}
+
+struct RequestBuffer(Vec<u8>);
+
+impl Write for RequestBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > DOCUMENT - self.0.len() {
+            return Err(io::Error::other("input exceeds 1 MiB"));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_request(input: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
+    let mut buffer = RequestBuffer(Vec::new());
+    serde_json::to_writer(&mut buffer, &Request { protocol: 1, input })?;
+    Ok(buffer.0)
 }
 
 /// A verified module compiled once for one operation at one configuration revision.
@@ -31,6 +54,7 @@ impl WasmPlugin {
         }
         let mut config = Config::default();
         config.consume_fuel(true);
+        config.enforced_limits(wasmi::EnforcedLimits::strict());
         config.compilation_mode(wasmi::CompilationMode::Eager);
         let engine = Engine::new(&config);
         let module = Module::new(&engine, bytes).map_err(|e| error(name, e))?;
@@ -49,10 +73,7 @@ impl WasmPlugin {
     }
 
     fn execute<T: DeserializeOwned>(&self, input: &Value) -> Result<T, Box<dyn std::error::Error>> {
-        let input = serde_json::to_vec(&Request { protocol: 1, input })?;
-        if input.len() > DOCUMENT {
-            return Err("input exceeds 1 MiB".into());
-        }
+        let input = encode_request(input)?;
         let engine = self.module.engine();
         let limits = StoreLimitsBuilder::new()
             .memory_size(16 * DOCUMENT)
@@ -90,5 +111,27 @@ impl WasmPlugin {
             return Err("unsupported protocol version".into());
         }
         Ok(answer.output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Serializer;
+
+    #[test]
+    fn request_encoding_stops_when_the_envelope_exhausts_the_budget() {
+        struct Tail;
+        impl Serialize for Tail {
+            fn serialize<S: Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("serialized past the limit"))
+            }
+        }
+
+        let empty = br#"{"protocol":1,"input":""}"#.len();
+        let exact = "x".repeat(DOCUMENT - empty);
+        assert_eq!(encode_request(&exact).unwrap().len(), DOCUMENT);
+        let err = encode_request(&(exact, Tail)).unwrap_err();
+        assert_eq!(err.to_string(), "input exceeds 1 MiB");
     }
 }

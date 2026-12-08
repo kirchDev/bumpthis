@@ -20,7 +20,8 @@ use bumpthis_core::Location;
 pub use bumpthis_core::{StableVersion, VersionLine};
 pub use files::{
     RootFile, changeset_paths, directory_history, directory_renames, discover_worktree,
-    line_origin, read_root_files, resolve_commit, workspace_paths, worktree_root,
+    line_origin, read_root_files, read_root_files_bounded, resolve_commit, workspace_paths,
+    worktree_root,
 };
 pub use paths::{ComponentHistory, ProposedChange};
 use std::cmp::Ordering;
