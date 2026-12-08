@@ -144,6 +144,11 @@ pub(super) fn apply(
         });
         for name in members {
             let prediction = predictions.get_mut(name).expect("configured member");
+            if let Some(api) = &prediction.api_evidence
+                && bump < api.required
+            {
+                return Err(api.invalid_override());
+            }
             if let Some(forced) = &winning_override {
                 prediction.overrides.forced = Some(forced.clone());
                 prediction.overrides.conflict = conflicting;

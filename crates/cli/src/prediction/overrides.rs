@@ -40,6 +40,13 @@ impl Overrides {
             if !decision.instructions_active {
                 continue;
             }
+            if commit.message.contains("Bumpthis-Api-Checks: ")
+                && let Some(evidence) = bumpthis_forge::Instructions::from_message(&commit.message)
+                    .api_checks
+                    .get(component.map_or(".", |c| c.name.as_str()))
+            {
+                result.evidence.push(evidence.clone());
+            }
             if let Some(channel) =
                 bumpthis_core::overrides::trailer(&commit.message, "Bumpthis-Prerelease")
                     .and_then(|value| value.parse().ok())

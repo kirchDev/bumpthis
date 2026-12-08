@@ -79,6 +79,85 @@ mod lifecycle {
     }
 
     #[test]
+    fn managed_release_uses_and_explains_the_checked_api_minimum() {
+        checked_api_release(false);
+    }
+
+    #[test]
+    fn release_requires_a_new_api_check_after_a_source_change() {
+        checked_api_release(true);
+    }
+
+    fn checked_api_release(advance_base: bool) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum = true").unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join("src")).unwrap();
+        fs::write(repo.0.join("src/lib.rs"), "pub fn old() {}").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: expose function");
+        repo.git(&["tag", "v1.0.0"]);
+        let baseline = repo.git(&["rev-parse", "HEAD"]);
+        fs::write(repo.0.join("src/lib.rs"), "").unwrap();
+        repo.git(&["add", "src"]);
+        repo.commit("chore: clean up");
+        let target = repo.git(&["rev-parse", "HEAD"]);
+        let path = mock_forge(&repo);
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\necho 'build failed' >&2\nexit 101\n",
+        );
+        let failed = release(&repo, &path);
+        assert!(!failed.status.success());
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("api.checker_failed"),
+            "{failed:?}"
+        );
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\necho '--- failure function_missing: pub fn removed ---'\nexit 100\n",
+        );
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        let notes = repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"]);
+        for fact in ["2.0.0", "major", "function_missing", &baseline, &target] {
+            assert!(notes.contains(fact), "{notes}");
+        }
+        repo.git(&["checkout", "bumpthis/release/main"]);
+        let explanation = repo.run("explain", &[]);
+        assert!(
+            String::from_utf8_lossy(&explanation.stdout).contains("function_missing"),
+            "{explanation:?}"
+        );
+        repo.git(&["checkout", "main"]);
+        if advance_base {
+            fs::write(repo.0.join("src/lib.rs"), "pub fn different() {}").unwrap();
+            repo.git(&["add", "src"]);
+            repo.commit("chore: update API after review");
+        }
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        executable(&repo, "cargo-semver-checks", "#!/bin/sh\nexit 101\n");
+        let out = publish_with(&repo, &path, "17", &["--json"]);
+        if advance_base {
+            assert!(!out.status.success());
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("after the Rust API check"),
+                "{out:?}"
+            );
+            return;
+        }
+        assert!(out.status.success(), "{out:?}");
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["data"]["releases"][0]["tag"], "v2.0.0");
+    }
+
+    #[test]
     fn version_file_drift_warns_and_opens_the_release_pr() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(repo.0.join("bumpthis.toml"), "").unwrap();

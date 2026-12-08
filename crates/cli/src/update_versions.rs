@@ -139,6 +139,7 @@ fn group_versions(
     })?;
     let line = maintenance.resolve(root, config)?;
     let build = crate::prediction::BuildArgs {
+        check_api: false,
         prerelease: None,
         date,
     };

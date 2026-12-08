@@ -90,6 +90,7 @@ pub struct Config {
     /// Internal component names required by each dependent.
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
     pub maintenance_branches: BTreeMap<String, VersionLine>,
+    pub api_minimum: bool,
     pub version_scheme: VersionScheme,
     pub version_files: Vec<VersionFile>,
     pub version_drift_exclude: BTreeSet<String>,
@@ -131,6 +132,7 @@ impl Default for Config {
             latest_release: None,
             dependencies: BTreeMap::new(),
             maintenance_branches: BTreeMap::new(),
+            api_minimum: false,
             version_scheme: VersionScheme::default(),
             version_files: Vec::new(),
             version_drift_exclude: BTreeSet::new(),
@@ -175,6 +177,7 @@ pub struct Component {
     pub name: String,
     pub release_as: Option<StableVersion>,
     pub changelog: ChangelogOptions,
+    pub api_minimum: bool,
     pub version_scheme: VersionScheme,
     pub path: PathBuf,
     pub rules: Option<BumpRules>,
@@ -239,6 +242,8 @@ pub(crate) struct Settings {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     maintenance_branches: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "is_default")]
+    api_minimum: bool,
+    #[serde(skip_serializing_if = "is_default")]
     version_scheme: VersionScheme,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     version_markers: BTreeMap<String, Vec<String>>,
@@ -274,6 +279,8 @@ pub(super) struct ComponentSettings {
     pub(super) release_as: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) version_scheme: Option<VersionScheme>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub(super) api_minimum: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) breaking_as_minor_before_one: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -345,6 +352,7 @@ impl Settings {
             latest_release: config.latest_release.clone(),
             version_files: config.version_files.clone(),
             changelog: config.changelog.clone(),
+            api_minimum: config.api_minimum,
             version_scheme: config.version_scheme,
             release_as: config.release_as.as_ref().map(ToString::to_string),
             initial_version: Some(config.initial_version.to_string()),
@@ -363,6 +371,7 @@ impl Settings {
                             initial_version: c.initial_version.as_ref().map(ToString::to_string),
                             release_as: c.release_as.as_ref().map(ToString::to_string),
                             changelog: c.changelog.clone(),
+                            api_minimum: c.api_minimum,
                             version_scheme: (c.version_scheme != config.version_scheme)
                                 .then_some(c.version_scheme),
                             path: Some(c.path.clone()),
@@ -457,6 +466,7 @@ impl Settings {
             linked_groups: self.linked_groups,
             version_families: self.version_families,
             latest_release: self.latest_release,
+            api_minimum: self.api_minimum,
             version_scheme: self.version_scheme,
             version_drift_exclude: self.version_drift_exclude,
             version_markers: self.version_markers,
@@ -595,10 +605,24 @@ impl Settings {
                     changelog: component.changelog,
                     path,
                     tag_template,
+                    api_minimum: component.api_minimum,
                     version_scheme: component.version_scheme.unwrap_or(config.version_scheme),
                     rules,
                 },
             );
+        }
+        if config.api_minimum
+            && (!config.components.is_empty() || config.version_scheme == VersionScheme::CalVer)
+            || config
+                .components
+                .values()
+                .any(|c| c.api_minimum && c.version_scheme == VersionScheme::CalVer)
+        {
+            return Err(Diagnostic::new(
+                "config.invalid_setting",
+                "api-minimum requires a SemVer library.",
+                "In a component repository, enable api-minimum on each selected SemVer library.",
+            ));
         }
         for (component, names) in &config.verification.artifacts {
             let mut assets = BTreeSet::new();

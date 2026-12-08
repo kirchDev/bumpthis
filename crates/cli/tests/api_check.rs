@@ -295,3 +295,93 @@ fn api_check_uses_the_selected_components_release_rules_and_predicted_bump() {
         assert_eq!(doc["data"]["apiCheck"], expected);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn api_minimum_precedes_dependents_and_shared_versions() {
+    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+
+    let repo = Repo::new();
+    let config = "bump-dependents=true\n[version-families]\nsuite=['lib','app']\n[components.app]\n[components.lib]\napi-minimum=true\n";
+    fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+    fs::create_dir_all(repo.0.join("lib/src")).unwrap();
+    fs::create_dir_all(repo.0.join("app/src")).unwrap();
+    fs::write(
+        repo.0.join("lib/Cargo.toml"),
+        "[package]\nname='lib'\nversion='1.0.0'",
+    )
+    .unwrap();
+    fs::write(repo.0.join("lib/src/lib.rs"), "pub fn old() {}").unwrap();
+    fs::write(
+        repo.0.join("app/Cargo.toml"),
+        "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nlib={path='../lib',version='1'}",
+    )
+    .unwrap();
+    fs::write(repo.0.join("app/src/main.rs"), "fn main() {}").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    for name in ["app", "lib"] {
+        repo.git(&["tag", &format!("{name}-v1.0.0")]);
+    }
+    fs::write(repo.0.join("lib/src/lib.rs"), "").unwrap();
+    repo.git(&["add", "lib/src/lib.rs"]);
+    repo.commit("chore: remove function");
+    let checker = repo.0.join("cargo-semver-checks");
+    fs::write(&checker, "#!/bin/sh\nexit 100\n").unwrap();
+    fs::set_permissions(checker, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = env::join_paths(
+        std::iter::once(repo.0.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args(args)
+            .arg("--json")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(
+        run(&["next", "--component", "lib"])["data"]["pending"],
+        false
+    );
+    let list = run(&["components", "--check-api"]);
+    for i in [0, 1] {
+        assert_eq!(
+            list["data"]["components"][i]["nextVersion"], "2.0.0",
+            "{list}"
+        );
+    }
+    let explain = run(&["explain", "--component", "lib", "--check-api"]);
+    assert_eq!(explain["data"]["apiCheck"]["required"], "major");
+    let line = run(&[
+        "next",
+        "--component",
+        "lib",
+        "--check-api",
+        "--line",
+        "[1.0.0, 2.0.0)",
+    ]);
+    assert_eq!(line["error"]["code"], "release.out_of_line", "{line}");
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        format!("{config}release-as='1.1.0'\n"),
+    )
+    .unwrap();
+    let forced = run(&["next", "--component", "lib", "--check-api"]);
+    assert_eq!(
+        forced["error"]["code"], "api.override_below_minimum",
+        "{forced}"
+    );
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        format!("{config}version-scheme='calver'\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        run(&["next", "--component", "lib"])["error"]["code"],
+        "config.invalid_setting"
+    );
+}
