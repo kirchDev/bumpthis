@@ -257,11 +257,11 @@ pub(super) fn published_version(pkg: &Package) -> Result<bool, Diagnostic> {
     }
 }
 
-pub(super) fn inspect_registry(
+pub(super) fn registry_is_verifiable(
     pkg: &Package,
     repo: &bumpthis_forge::IntegratedRelease,
     args: &[String],
-) -> Result<(), Diagnostic> {
+) -> Result<bool, Diagnostic> {
     let project = bumpthis_config::npm_project_dir(repo.path(), repo.commit.as_str(), &pkg.dir)?;
     let path = project.join(".npmrc").to_string_lossy().replace('\\', "/");
     let files = bumpthis_git::read_root_files(repo.path(), repo.commit.as_str(), &[&path])?;
@@ -292,7 +292,7 @@ pub(super) fn inspect_registry(
         if let Some(url) = manifest.or(environment.as_deref()).or(project) {
             // npm resolves interpolated settings and user config when the write runs.
             if url.contains("${") {
-                break;
+                return Ok(false);
             }
             if url.trim_end_matches('/') != NPM_REGISTRY.trim_end_matches('/') {
                 return Err(
@@ -302,7 +302,7 @@ pub(super) fn inspect_registry(
             break;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn check_registry(pkg: &Package, dir: &Path, overrides: &[String]) -> Result<(), Diagnostic> {

@@ -31,7 +31,7 @@ pub struct DraftRelease {
     // Forges may return null for empty notes.
     body: Option<String>,
     target_commitish: String,
-    html_url: Option<String>,
+    pub html_url: Option<String>,
     upload_url: Option<String>,
 }
 

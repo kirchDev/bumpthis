@@ -241,6 +241,7 @@ pub(super) fn regular_input(dir: &Path, name: &str) -> Result<PathBuf, Diagnosti
     if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
         return Err(error(format!("Expected regular artifact input '{name}'.")));
     }
+    fs::File::open(&path).map_err(|_| error(format!("Cannot read artifact input '{name}'.")))?;
     Ok(path)
 }
 

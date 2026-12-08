@@ -1613,6 +1613,14 @@ echo again >> '{0}'
         let dir = repo.0.join("artifacts");
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("manual.txt"), "guide").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let input = dir.join("manual.txt");
+        let permissions = fs::metadata(&input).unwrap().permissions();
+        fs::set_permissions(&input, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&input).is_err() {
+            assert_blocked(inspect(), "Cannot read artifact input 'manual.txt'");
+        }
+        fs::set_permissions(&input, permissions).unwrap();
         let state = || {
             let out = inspect();
             assert!(out.status.success(), "{out:?}");
@@ -1656,6 +1664,41 @@ echo again >> '{0}'
     }
 
     #[test]
+    fn interpolated_npm_registry_leaves_lookup_credentials_and_upload_unverified() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish.lib = 'npm'",
+            |repo| {
+                fs::write(
+                    repo.0.join("lib/.npmrc"),
+                    "registry=${REVIEW_NPM_REGISTRY}\n",
+                )
+                .unwrap();
+            },
+        );
+        fs::write(repo.0.join("fixture-identity"), "").unwrap();
+        let out = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        for action in [
+            "Look up",
+            "Request trusted publishing credentials",
+            "Publish lib@",
+        ] {
+            assert!(
+                doc["data"]["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["state"] == "not_verifiable"
+                        && s["action"].as_str().unwrap().starts_with(action)),
+                "{doc}"
+            );
+        }
+        assert!(!repo.0.join("token-requests").exists());
+    }
+
+    #[test]
     fn integrated_preview_lists_comments_and_recognizes_delivery_markers() {
         let (repo, path, _) = merged_packages(MergeMethod::Squash, "release-comments = true");
         fs::write(repo.0.join("mock-comments"), "").unwrap();
@@ -1680,6 +1723,20 @@ echo again >> '{0}'
         assert!(
             again.contains("[done] Release comment on issue #42"),
             "{again}"
+        );
+        let file = repo.0.join("release-v0.1.0");
+        let mut record: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        record.as_object_mut().unwrap().remove("html_url");
+        fs::write(file, record.to_string()).unwrap();
+        fs::remove_file(repo.0.join("comments-42")).unwrap();
+        let deferred = inspect();
+        assert!(
+            deferred.contains("Missing release link for v0.1.0"),
+            "{deferred}"
+        );
+        assert!(
+            !deferred.contains("[planned] Release comment"),
+            "{deferred}"
         );
     }
 

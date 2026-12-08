@@ -154,7 +154,23 @@ impl Package {
             Destination::CratesIo => crates_io::lookup(self)?.is_some(),
             Destination::Npm(args) => {
                 npm::validate(self)?;
-                npm::inspect_registry(self, repo, args.as_ref().map_err(|why| self.error(why))?)?;
+                if !npm::registry_is_verifiable(
+                    self,
+                    repo,
+                    args.as_ref().map_err(|why| self.error(why))?,
+                )? {
+                    for action in [
+                        format!("Look up {name} in the npm registry"),
+                        format!("Request trusted publishing credentials for {name}"),
+                        format!("Publish {name} with trusted publishing"),
+                    ] {
+                        plan.add(
+                            State::NotVerifiable,
+                            format!("{action}: npm resolves the registry variable at publication"),
+                        );
+                    }
+                    return Ok(());
+                }
                 npm::published_version(self)?
             }
         };
