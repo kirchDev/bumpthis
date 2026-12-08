@@ -1,3 +1,13 @@
+# 0.2.0 (2026-12-08)
+
+## Features
+
+- **release:** name the component in release titles and link its changes ([947a88e](https://github.com/kirchdev/bumpthis/commit/947a88eac7884222b6e098c90b992dfe7271a7e5))
+
+## Bug fixes
+
+- **release:** leave the version heading out of release notes ([4966246](https://github.com/kirchdev/bumpthis/commit/4966246b8ee4d2e630b7917368b5a3e4a3704913))
+
 # 0.1.0 (2026-12-07)
 
 ## Features
