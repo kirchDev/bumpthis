@@ -1,3 +1,9 @@
+# 0.4.0 (2026-12-08)
+
+## Dependencies
+
+- update bumpthis-git to 0.4.0
+
 # 0.2.0 (2026-12-08)
 
 ## Features

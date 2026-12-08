@@ -1,3 +1,9 @@
+# 0.4.0 (2026-12-08)
+
+## Features
+
+- **cli:** publish binaries for macOS on Apple silicon and Intel ([caccfe3](https://github.com/kirchdev/bumpthis/commit/caccfe35e92b591a476de52c54afad856bf97161))
+
 # 0.3.0 (2026-12-08)
 
 ## Features
