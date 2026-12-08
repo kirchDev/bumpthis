@@ -157,6 +157,8 @@ pub(super) fn plan(
 impl Package {
     pub(super) fn is_published(&self, repo: &IntegratedRelease) -> Result<bool, Diagnostic> {
         match &self.registry {
+            // One uploaded file is enough: the version is already visible.
+            Destination::Plugin(program) => Ok(!program.lookup(self)?.is_empty()),
             Destination::CratesIo => Ok(crates_io::lookup(self)?.is_some()),
             Destination::Npm(_) if self.oidc => npm::published_version(self),
             Destination::Npm(registry) => registry

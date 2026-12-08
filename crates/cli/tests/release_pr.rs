@@ -2485,6 +2485,46 @@ echo again >> '{0}'
     }
 
     #[test]
+    fn bitbucket_preserves_pending_after_plugin_upload_and_target_rewrite() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("index.py"),
+            include_bytes!("fixtures/registry-plugin.py"),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                "{}\n[release-commands.after-publication]\nargv = ['git', 'rev-parse', '--verify', 'missing-ref']\n",
+                plugin_settings("'.'='plugin:index'")
+            ),
+        )
+        .unwrap();
+        repo.git(&["add", "index.py", "package.json", "bumpthis.toml"]);
+        repo.commit("chore: configure publication");
+        let run = || release_with(&repo, &path, &["--direct", "--forge", "bitbucket"]);
+        let first = run();
+        assert!(!first.status.success(), "{first:?}");
+        assert!(repo.0.join("widget.artifact").exists(), "{first:?}");
+
+        repo.git(&["reset", "--hard", "main^"]);
+        repo.git(&["tag", "-d", "v0.1.0"]);
+        let refs = repo.git(&["show-ref"]);
+        let retry = run();
+        assert!(!retry.status.success(), "{retry:?}");
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert!(
+            String::from_utf8_lossy(&retry.stderr).contains("a published package version exists"),
+            "{retry:?}"
+        );
+    }
+
+    #[test]
     fn registry_checks_every_build_digest_before_any_upload() {
         let (repo, path, _) = merged_packages_with(
             MergeMethod::Squash,
