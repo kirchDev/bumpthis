@@ -49,16 +49,35 @@ def set_version(path, original, converted):
     document = tomllib.loads(text)
     if document["project"]["version"] != original:
         raise ValueError("project version differs from release")
-    if original == converted:
-        return
-    document["project"]["version"] = converted
-    # Match the scalar through the parsed document, preserving unrelated TOML.
-    for match in re.finditer(r"""(["'])""" + re.escape(original) + r"""\1""", text):
-        changed = text[:match.start()] + json.dumps(converted) + text[match.end():]
-        if tomllib.loads(changed) == document:
-            path.write_text(changed, encoding="utf-8")
-            return
-    raise ValueError("expected a static project.version string")
+
+    def replace_token(text, before, after):
+        # Accept the edit only where TOML parsing identifies the intended field.
+        for match in re.finditer(re.escape(before), text):
+            changed = text[:match.start()] + after + text[match.end():]
+            try:
+                if tomllib.loads(changed) == document:
+                    return changed
+            except tomllib.TOMLDecodeError:
+                continue
+        raise ValueError("expected a literal version in project metadata")
+
+    if original != converted:
+        document["project"]["version"] = converted
+        text = replace_token(text, original, converted)
+    project = document["project"]
+    groups = [project.get("dependencies", []), *project.get("optional-dependencies", {}).values()]
+    for group in groups:
+        for index, requirement in enumerate(group):
+            spec = requirement.partition(";")[0]
+            if "@" in spec:
+                continue
+            match = re.search(r"(?:==|~=)\s*(\d+\.\d+\.\d+-(?:snapshot|nightly|alpha|beta|rc)\.[A-Za-z0-9.]+)(?=\s*[,)]|\s*$)", spec)
+            if match:
+                before = match[1]
+                after = python_version(before)
+                group[index] = requirement[:match.start(1)] + after + requirement[match.end(1):]
+                text = replace_token(text, before, after)
+    path.write_text(text, encoding="utf-8")
 
 
 def normalize_sdist(path):

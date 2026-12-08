@@ -49,7 +49,7 @@ sha256 = "{pin}"
 interpreter = {interpreter}
 env = ["BUMPTHIS_PYPI_INDEX", "PYTHONPATH", "FAKE_INDEX", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "TWINE_REPOSITORY_URL"]
 """)
-    (root / "pyproject.toml").write_text('[project]\nname="example"\nversion="0.0.0"\n')
+    (root / "pyproject.toml").write_text('[project]\nname="example"\nversion="0.0.0"\ndependencies=["helper==0.2.0-rc.1"]\n')
     for args in [("init", "-q"), ("add", "."), ("-c", "user.name=Test", "-c",
                  "user.email=test@example.com", "commit", "-qm", "feat: first package")]:
         run(root, "git", *args, check=True)
