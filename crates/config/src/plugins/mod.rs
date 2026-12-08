@@ -1,4 +1,5 @@
 //! Verified plugin inputs shared by CLI commands and read-only previews.
+mod install;
 mod wasm;
 pub use wasm::WasmPlugin;
 
@@ -47,6 +48,7 @@ pub enum Source {
 
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(test, schemars(transform = plugin_schema))]
 pub struct Plugin {
     pub kind: PluginKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,7 +75,11 @@ fn check_pin(name: &str, pin: &str) -> Result<(), Diagnostic> {
 
 fn verify(name: &str, pin: &str, bytes: &[u8]) -> Result<(), Diagnostic> {
     if !hex::encode(Sha256::digest(bytes)).eq_ignore_ascii_case(pin) {
-        return Err(error(name, "SHA-256 mismatch"));
+        return Err(Diagnostic::new(
+            "plugin.pin_mismatch",
+            format!("Plugin {name}: SHA-256 mismatch."),
+            "Restore the pinned file or reinstall the configured download with `bumpthis plugin install`.",
+        ));
     }
     Ok(())
 }
@@ -226,6 +232,34 @@ fn cache_file(name: &str, pin: &str) -> Result<PathBuf, Diagnostic> {
         .ok_or_else(|| error(name, "cannot locate user cache"))?
         .join("bumpthis/plugins")
         .join(pin.to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+// Draft 7 cannot combine a closed source object with the enclosing plugin fields.
+// Lift the three flattened source alternatives into a single closed object.
+pub(crate) fn plugin_schema(schema: &mut schemars::Schema) {
+    use serde_json::json;
+    let object = schema.as_object_mut().unwrap();
+    object.remove("anyOf");
+    let props = object["properties"].as_object_mut().unwrap();
+    props.insert("path".into(), json!({"type":"string","minLength":1}));
+    props.insert("url".into(), json!({"type":"string","pattern":"^https://"}));
+    props.insert(
+        "sha256".into(),
+        json!({"type":"string","pattern":"^[a-fA-F0-9]{64}$"}),
+    );
+    props.insert("platforms".into(), json!({"type":"object","minProperties":1,"additionalProperties":{"$ref":"#/definitions/Download"}}));
+    object.insert("additionalProperties".into(), json!(false));
+    object.insert("oneOf".into(),json!([
+        {"required":["path","sha256"],"not":{"anyOf":[{"required":["url"]},{"required":["platforms"]}]}},
+        {"required":["url","sha256"],"not":{"anyOf":[{"required":["path"]},{"required":["platforms"]}]}},
+        {"required":["platforms"],"properties":{"kind":{"const":"registry"}},"not":{"anyOf":[{"required":["path"]},{"required":["url"]},{"required":["sha256"]}]}}
+    ]));
+    object.insert("if".into(), json!({"required":["interpreter"]}));
+    object.insert(
+        "then".into(),
+        json!({"properties":{"kind":{"const":"registry"}}}),
+    );
 }
 
 #[cfg(test)]
