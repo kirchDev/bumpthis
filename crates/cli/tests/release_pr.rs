@@ -2449,6 +2449,25 @@ echo again >> '{0}'
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
         builder.create(&home).unwrap();
+        // Git for Windows ships an MSYS GnuPG that expects a POSIX GNUPGHOME.
+        #[cfg(windows)]
+        let home = {
+            let cygpath = std::env::split_paths(&path)
+                .map(|dir| dir.join("cygpath.exe"))
+                .find(|exe| exe.is_file())
+                .unwrap();
+            let out = Command::new(cygpath).arg("-u").arg(home).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+        };
+        #[cfg(not(windows))]
+        let home = home.to_str().unwrap().to_owned();
+        let publish_signed = || {
+            publish_command(&repo, &path, "17", &[])
+                .env("GNUPGHOME", &home)
+                .output()
+                .unwrap()
+        };
         let gpg = |args: &[&str]| {
             let out = Command::new("gpg")
                 .env("GNUPGHOME", &home)
@@ -2481,20 +2500,17 @@ echo again >> '{0}'
             ("1111111111111111111111111111111111111111", false),
         ] {
             fs::write(repo.0.join("fingerprint"), key).unwrap();
-            let out = publish(&repo, &path);
+            let out = publish_signed();
             assert_eq!(out.status.success(), ok, "{out:?}");
             if key.is_empty() {
                 assert!(repo.git(&["tag", "--list"]).is_empty());
             }
         }
         for tag in ["v0.1.0", "lib-v0.1.0"] {
-            repo.git_with_env(
-                &["verify-tag", tag],
-                &[("GNUPGHOME", home.to_str().unwrap())],
-            );
+            repo.git_with_env(&["verify-tag", tag], &[("GNUPGHOME", home.as_ref())]);
             fs::write(repo.0.join("fingerprint"), fingerprint).unwrap();
             repo.git(&["tag", "-f", tag, pull["merge_commit_sha"].as_str().unwrap()]);
-            assert!(!publish(&repo, &path).status.success());
+            assert!(!publish_signed().status.success());
         }
     }
 

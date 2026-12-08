@@ -19,6 +19,8 @@ jobs:
         run: cargo test --locked --release --target $env:TARGET -p bumpthis --test mcp
       - name: Test nested Poetry lock updates
         run: cargo test --locked --release --target $env:TARGET -p bumpthis --test update_versions nested_poetry_lock
+      - name: Cache dependencies for the offline workspace rehearsal
+        run: cargo fetch --locked --target $env:TARGET
       - name: Test release workflows against local fixtures
         run: cargo test --locked --release --target $env:TARGET -p bumpthis --test release_pr
       - name: Package the tested executable

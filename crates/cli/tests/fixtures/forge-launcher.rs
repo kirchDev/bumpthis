@@ -89,6 +89,7 @@ fn main() {
     } else {
         Command::new("python")
     };
+    command.env("PYTHONUTF8", "1");
     command.arg(script.to_str().unwrap().replace('\\', "/"));
     run(command);
 }
