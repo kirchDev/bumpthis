@@ -22,9 +22,13 @@ pub fn executable(repo: &Repo, name: &str, body: &str) {
 
 fn install_launcher(script: &std::path::Path) {
     use std::{process::Command, sync::OnceLock};
-    static LAUNCHER: OnceLock<Vec<u8>> = OnceLock::new();
-    let bytes = LAUNCHER.get_or_init(|| {
-        let exe = script.with_file_name(format!("launcher{}", std::env::consts::EXE_SUFFIX));
+    static LAUNCHER: OnceLock<std::path::PathBuf> = OnceLock::new();
+    let launcher = LAUNCHER.get_or_init(|| {
+        let exe = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "{}-launcher{}",
+            env!("CARGO_CRATE_NAME"),
+            std::env::consts::EXE_SUFFIX
+        ));
         let source = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/forge-launcher.rs"
@@ -43,12 +47,22 @@ fn install_launcher(script: &std::path::Path) {
                 .unwrap()
                 .success()
         );
-        fs::read(exe).unwrap()
+        exe
     });
     let exe = script.with_extension(std::env::consts::EXE_EXTENSION);
-    fs::write(&exe, bytes).unwrap();
+    // Another test may fork while this process has the copy open for writing. The child then
+    // holds it open and Linux refuses to run it (ETXTBSY), so a separate process writes it.
     #[cfg(unix)]
-    fs::set_permissions(exe, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        Command::new("cp")
+            .arg(launcher)
+            .arg(exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    #[cfg(windows)]
+    fs::copy(launcher, exe).unwrap();
 }
 
 pub fn cli(_repo: &Repo) -> std::process::Command {
