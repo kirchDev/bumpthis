@@ -735,13 +735,28 @@ fn impact_of_change_previews_messages_without_changing_the_repository() {
             "3.0.0",
         ),
     ] {
+        let proposal = json!({"message":message,"paths":["README.md"]});
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args(["impact", "--json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(cli.stdin.take().unwrap(), &proposal).unwrap();
+        let output = cli.wait_with_output().unwrap();
+        assert!(output.status.success());
         let reply = client.request(
             "tools/call",
-            json!({"name":"impact_of_change","arguments":{"message":message,"path":repo.0}}),
+            json!({"name":"impact_of_change","arguments":{"message":message,"paths":proposal["paths"],"path":repo.0}}),
         );
         let result = &reply["result"];
         assert_eq!(result["isError"], false, "{reply}");
         let doc = &result["structuredContent"];
+        assert_eq!(
+            *doc,
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        );
         assert_eq!(doc["schemaVersion"], 1);
         assert_eq!(
             doc["data"]["components"],
