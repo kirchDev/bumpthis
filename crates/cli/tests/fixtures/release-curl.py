@@ -195,6 +195,38 @@ if method == "POST":
     with (root / "writes").open("a") as log:
         print(path, file=log)
 
+if (root / "mock-comments").exists():
+    if path == "/git/refs" and payload["ref"].startswith("refs/heads/"):
+        respond({}, 403)
+    if url == "https://api.github.com/graphql":
+        if "viewer" in payload["query"]:
+            respond({"data": {"viewer": {"login": "release-bot"}}})
+        if payload["variables"]["pr"] == 24:
+            respond({}, 503)
+        assert payload["variables"]["pr"] == 23
+        issue = {"number": 42, "closed": True, "repository": {"nameWithOwner": "org/repo"},
+                 "timelineItems": {"nodes": [{"closer": {"id": "pr23"}}]}}
+        refs = {"nodes": [issue], "pageInfo": {"hasNextPage": False}}
+        respond({"data": {"repository": {"pullRequest": {"id": "pr23", "closingIssuesReferences": refs}}}})
+    if path.startswith("/commits/") and "/pulls?" in path:
+        failure = root / "fail-pull-lookup"
+        if failure.exists() and path.split("/")[2] == failure.read_text():
+            respond({}, 503)
+        associations = (root / "mock-comments").read_text()
+        number = json.loads(associations).get(path.split("/")[2]) if associations else 23
+        if number is None:
+            respond([])
+        respond([{"number": number, "title": "Add feature", "merged_at": "yesterday",
+                  "base": {"repo": {"full_name": "org/repo"}}}])
+    if path.startswith("/issues/") and "/comments" in path:
+        file = root / ("comments-" + path.split("/")[2])
+        comments = json.loads(file.read_text()) if file.exists() else []
+        if method == "POST":
+            if path.startswith("/issues/42/") and (root / "fail-comment").exists():
+                respond({}, 503)
+            comments.append({"id": len(comments) + 1, "user": {"login": "release-bot"}, **payload})
+            file.write_text(json.dumps(comments))
+        respond(comments)
 if path.startswith("/issues/") and "/comments?" in path:
     respond([])
 if path.startswith("/issues/") and path.removeprefix("/issues/").isdigit():

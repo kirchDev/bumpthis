@@ -79,6 +79,82 @@ mod lifecycle {
     }
 
     #[test]
+    fn custom_notes_survive_preparation_and_publication() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"changelog-date-format = "%Y-%m-%d"
+changelog-template = """
+
+{% for note in notes %}> {{ note }}
+{% endfor %}"""
+"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml", "package.json"]);
+        repo.commit(
+            "feat: introduce filters\n\nBEGIN_RELEASE_NOTES\nUse filters.\nEND_RELEASE_NOTES",
+        );
+        let preview = repo.run("changelog", &["--date", "2026-02-03"]);
+        assert!(preview.status.success(), "{preview:?}");
+        let preview = String::from_utf8(preview.stdout).unwrap();
+        let body = "\n> Use filters.\n";
+        assert_eq!(preview, format!("# 0.1.0 (2026-02-03)\n\n{body}"));
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        let pull: String =
+            serde_json::from_slice(&fs::read(repo.0.join("pull-body")).unwrap()).unwrap();
+        assert!(pull.contains(&preview), "{pull}");
+        merge_prepared(&repo, MergeMethod::Squash);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("CHANGELOG.md")).unwrap(),
+            preview
+        );
+        let result = publish(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let record: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0")).unwrap()).unwrap();
+        assert_eq!(record["body"], body);
+    }
+
+    #[test]
+    fn invalid_templates_stop_before_opening_a_release_pull() {
+        for (template, expected) in [
+            ("text\n{% if %}", "line 2"),
+            ("{{ missing }}", "line 1"),
+            ("# lib 9.9.9 (2026-02-03)", "output line 1"),
+        ] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::write(
+                repo.0.join("bumpthis.toml"),
+                format!("changelog-template = '''{template}'''"),
+            )
+            .unwrap();
+            fs::write(
+                repo.0.join("package.json"),
+                r#"{"name":"widget","version":"0.0.0"}"#,
+            )
+            .unwrap();
+            repo.git(&["add", "bumpthis.toml", "package.json"]);
+            repo.commit("feat: introduce filters");
+            let result = release(&repo, &mock_forge(&repo));
+            assert!(!result.status.success());
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(
+                error.contains("changelog-template") && error.contains(expected),
+                "{error}"
+            );
+            assert!(!repo.0.join("pull-body").exists());
+        }
+    }
+
+    #[test]
     fn version_file_drift_warns_and_opens_the_release_pr() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
@@ -1359,6 +1435,135 @@ notifications = { team = "slack" }"#,
             assert!(!publish(&repo, &path).status.success(), "{name}");
             assert_eq!(fs::read(&asset).unwrap(), b"changed");
             fs::write(asset, original).unwrap();
+        }
+    }
+
+    #[test]
+    fn release_comments_follow_surviving_changes_at_integration_despite_a_failed_lookup() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "release-comments = true").unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml", "package.json"]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        let fix = |file: &str| {
+            fs::write(repo.0.join(file), "fixed").unwrap();
+            repo.git(&["add", file]);
+            repo.commit(&format!("fix: {file}"));
+            repo.git(&["rev-parse", "HEAD"])
+        };
+        let early = fix("early");
+        let removed = fix("removed");
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+
+        let late = fix("late");
+        repo.git(&["revert", "--no-edit", &removed]);
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        fs::write(
+            repo.0.join("mock-comments"),
+            json!({early:23, late:24, removed:25}).to_string(),
+        )
+        .unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            repo.0.join("comments-24").exists(),
+            "late fix missed: {out:?}"
+        );
+        assert!(
+            !repo.0.join("comments-25").exists(),
+            "reverted fix included"
+        );
+        assert!(repo.0.join("comments-23").exists());
+        assert!(
+            repo.0.join("comments-42").exists(),
+            "confirmed issue missed: {out:?}"
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("#24"));
+    }
+
+    #[test]
+    fn release_comments_wait_for_complete_commit_associations() {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "release-comments = true");
+        fs::write(repo.0.join("mock-comments"), "").unwrap();
+        let commit = repo.git(&["log", "-1", "--format=%H", "--grep=chore: configure"]);
+        let failure = repo.0.join("fail-pull-lookup");
+        fs::write(&failure, &commit).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&commit),
+            "{out:?}"
+        );
+        let recipients = ["comments-23", "comments-42"];
+        assert!(recipients.iter().all(|item| !repo.0.join(item).exists()));
+
+        fs::remove_file(failure).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        for item in recipients {
+            let comments: Vec<Value> =
+                serde_json::from_slice(&fs::read(repo.0.join(item)).unwrap()).unwrap();
+            assert_eq!(comments.len(), 1);
+            let body = comments[0]["body"].as_str().unwrap();
+            assert!(
+                body.contains("cli v0.1.0") && body.contains("lib v0.1.0"),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn release_comments_are_opt_in_and_reruns_fill_only_missing_items() {
+        for enabled in [false, true] {
+            let settings = if enabled {
+                "release-comments = true"
+            } else {
+                ""
+            };
+            let (repo, path, merged) = merged_packages(MergeMethod::Squash, settings);
+            fs::write(repo.0.join("mock-comments"), "").unwrap();
+            fs::write(repo.0.join("fail-comment"), "").unwrap();
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            let pull = repo.0.join("comments-23");
+            let issue = repo.0.join("comments-42");
+            if !enabled {
+                assert!(!pull.exists() && !issue.exists());
+                continue;
+            }
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("Issue(42)"),
+                "{out:?}"
+            );
+            let comments: Vec<Value> = serde_json::from_slice(&fs::read(&pull).unwrap()).unwrap();
+            assert_eq!(comments.len(), 1);
+            let body = comments[0]["body"].as_str().unwrap();
+            for (name, tag) in [("cli", "v0.1.0"), ("lib", "lib-v0.1.0")] {
+                assert!(
+                    body.contains(&format!(
+                        "{name} v0.1.0 — https://github.com/org/repo/releases/tag/{tag}"
+                    )),
+                    "{body}"
+                );
+            }
+            assert!(body.contains(merged["merge_commit_sha"].as_str().unwrap()));
+            assert!(!issue.exists());
+            let mut imitation = comments[0].clone();
+            imitation["user"]["login"] = json!("someone-else");
+            fs::write(&issue, json!([imitation]).to_string()).unwrap();
+            fs::remove_file(repo.0.join("fail-comment")).unwrap();
+            assert!(publish(&repo, &path).status.success());
+            let again: Vec<Value> = serde_json::from_slice(&fs::read(pull).unwrap()).unwrap();
+            assert_eq!(again, comments);
+            let issues: Vec<Value> = serde_json::from_slice(&fs::read(issue).unwrap()).unwrap();
+            assert_eq!(issues.len(), 2);
+            assert_eq!(issues[1]["body"], body);
         }
     }
 
