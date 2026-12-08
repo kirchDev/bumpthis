@@ -8,7 +8,8 @@ pub struct PreviewCheckout {
 
 impl PreviewCheckout {
     pub fn new(repository: &Path) -> Result<Self, Error> {
-        let repository = repository.canonicalize().map_err(|_| Error::Transport)?;
+        // Git for Windows cannot fetch from the verbatim path that `canonicalize` returns.
+        let repository = std::path::absolute(repository).map_err(|_| Error::Transport)?;
         let dir = ScratchRepository::create()?;
         let source = ObjectId::new(
             checked(git(&repository).args(["rev-parse", "HEAD^{commit}"]))?.trim_end(),
