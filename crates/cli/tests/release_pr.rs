@@ -969,6 +969,8 @@ suite = ["cli", "lib"]
                 "org/repo",
             ])
             .args(extra)
+            .env("GITEA_TOKEN", "fixture")
+            .env("GITLAB_TOKEN", "fixture")
             .env("GNUPGHOME", repo.0.join("gnupg"))
             .env(
                 "BUMPTHIS_OPENPGP_FINGERPRINT",
@@ -1174,6 +1176,95 @@ suite = ["cli", "lib"]
     }
 
     #[test]
+    fn plain_attachments_require_every_input_before_publication() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "attachments = { cli = ['tool.bin'], lib = ['manual.txt'] }",
+        );
+        let inputs = repo.0.join("artifacts");
+        fs::create_dir(&inputs).unwrap();
+        fs::write(inputs.join("tool.bin"), "build").unwrap();
+        let failed = publish(&repo, &path);
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("manual.txt"),
+            "{failed:?}"
+        );
+        assert!(repo.git(&["tag", "--list"]).is_empty());
+        assert!(!repo.0.join("release-v0.1.0").exists());
+
+        fs::write(inputs.join("manual.txt"), "usage").unwrap();
+        let success = publish(&repo, &path);
+        assert!(success.status.success(), "{success:?}");
+        assert!(publish(&repo, &path).status.success());
+        fs::write(inputs.join("tool.bin"), "different build").unwrap();
+        let failed = publish(&repo, &path);
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("conflicting digest"),
+            "{failed:?}"
+        );
+        assert_eq!(
+            fs::read(repo.0.join("assets-1/tool.bin")).unwrap(),
+            b"build"
+        );
+    }
+
+    #[test]
+    fn gitea_upload_removes_its_racing_copy_and_reads_the_winning_bytes() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "attachments.lib = ['manual.txt', 'tool.bin']\ncomponents.lib.tag-template = '{component}@{version}'",
+        );
+        let inputs = repo.0.join("artifacts");
+        fs::create_dir(&inputs).unwrap();
+        fs::write(inputs.join("manual.txt"), "usage").unwrap();
+        fs::write(inputs.join("tool.bin"), "losing build").unwrap();
+        let publish = || publish_with(&repo, &path, "17", &["--forge", "gitea"]);
+        let failed = publish();
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("conflicting digest"),
+            "{failed:?}"
+        );
+        assert_eq!(fs::read(repo.0.join("gitea-11")).unwrap(), b"winning build");
+        assert!(!repo.0.join("gitea-22").exists());
+        fs::write(inputs.join("tool.bin"), "winning build").unwrap();
+        let out = publish();
+        assert!(out.status.success(), "{out:?}");
+        let record: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("release-lib@0.1.0")).unwrap()).unwrap();
+        assert_eq!(record["draft"], false);
+    }
+
+    #[test]
+    fn gitlab_release_uses_persisted_package_links() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "attachments = { cli = ['tool.bin', 'manual.txt'] }",
+        );
+        let inputs = repo.0.join("artifacts");
+        fs::create_dir(&inputs).unwrap();
+        fs::write(inputs.join("tool.bin"), "build").unwrap();
+        fs::write(inputs.join("manual.txt"), "usage").unwrap();
+        let publish = || publish_with(&repo, &path, "17", &["--forge", "gitlab"]);
+        let out = publish();
+        assert!(out.status.success(), "{out:?}");
+        assert!(publish().status.success());
+        let release = repo.0.join("release-v0.1.0");
+        let record: Value = serde_json::from_slice(&fs::read(&release).unwrap()).unwrap();
+        assert_eq!(record["assets"]["links"].as_array().unwrap().len(), 2);
+        fs::write(inputs.join("tool.bin"), "other").unwrap();
+        fs::write(repo.0.join("racing-gitlab-release"), "").unwrap();
+        let failed = publish();
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("conflicting content"),
+            "{failed:?}"
+        );
+        assert_eq!(
+            record,
+            serde_json::from_slice::<Value>(&fs::read(release).unwrap()).unwrap()
+        );
+    }
+
+    #[test]
     fn retries_an_interrupted_github_draft_asset_upload() {
         let (repo, path, _) = merged_packages(
             MergeMethod::MergeCommit,
@@ -1202,11 +1293,13 @@ suite = ["cli", "lib"]
     fn draft_waits_for_verified_artifacts_and_reuses_uploaded_evidence() {
         let (repo, path, pull) = merged_packages(
             MergeMethod::Squash,
-            r#"verification = { artifacts = { cli = ["app.bin"] } }
+            r#"attachments = { cli = ["README.txt"] }
+verification = { artifacts = { cli = ["app.bin"] } }
 notifications = { team = "slack" }"#,
         );
         notification_fixtures(&repo, &[("slack", 204)]);
         let sbom = artifact_fixture(&repo, "app.bin");
+        fs::write(repo.0.join("artifacts/README.txt"), "usage").unwrap();
         let artifacts = repo.0.join("artifacts");
         let record = repo.0.join("release-v0.1.0");
         let draft = || {

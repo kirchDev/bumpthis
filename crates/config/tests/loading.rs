@@ -1051,3 +1051,20 @@ fn native_php_uses_a_tracked_version_file_for_an_unversioned_package() {
         assert_eq!(file.updater, bumpthis_config::Updater::Plain);
     }
 }
+
+#[test]
+fn plain_attachments_cannot_shadow_generated_evidence() {
+    let repo = Repository::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        r#"
+[attachments]
+"." = ["tool.sigstore.json"]
+[verification.artifacts]
+"." = ["tool"]
+"#,
+    )
+    .unwrap();
+    let err = bumpthis_config::load_preview(&repo.0).err().unwrap();
+    assert!(err.message.contains("attachments"));
+}
