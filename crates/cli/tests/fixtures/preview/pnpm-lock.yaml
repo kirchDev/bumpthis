@@ -1,0 +1,23 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .: {}
+
+  app:
+    dependencies:
+      lib:
+        specifier: workspace:*
+        version: link:../lib
+    devDependencies:
+      '@example/build-config':
+        specifier: workspace:*
+        version: link:../build-config
+
+  build-config: {}
+
+  lib: {}

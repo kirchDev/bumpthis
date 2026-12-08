@@ -70,6 +70,7 @@ pub(super) fn update(
     source: &str,
     format: &mut String,
     projects: &[Project],
+    importer_count: usize,
 ) -> Result<Option<String>> {
     let mut edit = Editor {
         source,
@@ -83,7 +84,7 @@ pub(super) fn update(
     }
     let lock: Lock = yaml_serde::from_str(edit.source).map_err(|e| e.to_string())?;
     let mut expected: Value = yaml_serde::from_str(source).map_err(|e| e.to_string())?;
-    for project in projects {
+    for project in &projects[..importer_count] {
         let path = if project.directory.is_empty() {
             "."
         } else {

@@ -40,11 +40,12 @@ impl Plan {
         });
     }
 
-    pub fn edit(&mut self, state: State, path: &str, content: &str) {
+    pub fn file_change(&mut self, state: State, path: &str, content: Option<&str>) {
+        let verb = if content.is_some() { "Edit" } else { "Remove" };
         self.steps.push(Step {
-            action: format!("Edit {path}"),
+            action: format!("{verb} {path}"),
             state,
-            content: Some(content.into()),
+            content: content.map(str::to_owned),
         });
     }
 

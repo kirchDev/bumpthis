@@ -204,6 +204,7 @@ dependencies = [
 name = "bumpthis-forge"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "bumpthis-core",
  "bumpthis-git",
  "serde",

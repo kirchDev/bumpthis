@@ -1,5 +1,5 @@
 //! Resolve corrections against the complete Git graph before filtering by component.
-use super::{Commit, CommitKind, Error, History, MergeStrategy, ReleaseState};
+use super::{Commit, CommitKind, Error, History, ReleaseState};
 use bumpthis_core::{
     BumpRules, VersionStage,
     overrides::{trailer, trailers},
@@ -103,43 +103,22 @@ impl Corrections {
                     .collect(),
             };
             result.replacements.insert(c.id.clone(), replacement);
-            let mut members = vec![id];
-            if pr.is_some() {
-                let (number, strategy, _) = state.pull_requests.attribution(&history.graph[id]);
-                if strategy == MergeStrategy::Unknown {
+            let members = if pr.is_some() {
+                let members = state.pull_requests.proven_members(id).ok_or_else(|| invalid(&c.id,
+                    format!("Git cannot establish the pull request containing {id}. Name its commits individually.")))?;
+                if let Some(member) = members.iter().find(|m| !ancestors.contains(**m)) {
                     return Err(invalid(
                         &c.id,
                         format!(
-                            "Git cannot establish the pull request containing {id}. Name its commits individually."
+                            "Pull request member {member} is outside the ancestry of {}.",
+                            c.id
                         ),
                     ));
                 }
-                let parents = &history.graph[id].parents;
-                let mut introduced = HashSet::new();
-                if parents.len() > 1 {
-                    introduced = reachable(&parents[1..], history);
-                    let base = reachable(&parents[..1], history);
-                    introduced.retain(|member| !base.contains(member));
-                }
-                for member in &state.commits {
-                    if member.id != id
-                        && (introduced.contains(member.id.as_str())
-                            || number.is_some()
-                                && state.pull_requests.entry(&member.id).map(|p| p.0) == number)
-                    {
-                        if !ancestors.contains(member.id.as_str()) {
-                            return Err(invalid(
-                                &c.id,
-                                format!(
-                                    "Pull request member {} is outside the ancestry of {}.",
-                                    member.id, c.id
-                                ),
-                            ));
-                        }
-                        members.push(&member.id);
-                    }
-                }
-            }
+                members
+            } else {
+                HashSet::from([id])
+            };
             for member in members {
                 let choices = candidates.entry(member.into()).or_default();
                 choices.retain(|earlier| !ancestors.contains(earlier.as_str()));

@@ -48,7 +48,15 @@ impl VerifiedRelease {
         client: &dyn ReleasePulls,
         plan: &mut Plan,
     ) -> Result<(), Diagnostic> {
-        preview::existing(client, self, plan, preview::Scope::AllSteps)
+        preview::existing(client, self, plan, preview::Scope::AllSteps)?;
+        plan.add(
+            State::Planned,
+            format!(
+                "Remove bumpthis/pending/{} after successful publication",
+                self.base.as_str()
+            ),
+        );
+        Ok(())
     }
 
     pub(crate) fn check_direct_publication(

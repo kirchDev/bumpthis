@@ -409,7 +409,12 @@ pub(crate) fn reconcile(
                             format!("Release version for {name} depends on cargo-semver-checks"),
                         );
                     }
-                    plan.add(State::NotVerifiable, "File edits, managed branch and pull request depend on the checked release version");
+                    let dependent = if direct {
+                        "File edits, target and pending branch updates, and publication depend on the checked release version"
+                    } else {
+                        "File edits, managed branch and pull request depend on the checked release version"
+                    };
+                    plan.add(State::NotVerifiable, dependent);
                     plan.add(State::NotVerifiable, "Forge write permissions");
                     return Ok(());
                 }
@@ -468,7 +473,7 @@ pub(crate) fn reconcile(
             }
             let commit = if let Some(plan) = preview.as_deref_mut() {
                 for (path, content) in &edits {
-                    plan.edit(crate::dry_run::State::Planned, path, content);
+                    plan.file_change(crate::dry_run::State::Planned, path, content.as_deref());
                 }
                 snapshot.prepare_local(&edits, None, signoff.as_deref(), &commands.instructions)
             } else {
@@ -484,9 +489,18 @@ pub(crate) fn reconcile(
             let repo = snapshot.direct_plan(commit).map_err(forge_error)?;
             let release = crate::release::direct::load(client.as_ref(), &base, repo)?;
             if let Some(plan) = preview {
+                if connection.github_app_signing.is_some() || connection.github_actions_signing {
+                    plan.add(
+                        crate::dry_run::State::NotVerifiable,
+                        "GitHub signing determines the final release commit ID",
+                    );
+                }
                 plan.add(
                     crate::dry_run::State::Planned,
-                    format!("Push release commit to {}", base.as_str()),
+                    format!(
+                        "Push release commit to {0} and create bumpthis/pending/{0} atomically",
+                        base.as_str()
+                    ),
                 );
                 return release.preview_direct(client.as_ref(), plan);
             }
@@ -519,8 +533,13 @@ pub(crate) fn reconcile(
                     Default::default()
                 };
                 for (path, content) in &edits {
-                    let matches = matches!(files.get(path), Some(bumpthis_git::RootFile::Regular(bytes)) if *bytes == content.as_bytes());
-                    plan.edit(State::from_done(matches), path, content);
+                    let matches = match content {
+                        Some(content) => {
+                            matches!(files.get(path), Some(bumpthis_git::RootFile::Regular(bytes)) if *bytes == content.as_bytes())
+                        }
+                        None => snapshot.previous.is_some() && !files.contains_key(path),
+                    };
+                    plan.file_change(State::from_done(matches), path, content.as_deref());
                 }
                 plan.add(
                     State::from_done(current),
