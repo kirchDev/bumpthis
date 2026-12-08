@@ -63,10 +63,14 @@ struct Section {
 impl Section {
     /// Forge release notes without the changelog header. The release already
     /// shows its version and date.
-    fn body(&self) -> &str {
-        self.markdown
-            .split_once('\n')
-            .map_or("", |(_, entries)| entries.trim_start_matches('\n'))
+    fn body(&self, custom_layout: bool) -> &str {
+        self.markdown.split_once('\n').map_or("", |(_, entries)| {
+            if custom_layout {
+                entries.strip_prefix('\n').unwrap_or(entries)
+            } else {
+                entries.trim_start_matches('\n')
+            }
+        })
     }
 }
 
@@ -293,7 +297,9 @@ fn publications(
             Some(_) if config.components.len() == 1 => format!("v{}", section.version.as_str()),
             Some(_) => format!("{name} v{}", section.version.as_str()),
         };
-        let mut body = section.body().to_owned();
+        let custom_layout = config.changelog.changelog_template.is_some()
+            || component.is_some_and(|c| c.changelog.changelog_template.is_some());
+        let mut body = section.body(custom_layout).to_owned();
         let line = section.version.candidate_base().or_else(|| stable.clone());
         if let Some(version) = &line
             && let Some(previous) = bumpthis_git::previous_release_tag(

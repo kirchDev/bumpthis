@@ -1,6 +1,8 @@
 use bumpthis_core::{
     Diagnostic,
-    changelog::{Changelog, EntryDetails, IssueLink, configured_changelog},
+    changelog::{
+        Changelog, EntryDetails, IssueLink, changelog_entries, default_markdown, render_template,
+    },
 };
 use serde_json::{Value, json};
 
@@ -192,7 +194,13 @@ pub struct ChangelogArgs {
 pub(super) fn notes<'a>(
     prediction: &'a Prediction,
     heading: Option<&str>,
-) -> Changelog<'a, String> {
+) -> Result<Changelog<'a, String>, Diagnostic> {
+    let Some(heading) = heading else {
+        return Ok(Changelog {
+            markdown: "No release pending.\n".into(),
+            entries: Vec::new(),
+        });
+    };
     let pulls = &prediction.state.pull_requests;
     let overrides = &prediction.overrides;
     let report = overrides.rendered.as_ref().unwrap_or(&prediction.report);
@@ -203,8 +211,7 @@ pub(super) fn notes<'a>(
         .iter()
         .map(|commit| (&commit.id, commit))
         .collect();
-    let mut changelog = configured_changelog(
-        heading,
+    let mut entries = changelog_entries(
         report,
         options,
         |id| {
@@ -244,31 +251,39 @@ pub(super) fn notes<'a>(
             details
         },
     );
-    for entry in &mut changelog.entries {
+    for entry in &mut entries {
         if overrides.replacements.contains_key(entry.id) {
             entry.pull_request = pulls.entry(entry.id).map(|(number, _)| number);
         }
     }
-    if heading.is_some() {
+    let markdown = if let Some(source) = &options.changelog_template {
+        render_template(
+            source,
+            heading,
+            &entries,
+            &prediction.updated_dependencies,
+            &overrides.notes,
+        )?
+    } else {
+        let mut markdown = default_markdown(heading, &entries);
         // Without changes of its own, the component releases for its dependencies.
-        if changelog.entries.is_empty() && !prediction.updated_dependencies.is_empty() {
-            changelog.markdown.push_str("\n## Dependencies\n\n");
+        if entries.is_empty() && !prediction.updated_dependencies.is_empty() {
+            markdown.push_str("\n## Dependencies\n\n");
             for (name, version) in &prediction.updated_dependencies {
-                changelog
-                    .markdown
-                    .push_str(&format!("- update {name} to {version}\n"));
+                markdown.push_str(&format!("- update {name} to {version}\n"));
             }
         }
         for note in &overrides.notes {
-            changelog.markdown.push('\n');
-            changelog.markdown.push_str(note);
-            changelog.markdown.push('\n');
+            markdown.push('\n');
+            markdown.push_str(note);
+            markdown.push('\n');
         }
-    }
-    changelog
+        markdown
+    };
+    Ok(Changelog { markdown, entries })
 }
 
-fn preview(prediction: &Prediction) -> Changelog<'_, String> {
+fn preview(prediction: &Prediction) -> Result<Changelog<'_, String>, Diagnostic> {
     let heading = prediction
         .version_text()
         .map(|version| match &prediction.note_date {
@@ -287,16 +302,22 @@ fn json_data(prediction: &Prediction, preview: Changelog<'_, String>) -> Value {
 
 pub fn document(args: RepositoryArgs) -> Result<Value, Value> {
     predict(args.into(), "changelog")
-        .map(|prediction| {
-            let preview = preview(&prediction);
-            output::success_document("changelog", json_data(&prediction, preview))
+        .and_then(|prediction| {
+            let preview = preview(&prediction)?;
+            Ok(output::success_document(
+                "changelog",
+                json_data(&prediction, preview),
+            ))
         })
         .map_err(|error| output::failure_document("changelog", &error))
 }
 
 pub fn run(args: ChangelogArgs, json: bool) -> Result<(), Diagnostic> {
     let prediction = args.notes.predict("changelog")?;
-    let mut preview = preview(&prediction);
+    let mut preview = preview(&prediction)?;
+    if args.summarize.is_some() && prediction.changelog.changelog_template.is_some() {
+        return Err(template_summary_error());
+    }
     if let Some(path) = args.summarize
         && !preview.entries.is_empty()
     {
@@ -311,4 +332,12 @@ pub fn run(args: ChangelogArgs, json: bool) -> Result<(), Diagnostic> {
         print!("{}", preview.markdown);
     }
     Ok(())
+}
+
+pub(super) fn template_summary_error() -> Diagnostic {
+    Diagnostic::new(
+        "release.summary",
+        "Summaries do not support changelog-template.",
+        "Use the custom notes directly or remove changelog-template to generate a summary.",
+    )
 }

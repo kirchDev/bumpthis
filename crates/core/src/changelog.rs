@@ -1,5 +1,8 @@
 //! Markdown release notes derived from the same commit decisions as the version forecast.
 
+mod template;
+pub use template::{render_template, validate_template};
+
 use serde::Serialize;
 use std::{collections::HashMap, fmt::Write};
 
@@ -8,6 +11,8 @@ use crate::{Bump, BumpReport, Commit, lint::TYPES, parse::parse};
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct ChangelogOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_template: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_sections: Option<Vec<Section>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +41,10 @@ pub struct Section {
 impl ChangelogOptions {
     pub fn inherit(&self, parent: &Self) -> Self {
         Self {
+            changelog_template: self
+                .changelog_template
+                .clone()
+                .or_else(|| parent.changelog_template.clone()),
             changelog_sections: self
                 .changelog_sections
                 .clone()
@@ -181,6 +190,19 @@ pub fn configured_changelog<'a, Id>(
             entries: Vec::new(),
         };
     };
+    let entries = changelog_entries(report, options, membership, details);
+    Changelog {
+        markdown: default_markdown(version, &entries),
+        entries,
+    }
+}
+
+pub fn changelog_entries<'a, Id>(
+    report: &'a BumpReport<Id>,
+    options: &ChangelogOptions,
+    membership: impl Fn(&Id) -> Option<(u64, Option<&'a str>)>,
+    details: impl Fn(&Id) -> EntryDetails,
+) -> Vec<ChangelogEntry<'a, Id>> {
     let mut entries = Vec::<ChangelogEntry<Id>>::new();
     let mut groups = HashMap::<u64, (usize, (bool, Bump))>::new();
     for decision in report.release_commits() {
@@ -240,9 +262,13 @@ pub fn configured_changelog<'a, Id>(
         entries.push(entry);
     }
     entries.sort_by_key(|entry| entry.rank);
+    entries
+}
+
+pub fn default_markdown<Id>(version: &str, entries: &[ChangelogEntry<Id>]) -> String {
     let mut markdown = format!("# {version}\n");
     let mut previous = None;
-    for entry in &entries {
+    for entry in entries {
         if previous != Some(&entry.section) {
             writeln!(markdown, "\n## {}\n", entry.section).unwrap();
             previous = Some(&entry.section);
@@ -265,5 +291,5 @@ pub fn configured_changelog<'a, Id>(
         }
         markdown.push('\n');
     }
-    Changelog { markdown, entries }
+    markdown
 }
