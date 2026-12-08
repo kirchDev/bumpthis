@@ -1439,6 +1439,135 @@ notifications = { team = "slack" }"#,
         }
     }
 
+    #[test]
+    fn release_comments_follow_surviving_changes_at_integration_despite_a_failed_lookup() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "release-comments = true").unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml", "package.json"]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        let fix = |file: &str| {
+            fs::write(repo.0.join(file), "fixed").unwrap();
+            repo.git(&["add", file]);
+            repo.commit(&format!("fix: {file}"));
+            repo.git(&["rev-parse", "HEAD"])
+        };
+        let early = fix("early");
+        let removed = fix("removed");
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+
+        let late = fix("late");
+        repo.git(&["revert", "--no-edit", &removed]);
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        fs::write(
+            repo.0.join("mock-comments"),
+            json!({early:23, late:24, removed:25}).to_string(),
+        )
+        .unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            repo.0.join("comments-24").exists(),
+            "late fix missed: {out:?}"
+        );
+        assert!(
+            !repo.0.join("comments-25").exists(),
+            "reverted fix included"
+        );
+        assert!(repo.0.join("comments-23").exists());
+        assert!(
+            repo.0.join("comments-42").exists(),
+            "confirmed issue missed: {out:?}"
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("#24"));
+    }
+
+    #[test]
+    fn release_comments_wait_for_complete_commit_associations() {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "release-comments = true");
+        fs::write(repo.0.join("mock-comments"), "").unwrap();
+        let commit = repo.git(&["log", "-1", "--format=%H", "--grep=chore: configure"]);
+        let failure = repo.0.join("fail-pull-lookup");
+        fs::write(&failure, &commit).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&commit),
+            "{out:?}"
+        );
+        let recipients = ["comments-23", "comments-42"];
+        assert!(recipients.iter().all(|item| !repo.0.join(item).exists()));
+
+        fs::remove_file(failure).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        for item in recipients {
+            let comments: Vec<Value> =
+                serde_json::from_slice(&fs::read(repo.0.join(item)).unwrap()).unwrap();
+            assert_eq!(comments.len(), 1);
+            let body = comments[0]["body"].as_str().unwrap();
+            assert!(
+                body.contains("cli v0.1.0") && body.contains("lib v0.1.0"),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn release_comments_are_opt_in_and_reruns_fill_only_missing_items() {
+        for enabled in [false, true] {
+            let settings = if enabled {
+                "release-comments = true"
+            } else {
+                ""
+            };
+            let (repo, path, merged) = merged_packages(MergeMethod::Squash, settings);
+            fs::write(repo.0.join("mock-comments"), "").unwrap();
+            fs::write(repo.0.join("fail-comment"), "").unwrap();
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            let pull = repo.0.join("comments-23");
+            let issue = repo.0.join("comments-42");
+            if !enabled {
+                assert!(!pull.exists() && !issue.exists());
+                continue;
+            }
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("Issue(42)"),
+                "{out:?}"
+            );
+            let comments: Vec<Value> = serde_json::from_slice(&fs::read(&pull).unwrap()).unwrap();
+            assert_eq!(comments.len(), 1);
+            let body = comments[0]["body"].as_str().unwrap();
+            for (name, tag) in [("cli", "v0.1.0"), ("lib", "lib-v0.1.0")] {
+                assert!(
+                    body.contains(&format!(
+                        "{name} v0.1.0 — https://github.com/org/repo/releases/tag/{tag}"
+                    )),
+                    "{body}"
+                );
+            }
+            assert!(body.contains(merged["merge_commit_sha"].as_str().unwrap()));
+            assert!(!issue.exists());
+            let mut imitation = comments[0].clone();
+            imitation["user"]["login"] = json!("someone-else");
+            fs::write(&issue, json!([imitation]).to_string()).unwrap();
+            fs::remove_file(repo.0.join("fail-comment")).unwrap();
+            assert!(publish(&repo, &path).status.success());
+            let again: Vec<Value> = serde_json::from_slice(&fs::read(pull).unwrap()).unwrap();
+            assert_eq!(again, comments);
+            let issues: Vec<Value> = serde_json::from_slice(&fs::read(issue).unwrap()).unwrap();
+            assert_eq!(issues.len(), 2);
+            assert_eq!(issues[1]["body"], body);
+        }
+    }
+
     fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {
         fs::rename(repo.0.join("bin/curl"), repo.0.join("bin/forge-curl")).unwrap();
         executable(repo, "curl", include_str!("fixtures/notification-curl.py"));
@@ -1647,7 +1776,7 @@ fi
         for interrupted in [false, true] {
             let (repo, path, pull) = merged_packages(
                 MergeMethod::Squash,
-                "notifications = { team = 'slack' }\npublish = { cli = 'npm', lib = 'npm' }",
+                "release-comments = true\nnotifications = { team = 'slack' }\npublish = { cli = 'npm', lib = 'npm' }",
             );
             executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
             notification_fixtures(&repo, &[("slack", 200)]);
@@ -1678,6 +1807,11 @@ fi
             }
             let out = run(false);
             assert!(out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("Release comments require GitHub or GitLab"),
+                "{out:?}"
+            );
             let tags = repo.git(&["show-ref", "--tags"]);
             for tag in ["v0.1.0", "lib-v0.1.0"] {
                 assert_eq!(repo.git(&["cat-file", "-t", tag]), "tag");

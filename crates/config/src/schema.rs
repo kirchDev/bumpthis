@@ -1,0 +1,107 @@
+use super::*;
+use serde_json::{Value, json};
+
+pub(super) const STABLE_VERSION: &str =
+    r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$";
+
+pub(super) fn maintenance_range_pattern() -> String {
+    let version = STABLE_VERSION.trim_matches(['^', '$']);
+    format!(r"^\s*\[\s*{version}\s*,\s*{version}\s*\)\s*$")
+}
+
+pub(super) fn artifact_names(schema: &mut schemars::Schema) {
+    let names = &mut schema.as_object_mut().unwrap()["additionalProperties"];
+    names["minItems"] = json!(1);
+    names["uniqueItems"] = json!(true);
+    names["items"]["pattern"] = json!("^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?$");
+}
+
+fn document() -> Value {
+    let generator = schemars::generate::SchemaSettings::draft07().into_generator();
+    serde_json::to_value(generator.into_root_schema_for::<Settings>()).unwrap()
+}
+
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/bumpthis.schema.json");
+
+#[test]
+fn published_schema_matches_the_configuration_types() {
+    let published: Value = serde_json::from_slice(&std::fs::read(FILE).unwrap()).unwrap();
+    assert_eq!(
+        published,
+        document(),
+        "regenerate with cargo test -p bumpthis-config write_config_schema -- --ignored"
+    );
+}
+
+#[test]
+#[ignore = "regenerates the release asset"]
+fn write_config_schema() {
+    std::fs::write(
+        FILE,
+        serde_json::to_string_pretty(&document()).unwrap() + "\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn schema_and_loader_agree_on_configuration_structure() {
+    let validator = jsonschema::validator_for(&document()).unwrap();
+    for (valid, config) in [
+        (
+            true,
+            json!({"$schema": "offline", "type-bumps": {"docs": "minor"}, "components": {"api": {"changelog-authors": true}}}),
+        ),
+        (
+            true,
+            json!({"signoff": "", "tag-template": "v{version}", "maintenance-branches": {"1.x": "[1.0.0, 2.0.0)"}, "changelog-date-format": "%F"}),
+        ),
+        (
+            true,
+            json!({"signoff": "Release Bot <bot@example.com>", "components": {"api": {"tag-template": "{version}-{component}", "path": "./lib/api"}}}),
+        ),
+        (
+            true,
+            json!({"components":{"api":{"tag-template":"v{version}-api"}}}),
+        ),
+        (false, json!({"tag-template":"v{ver}"})),
+        (
+            false,
+            json!({"components":{"api":{"tag-template":"{version}-{version}"}}}),
+        ),
+        (false, json!({"comment-mention":"/bump this"})),
+        (false, json!({"signoff":"Release Bot"})),
+        (false, json!({"maintenance-branches":{"1.x":"1.x"}})),
+        (false, json!({"components":{"api":{"path":"../api"}}})),
+        (
+            false,
+            json!({"version-files":[{"path":"","updater":"plain"}]}),
+        ),
+        (false, json!({"version-markers":{"":["VERSION"]}})),
+        (
+            false,
+            json!({"verification":{"artifacts":{".":["dist/cli.tgz"]}}}),
+        ),
+        (false, json!({"linked-groups":{"app":[]}})),
+        (false, json!({"version-families":{"app":[]}})),
+        (false, json!({"changelog-date-format":"%Y"})),
+        (
+            false,
+            json!({"changelog-sections":[{"type":" fix","section":"Fixes"}]}),
+        ),
+        (false, json!({"$schema": null})),
+        (false, json!({"release-as": "1.0.0-rc.1"})),
+        (false, json!({"components": {"api": {"typo": false}}})),
+        (false, json!({"type-bumps": {"docs": "small"}})),
+        (false, json!({"version-files": [{"path": "VERSION"}]})),
+        (
+            false,
+            json!({"changelog-sections": [{"type": "fix", "typo": true}]}),
+        ),
+    ] {
+        assert_eq!(validator.is_valid(&config), valid, "{config}");
+        let loaded = serde_json::from_value::<Settings>(config.clone())
+            .ok()
+            .and_then(|s| s.resolve().ok());
+        assert_eq!(loaded.is_some(), valid, "{config}");
+    }
+}
