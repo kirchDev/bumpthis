@@ -163,7 +163,7 @@ fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> 
         let current = read()?;
         if current.same_forge_release(&release) {
             let (notifications, urls) = current.publish_forge(client.as_ref())?;
-            notifications.print();
+            notifications.print(true);
             if cloud || !current.has_packages() {
                 current.run_after_publication(urls.len())?;
                 current.comment(client.as_ref(), &urls);

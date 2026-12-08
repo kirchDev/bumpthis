@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
 
+mod downloads;
 #[cfg(test)]
 mod tests;
 
@@ -242,30 +243,50 @@ impl BitbucketCloud {
             })),
         )
     }
-    fn find_pull(&self, head: &Branch, base: &Branch) -> Result<Option<CloudPull>, Error> {
+    fn pulls(&self, path: &str, query: &str) -> Result<Vec<CloudPull>, Error> {
         #[derive(Deserialize)]
         struct Page {
             values: Vec<CloudPull>,
             next: Option<String>,
         }
-        let collection = format!("{}/pullrequests?", self.api.endpoint);
-        let mut next = Some(format!("{collection}state=OPEN&pagelen=50"));
+        let collection = format!("{}{path}?", self.api.endpoint);
+        let mut next = Some(format!("{collection}{query}"));
         let mut seen = HashSet::new();
-        let mut existing = None;
+        let mut pulls = Vec::new();
         while let Some(url) = next {
-            // Keep the bearer on this repository's PR collection, including on later pages.
             if !url.starts_with(&collection) || !seen.insert(url.clone()) {
                 return Err(Error::InvalidResponse);
             }
             let page: Page = self.api.request_url("GET", &url, None)?;
-            for pr in page.values {
-                if pr.matches(&self.repository, head, base) && existing.replace(pr).is_some() {
-                    return Err(Error::Invalid("Ambiguous managed pull request"));
-                }
-            }
+            pulls.extend(page.values);
             next = page.next;
         }
-        Ok(existing)
+        Ok(pulls)
+    }
+
+    fn find_pull(&self, head: &Branch, base: &Branch) -> Result<Option<CloudPull>, Error> {
+        let mut pulls = self
+            .pulls("/pullrequests", "state=OPEN&pagelen=50")?
+            .into_iter()
+            .filter(|pr| pr.matches(&self.repository, head, base));
+        let found = pulls.next();
+        if pulls.next().is_some() {
+            return Err(Error::Invalid("Ambiguous managed pull request"));
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn released_pull(&self, commit: &ObjectId) -> Result<Option<u64>, Error> {
+        let path = format!("/commit/{}/pullrequests", commit.as_str());
+        let mut merged =
+            self.pulls(&path, "pagelen=50")?.into_iter().filter(|pr| {
+                pr.state == "MERGED"
+                    && pr.destination.repository.as_ref().is_some_and(|r| {
+                        r.full_name.eq_ignore_ascii_case(self.repository.project())
+                    })
+            });
+        let found = merged.next();
+        Ok(found.filter(|_| merged.next().is_none()).map(|pr| pr.id))
     }
 
     fn managed_pull(
@@ -365,6 +386,10 @@ impl crate::ReleasePulls for BitbucketCloud {
         )
     }
 
+    fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
+        Ok(crate::ReleaseComments::Bitbucket(self))
+    }
+
     fn discussion(&self, number: u64) -> Result<crate::Discussion<'_>, Error> {
         Ok(crate::Discussion {
             api: &self.api,
@@ -374,12 +399,14 @@ impl crate::ReleasePulls for BitbucketCloud {
         })
     }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
-        crate::GitRemote::new(
+        let mut remote = crate::GitRemote::new(
             &self.repository,
             &self.api.token,
             None,
             "x-token-auth".into(),
-        )
+        )?;
+        remote.sequential_direct = true;
+        Ok(remote)
     }
     fn open_pull(&self, head: &Branch, base: &Branch) -> Result<Option<PullRequest>, Error> {
         self.find_pull(head, base)?

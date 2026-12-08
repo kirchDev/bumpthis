@@ -5,12 +5,13 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
-pub(super) enum Format {
+pub(super) enum Format<'a> {
+    Bitbucket(&'a str),
     GitHub,
     Gitea,
     GitLab,
 }
-impl From<Provider> for Format {
+impl From<Provider> for Format<'_> {
     fn from(provider: Provider) -> Self {
         match provider {
             Provider::GitHub => Self::GitHub,
@@ -20,7 +21,7 @@ impl From<Provider> for Format {
 }
 pub(super) fn file(
     api: &Rest,
-    provider: Format,
+    provider: Format<'_>,
     url: &str,
     path: &Path,
     upload: bool,
@@ -45,8 +46,8 @@ pub(super) fn file(
         ]);
     let config = match provider {
         Format::GitLab => format!("user = {}\n", json!(format!("oauth2:{}", api.token.secret))),
-        Format::GitHub | Format::Gitea => {
-            let scheme = if matches!(provider, Format::GitHub) {
+        Format::Bitbucket(_) | Format::GitHub | Format::Gitea => {
+            let scheme = if !matches!(provider, Format::Gitea) {
                 "Bearer"
             } else {
                 "token"
@@ -80,6 +81,11 @@ pub(super) fn file(
                     "--data-binary",
                     &format!("@{path}"),
                 ]);
+            }
+            Format::Bitbucket(name) => {
+                let path = serde_json::to_string(path).map_err(|_| Error::InvalidResponse)?;
+                let name = serde_json::to_string(name).map_err(|_| Error::InvalidResponse)?;
+                cmd.args(["--form", &format!("files=@{path};filename={name}")]);
             }
             Format::Gitea => {
                 let quoted = path.replace('\\', "\\\\").replace('"', "\\\"");
@@ -123,6 +129,20 @@ pub(super) fn file(
     }
     body.truncate(end);
     Ok(body)
+}
+
+/// A lost upload response is recoverable when the subsequent read finds the file.
+pub(super) fn stage_file(
+    download: impl Fn() -> Result<(), Error>,
+    upload: Option<impl FnOnce() -> Result<(), Error>>,
+) -> Result<(), Error> {
+    match (download(), upload) {
+        (Err(Error::Http(404)), Some(upload)) => {
+            let result = upload();
+            download().map_err(|err| result.err().unwrap_or(err))
+        }
+        (result, _) => result,
+    }
 }
 
 pub fn artifact_sha256(path: &Path) -> Result<String, Error> {

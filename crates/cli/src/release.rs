@@ -241,11 +241,10 @@ fn publications(
     if client.bitbucket_cloud().is_some()
         && (config.draft
             || config.components.values().any(|c| c.draft)
-            || config.attachments.values().any(|files| !files.is_empty())
             || !config.verification.artifacts.is_empty())
     {
         return Err(invalid(
-            "Bitbucket Cloud releases do not support drafts or attachments.",
+            "Bitbucket Cloud releases do not support drafts or verified artifacts.",
         ));
     }
     if config.api_minimum || config.components.values().any(|c| c.api_minimum) {
@@ -438,12 +437,12 @@ fn publish(
 ) -> Result<(), Diagnostic> {
     let (notifications, urls) = release.publish_forge(client)?;
     if !json {
-        notifications.print();
+        notifications.print(release.number.is_some());
     }
     if client.bitbucket_cloud().is_none() && release.resend.is_empty() {
         registry::publish(&release.repo, &release.packages, true).inspect_err(|_| {
             if json {
-                notifications.print();
+                notifications.print(release.number.is_some());
             }
         })?;
     }
@@ -503,11 +502,6 @@ impl VerifiedRelease {
     ) -> Result<Self, Diagnostic> {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
         let required: &[_] = if client.bitbucket_cloud().is_some() {
-            if promote.is_some() {
-                return Err(invalid(
-                    "Bitbucket Cloud releases do not support promotion.",
-                ));
-            }
             &[PullRequestMetadata, Capability::TagCreate]
         } else if resend.is_empty() {
             &[PullRequestMetadata, ReleaseLookup, ReleaseCreate]
@@ -524,11 +518,6 @@ impl VerifiedRelease {
             .map_err(forge_error)?
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
-        if client.bitbucket_cloud().is_some() && repo.promotion.is_some() {
-            return Err(invalid(
-                "Bitbucket Cloud releases do not support promotion.",
-            ));
-        }
         let release = Self::from_commit(client, base, repo, pull.head, Some(number), resend)?;
         promotion::verify(
             client,
@@ -653,7 +642,9 @@ impl VerifiedRelease {
         if self.releases.iter().any(|p| {
             p.draft
                 || self.verification.artifacts.contains_key(&p.name)
-                || (!p.attachments.is_empty() && client.package_registry().is_none())
+                || (!p.attachments.is_empty()
+                    && client.package_registry().is_none()
+                    && client.bitbucket_cloud().is_none())
         }) {
             client
                 .require(&[Capability::DraftAssets])
