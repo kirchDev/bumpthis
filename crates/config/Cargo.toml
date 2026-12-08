@@ -30,3 +30,10 @@ xml-adapters = { version = "0.2", default-features = false, features = [
 ] }
 xpath-eval = "0.4"
 yaml-edit = "0.3.6"
+
+[dev-dependencies]
+bumpthis-core = { path = "../core", version = "0.0.0", features = [
+  "config-schema"
+] }
+schemars = "1"
+jsonschema = { version = "0.64.1", default-features = false }
