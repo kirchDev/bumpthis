@@ -186,6 +186,7 @@ fn major(version: &bumpthis_git::StableVersion) -> &str {
 
 #[derive(Eq, PartialEq)]
 struct Publication {
+    attachments: Vec<String>,
     draft: bool,
     major_tag: Option<Tag>,
     name: String,
@@ -346,6 +347,7 @@ fn publications(
             targets.insert(manifest, section.version.clone());
         }
         releases.push(Publication {
+            attachments: config.attachments.get(&name).cloned().unwrap_or_default(),
             draft: component.map_or(config.draft, |c| c.draft),
             major_tag,
             name,
@@ -498,14 +500,17 @@ impl VerifiedRelease {
             );
             PublicationMode::VerifyOnly
         };
-        if self
-            .releases
-            .iter()
-            .any(|p| p.draft || self.verification.artifacts.contains_key(&p.name))
-        {
+        if self.releases.iter().any(|p| {
+            p.draft
+                || self.verification.artifacts.contains_key(&p.name)
+                || (!p.attachments.is_empty() && client.package_registry().is_none())
+        }) {
             client
                 .require(&[Capability::DraftAssets])
                 .map_err(forge_error)?;
+        }
+        if mode == PublicationMode::Publish {
+            verification::snapshot_inputs(&self.repo, &self.releases, &self.verification)?;
         }
         let mut records = Vec::new();
         for publication in &self.releases {
