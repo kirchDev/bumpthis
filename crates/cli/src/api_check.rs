@@ -3,7 +3,7 @@ use std::{path::Path, process::Command};
 
 use bumpthis_config::Config;
 use bumpthis_core::{Bump, Diagnostic, VersionStage};
-use bumpthis_git::ApiSnapshots;
+use bumpthis_git::{ApiSnapshots, BuildTarget, Release, ReleaseState};
 use serde_json::{Value, json};
 
 use crate::{prediction::Prediction, repository::RepositoryArgs};
@@ -86,20 +86,28 @@ pub fn compare(args: &RepositoryArgs, prediction: &Prediction, config: &Config) 
     }
 }
 
-pub fn measure(
+pub(crate) struct Inputs<'a> {
+    snapshots: ApiSnapshots,
+    release: &'a Release,
+    head: &'a BuildTarget,
+    package: Option<String>,
+    directory: &'a Path,
+}
+
+pub(crate) fn inputs<'a>(
     path: &Path,
-    prediction: &Prediction,
+    state: &'a ReleaseState,
     config: &Config,
-    component: Option<&bumpthis_config::Component>,
-) -> Result<Evidence, Diagnostic> {
-    let release = prediction.state.last_release.as_ref().ok_or_else(|| {
+    component: Option<&'a bumpthis_config::Component>,
+) -> Result<Inputs<'a>, Diagnostic> {
+    let release = state.last_release.as_ref().ok_or_else(|| {
         Diagnostic::new(
             "api.no_baseline",
             "No release tag is available for comparison.",
             "Fetch the last release tag or run the check after the first tagged release.",
         )
     })?;
-    let head = prediction.state.target.as_ref().ok_or_else(|| {
+    let head = state.target.as_ref().ok_or_else(|| {
         Diagnostic::new(
             "api.no_target",
             "HEAD has no target commit.",
@@ -107,7 +115,6 @@ pub fn measure(
         )
     })?;
     let snapshots = ApiSnapshots::new(path, &release.commit, &head.id)?;
-    let rules = config.rules_for(component);
     let directory = component.map_or(Path::new(""), |c| c.path.as_path());
     let current = snapshots.current().join(directory);
     let baseline = snapshots.baseline().join(directory);
@@ -135,6 +142,31 @@ pub fn measure(
     } else {
         None
     };
+    Ok(Inputs {
+        snapshots,
+        release,
+        head,
+        package,
+        directory,
+    })
+}
+
+pub fn measure(
+    path: &Path,
+    prediction: &Prediction,
+    config: &Config,
+    component: Option<&bumpthis_config::Component>,
+) -> Result<Evidence, Diagnostic> {
+    let Inputs {
+        snapshots,
+        release,
+        head,
+        package,
+        directory,
+    } = inputs(path, &prediction.state, config, component)?;
+    let rules = config.rules_for(component);
+    let current = snapshots.current().join(directory);
+    let baseline = snapshots.baseline().join(directory);
     // Probe the checker's release thresholds. Exit 100 is a lint failure;
     // a build or invocation failure gives no evidence about API compatibility.
     let below_one = release.version.stage() == VersionStage::BelowOne;

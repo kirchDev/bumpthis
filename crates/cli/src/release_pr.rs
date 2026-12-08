@@ -392,7 +392,18 @@ pub(crate) fn reconcile(
                     checked.push(".");
                 }
                 if !checked.is_empty() {
+                    let (states, _) = crate::prediction::release_states(
+                        snapshot.path(),
+                        &config,
+                        config.branch_line(base.as_str())?,
+                    )?;
                     for name in checked {
+                        crate::api_check::inputs(
+                            snapshot.path(),
+                            &states[name],
+                            &config,
+                            config.components.get(name),
+                        )?;
                         plan.add(
                             State::NotVerifiable,
                             format!("Release version for {name} depends on cargo-semver-checks"),
