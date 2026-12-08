@@ -334,6 +334,17 @@ impl IntegratedRelease {
         Ok(())
     }
 
+    /// Include target-branch changes up to integration, excluding the release edits.
+    pub fn select_integration_parent(&self) -> Result<(), Error> {
+        checked(git(self.path()).args([
+            "update-ref",
+            "--no-deref",
+            "HEAD",
+            &format!("{}^1", self.commit.as_str()),
+        ]))?;
+        Ok(())
+    }
+
     pub fn path(&self) -> &Path {
         &self.dir.0
     }
