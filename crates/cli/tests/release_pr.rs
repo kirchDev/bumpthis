@@ -154,6 +154,11 @@ mod lifecycle {
     #[test]
     fn direct_release_recovers_the_older_plan_before_preparing_new_changes() {
         let (repo, path) = direct_fixture();
+        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'").unwrap();
+        fs::write(repo.0.join("package.json"), r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#).unwrap();
+        repo.git(&["add", "bumpthis.toml", "package.json"]);
+        repo.commit("chore: configure package publishing");
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
         fs::write(repo.0.join("interrupt"), "").unwrap();
         let first = release_with(&repo, &path, &["--direct"]);
         assert!(!first.status.success());
@@ -166,12 +171,24 @@ mod lifecycle {
         assert!(!managed.status.success(), "{managed:?}");
         assert!(String::from_utf8_lossy(&managed.stderr).contains("pending direct release"));
         fs::remove_file(repo.0.join("interrupt")).unwrap();
+        fs::write(repo.0.join("fail-widget"), "").unwrap();
+        let package_failure = release_with(&repo, &path, &["--direct"]);
+        assert!(!package_failure.status.success());
+        assert!(repo.0.join("release-v0.1.0").exists());
+        assert_eq!(
+            repo.git(&["rev-parse", "bumpthis/pending/main"]),
+            release_commit
+        );
+        fs::remove_file(repo.0.join("fail-widget")).unwrap();
         let retry = release_with(&repo, &path, &["--direct"]);
         assert!(retry.status.success(), "{retry:?}");
         assert_eq!(repo.git(&["rev-parse", "main"]), later);
         assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), release_commit);
         assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0");
-        assert!(repo.0.join("release-v0.1.0").exists());
+        assert_eq!(
+            fs::read_to_string(repo.0.join("uploads")).unwrap(),
+            "widget\n"
+        );
     }
 
     #[test]
