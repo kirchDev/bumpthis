@@ -43,5 +43,6 @@ bumpthis = [
   "bumpthis-aarch64-unknown-linux-musl.tar.gz",
   "bumpthis-x86_64-apple-darwin.tar.gz",
   "bumpthis-aarch64-apple-darwin.tar.gz",
+  "bumpthis.schema.json",
   "SHA256SUMS"
 ]

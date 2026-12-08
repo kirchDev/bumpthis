@@ -5,30 +5,41 @@ use std::{collections::HashMap, fmt::Write};
 
 use crate::{Bump, BumpReport, Commit, lint::TYPES, parse::parse};
 
+#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct ChangelogOptions {
+    /// Ordered changelog sections and their commit types.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_sections: Option<Vec<Section>>,
+    /// Capitalize the first character of each changelog subject.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_sentence_case: Option<bool>,
+    /// Credit the commit author in changelog entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_authors: Option<bool>,
+    /// Single-line strftime format for the release date.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_date_format: Option<String>,
+    /// Link short commit IDs in changelog entries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_commit_links: Option<bool>,
+    /// Link local issues closed by a commit or its pull request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_issue_references: Option<bool>,
 }
 
+#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
+    /// Commit type to include, or breaking for breaking changes.
     #[serde(rename = "type")]
     pub kind: String,
+    /// Heading for visible entries of this type.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub section: String,
+    /// Omit this type from the changelog.
     #[serde(default)]
     pub hidden: bool,
 }

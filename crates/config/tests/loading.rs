@@ -66,6 +66,7 @@ fn the_three_formats_configure_the_same_release() {
         (
             "bumpthis.toml",
             r#"
+"$schema" = "offline"
 initial-version = "2.3.4"
 tag-template = "release-{version}"
 breaking-as-minor-before-one = false
@@ -81,6 +82,7 @@ tag-template = "api/{version}"
         (
             "bumpthis.yaml",
             r#"
+$schema: offline
 initial-version: '2.3.4'
 tag-template: release-{version}
 breaking-as-minor-before-one: false
@@ -96,6 +98,7 @@ components:
         (
             "bumpthis.json",
             r#"{
+  "$schema": "offline",
   "initial-version": "2.3.4",
   "tag-template": "release-{version}",
   "breaking-as-minor-before-one": false,
@@ -1049,5 +1052,43 @@ fn native_php_uses_a_tracked_version_file_for_an_unversioned_package() {
         };
         assert_eq!(file.path, "VERSION");
         assert_eq!(file.updater, bumpthis_config::Updater::Plain);
+    }
+}
+
+#[test]
+fn init_links_the_latest_release_schema_in_each_format() {
+    let url = "https://github.com/kirchDev/bumpthis/releases/latest/download/bumpthis.schema.json";
+    for (name, directive) in [
+        ("bumpthis.toml", "#:schema "),
+        ("bumpthis.yaml", "# yaml-language-server: $schema="),
+        ("bumpthis.json", ""),
+    ] {
+        let repo = Repository::new();
+        fs::write(repo.0.join(name), "").unwrap();
+        let plan = bumpthis_config::init::InitPlan::prepare(&repo.0, None).unwrap();
+        if directive.is_empty() {
+            let config: serde_json::Value = serde_json::from_str(&plan.contents).unwrap();
+            assert_eq!(config["$schema"], url);
+        } else {
+            assert_eq!(
+                plan.contents.lines().next().unwrap(),
+                format!("{directive}{url}")
+            );
+        }
+        plan.write().unwrap();
+        bumpthis_config::load_preview(&repo.0).unwrap();
+    }
+}
+
+#[test]
+fn schema_reference_requires_a_string() {
+    for (name, contents) in [
+        ("bumpthis.toml", "\"$schema\" = false"),
+        ("bumpthis.yaml", "$schema: false"),
+        ("bumpthis.json", r#"{"$schema":false}"#),
+    ] {
+        let repo = Repository::new();
+        fs::write(repo.0.join(name), contents).unwrap();
+        assert!(bumpthis_config::load_preview(&repo.0).is_err(), "{name}");
     }
 }

@@ -16,3 +16,12 @@ serde = { version = "1", default-features = false, features = [
 ] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 strsim = "0.11"
+
+[features]
+config-schema = ["dep:schemars"]
+
+[dependencies.schemars]
+version = "1"
+optional = true
+default-features = false
+features = ["derive"]
