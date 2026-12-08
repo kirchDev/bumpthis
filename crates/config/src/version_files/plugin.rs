@@ -30,6 +30,7 @@ pub(super) fn validate_assignment(
         || super::graph::MANIFESTS.contains(&name)
         || super::presets::manifest(path).is_some()
         || name == "Gemfile.lock"
+        || name.ends_with(".opam.locked")
         || super::lockfiles::is_lockfile(name)
     {
         return Err(super::invalid(
@@ -96,9 +97,7 @@ impl<'a> Assigned<'a> {
             "content": content,
         });
         let answer: Read = self.plugin.call(&input)?;
-        if bumpthis_core::ReleaseVersion::parse(&answer.version).is_none()
-            && bumpthis_core::ReleaseVersion::parse_preview(&answer.version).is_none()
-        {
+        if !super::semver(&answer.version) {
             return Err(super::invalid(
                 &self.file.path,
                 format!(

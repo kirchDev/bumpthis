@@ -62,3 +62,43 @@ fn rejects_builtin_and_plugin_ownership_of_one_file() {
         assert_eq!(repo.git(&["status", "--porcelain"]), "");
     }
 }
+
+#[test]
+fn rejects_plugin_assignment_to_an_opam_lockfile() {
+    let path = "widget.opam.locked";
+    let repo = repository(&FILE.replace("EDITION", path));
+    fs::write(
+        repo.0.join(path),
+        "opam-version: \"2.0\"\nversion: \"1.0.0\"\n",
+    )
+    .unwrap();
+    repo.git(&["add", path]);
+    repo.commit("chore: track opam lockfile");
+
+    let output = repo.run("update-versions", &["widget.opam.locked=2.0.0"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("only updater"),
+        "{output:?}"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn reports_drift_and_stages_an_update_from_a_prerelease() {
+    let repo = repository(FILE);
+    fs::write(repo.0.join("EDITION"), "edition 2.0.0-beta\n").unwrap();
+    repo.git(&["add", "EDITION"]);
+    repo.commit("chore: track prerelease");
+    repo.git(&["tag", "v2.0.0"]);
+
+    let doctor = repo.run("doctor", &["--json"]);
+    let report = String::from_utf8(doctor.stdout).unwrap();
+    let update = repo.run("update-versions", &["EDITION=2.0.0"]);
+    assert!(
+        report.contains("doctor.version_file_drift") && report.contains("2.0.0-beta"),
+        "{report}"
+    );
+    assert!(update.status.success(), "{update:?}");
+    assert_eq!(repo.git(&["show", ":EDITION"]), "edition 2.0.0");
+}
