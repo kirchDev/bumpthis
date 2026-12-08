@@ -119,6 +119,29 @@ mod lifecycle {
     }
 
     #[test]
+    fn relative_hook_runs_from_the_private_checkout() {
+        let (repo, path) = direct_fixture();
+        let program = if cfg!(windows) { "whoami.exe" } else { "true" };
+        let source = if cfg!(windows) {
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32/whoami.exe")
+        } else {
+            std::path::PathBuf::from("/usr/bin/true")
+        };
+        fs::create_dir(repo.0.join("tools")).unwrap();
+        let hook = repo.0.join("tools").join(program);
+        fs::copy(source, &hook).unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), format!(
+            "[release-commands.before-commit]\nargv = ['tools/{program}']\npaths = ['generated.txt']\n"
+        )).unwrap();
+        repo.git(&["add", "tools", "bumpthis.toml"]);
+        repo.commit("chore: configure relative hook");
+        fs::remove_file(hook).unwrap();
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
     fn direct_release_lands_the_plan_and_publishes_once() {
         let (repo, path) = direct_fixture();
         fs::write(
@@ -447,7 +470,7 @@ test -e "$1/allow-after"
         let canonical = String::from_utf8(changelog.stdout).unwrap();
         let summary = "> **Generated summary:** First release of widget.";
         let accepted = canonical.replacen('\n', &format!("\n\n{summary}\n"), 1);
-        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+        fs::write(repo.0.join("accepted.md"), accepted.replace('\n', "\r\n")).unwrap();
         let flags = ["--direct", "--accept-summary", "accepted.md"];
         fs::write(repo.0.join("interrupt"), "").unwrap();
         let first = release_with(&repo, &path, &flags);
@@ -2310,6 +2333,29 @@ echo again >> '{0}'
     }
 
     #[test]
+    fn npm_preflight_rejects_private_url_parts_without_echoing_them() {
+        for registry in [
+            "https://marker@registry.invalid/",
+            "https://registry.invalid/?marker",
+            "https://registry.invalid/#marker",
+        ] {
+            let (repo, path, _) = merged_packages_with(
+                MergeMethod::Squash,
+                "publish.lib = 'npm'",
+                |repo| {
+                    let package = json!({"name":"lib","version":"0.0.0","publishConfig":{"registry":registry}});
+                    fs::write(repo.0.join("lib/package.json"), package.to_string()).unwrap();
+                },
+            );
+            let out = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+            for stream in [&out.stdout, &out.stderr] {
+                assert!(!String::from_utf8_lossy(stream).contains("marker"));
+            }
+            assert_blocked(out, "Invalid npm publish registry");
+        }
+    }
+
+    #[test]
     fn preflight_blocks_a_non_string_registry_in_the_committed_manifest() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'").unwrap();
@@ -4012,7 +4058,7 @@ fi
         let canonical = String::from_utf8(preview.stdout).unwrap();
         let marker = "\n> **Generated summary:** Filter the result list.\n";
         let accepted = canonical.replacen('\n', &format!("\n{marker}"), 1);
-        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+        fs::write(repo.0.join("accepted.md"), accepted.replace('\n', "\r\n")).unwrap();
 
         let path = mock_forge(&repo);
         let location = "bumpthis/release/main:CHANGELOG.md";

@@ -17,12 +17,11 @@ jobs:
           persist-credentials: false
       - name: Test the read-only CLI and MCP server with Git for Windows
         run: cargo test --locked --release --target $env:TARGET -p bumpthis --test mcp
+      - name: Test nested Poetry lock updates
+        run: cargo test --locked --release --target $env:TARGET -p bumpthis --test update_versions nested_poetry_lock
       - name: Test release workflows against local fixtures
-        run: >-
-          cargo test --locked --release --target $env:TARGET -p bumpthis --test release_pr --
-          dry_run_previews_the_managed_files direct_release_lands_the_plan
-          dry_run_orders_publication registry_recovery_publishes_dependencies crates_io_compares_the_release_archive
-          trusted_npm_publishes_with_the_workflow_identity trusted_crates_io_requests_credentials
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --release --target $env:TARGET -p bumpthis --test release_pr
       - name: Package the tested executable
         shell: bash
         run: /usr/bin/tar --mtime=@0 --owner=0 --group=0 -czf "bumpthis-$TARGET.tar.gz" -C "target/$TARGET/release" bumpthis.exe
