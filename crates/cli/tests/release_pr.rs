@@ -2579,49 +2579,61 @@ fi
     }
 
     #[test]
-    fn trusted_npm_checks_the_workspace_scoped_registry() {
-        let (repo, path, _) = merged_packages_with(
-            MergeMethod::Squash,
-            "trusted-publishing = true\npublish = { lib = 'npm' }",
-            |repo| {
-                fs::write(
-                    repo.0.join("package.json"),
-                    r#"{"private":true,"workspaces":["lib"]}"#,
-                )
-                .unwrap();
+    fn npm_uses_the_workspace_scoped_registry_for_token_and_trusted_publication() {
+        for (pnpm, trusted) in [(false, true), (true, true), (true, false)] {
+            let settings = format!("trusted-publishing = {trusted}\npublish = {{ lib = 'npm' }}");
+            let (repo, path, _) = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
+                if pnpm {
+                    fs::write(repo.0.join("pnpm-workspace.yaml"), "packages: [lib, cli]\n")
+                        .unwrap();
+                } else {
+                    fs::write(
+                        repo.0.join("package.json"),
+                        r#"{"private":true,"workspaces":["lib"]}"#,
+                    )
+                    .unwrap();
+                }
                 fs::write(
                     repo.0.join("lib/package.json"),
-                    r#"{"name":"@scope/lib","version":"0.0.0"}"#,
+                    r#"{"name":"@example/lib","version":"0.0.0"}"#,
                 )
                 .unwrap();
                 fs::write(
                     repo.0.join(".npmrc"),
-                    "@scope:registry=https://registry.invalid/\n",
+                    "@example:registry=https://registry.invalid/\n",
                 )
                 .unwrap();
-            },
-        );
-        // Run local npm operations; a registry request would be a test failure.
-        executable(
-            &repo,
-            "npm",
-            r#"#!/bin/sh
-export npm_config_cache="$(dirname "$0")/../npm-cache"
-case "$1" in
-    prefix|config|pack) PATH=${PATH#*:} exec npm "$@" ;;
-    *) exit 99 ;;
-esac
-"#,
-        );
-        assert_blocked(
-            publish_with(&repo, &path, "17", &["--dry-run", "--json"]),
-            "requires https://registry.npmjs.org/",
-        );
-        let out = publish(&repo, &path);
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("requires https://registry.npmjs.org/"),
-            "{out:?}"
-        );
+            });
+            executable(
+                &repo,
+                "npm",
+                "#!/bin/sh\ntouch \"$(dirname \"$0\")/npm-invoked\"\nexit 99\n",
+            );
+            let plan = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
+            if trusted {
+                assert_blocked(plan, "requires https://registry.npmjs.org/");
+            } else {
+                assert!(plan.status.success(), "{plan:?}");
+            }
+            assert!(!repo.0.join("bin/npm-invoked").exists());
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            let out = publish(&repo, &path);
+            if trusted {
+                assert!(!out.status.success());
+                assert!(
+                    String::from_utf8_lossy(&out.stderr)
+                        .contains("requires https://registry.npmjs.org/"),
+                    "{out:?}"
+                );
+                assert!(!repo.0.join("uploads").exists());
+            } else {
+                assert!(out.status.success(), "{out:?}");
+                assert_eq!(
+                    fs::read_to_string(repo.0.join("uploads")).unwrap(),
+                    "@example/lib\n"
+                );
+            }
+        }
     }
 
     #[test]

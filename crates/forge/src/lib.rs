@@ -71,7 +71,7 @@ mod gitlab;
 mod http;
 mod managed;
 mod push;
-pub use managed::{GitRemote, Instructions, IntegratedRelease, ReleaseSnapshot};
+pub use managed::{GitRemote, Instructions, IntegratedRelease, PreviewCheckout, ReleaseSnapshot};
 mod publication;
 pub use publication::{
     ConfirmedRelease, MANAGED_MARKER, MergedPull, PublicationMode, ReleaseText, is_managed_body,

@@ -59,6 +59,14 @@ fn cli_output_validates_against_schema_v1() {
     for command in ["changelog", "components", "explain", "doctor"] {
         run(&[command], 0, command, true, None);
     }
+    let preview = run(
+        &["publish-preview", "snapshot"],
+        0,
+        "publish-preview",
+        true,
+        None,
+    );
+    assert_eq!(preview["versions"], json!({}));
     let next = run(&["next"], 0, "next", true, None);
     assert_eq!(next["currentVersion"], "2.1.0");
     assert_eq!(next["pending"], false);

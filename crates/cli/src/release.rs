@@ -3,6 +3,7 @@ mod notifications;
 mod preview;
 pub(crate) use preview::preview;
 pub(crate) mod promotion;
+pub(crate) mod publish_preview;
 mod registry;
 mod verification;
 
@@ -386,7 +387,7 @@ fn publications(
         .collect();
     let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
     version_files::verify_versions(&sources, &targets)?;
-    let packages = registry::plan(snapshot, &config, packages, &sources)?;
+    let packages = registry::plan(root, snapshot.commit.as_str(), &config, packages, &sources)?;
     Ok(Publications {
         release_comments: config.release_comments,
         verification: config.verification,
