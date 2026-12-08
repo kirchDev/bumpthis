@@ -1,7 +1,7 @@
 mod comments;
 mod notifications;
-pub(crate) mod preview;
 pub(crate) mod promotion;
+pub(crate) mod publish_preview;
 mod registry;
 mod verification;
 

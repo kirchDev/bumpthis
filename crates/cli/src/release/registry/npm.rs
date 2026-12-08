@@ -193,7 +193,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
             let response = pkg.output(
                 registry_command("view")
                     .arg(format!("{}@{channel}", pkg.name))
-                    .args(&registry_args)
+                    .args(registry_args.iter())
                     .args([
                         "version",
                         "--json",
