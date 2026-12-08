@@ -1300,6 +1300,36 @@ notifications = { team = "slack" }"#,
     }
 
     #[test]
+    fn release_comments_wait_for_complete_commit_associations() {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "release-comments = true");
+        fs::write(repo.0.join("mock-comments"), "").unwrap();
+        let commit = repo.git(&["log", "-1", "--format=%H", "--grep=chore: configure"]);
+        let failure = repo.0.join("fail-pull-lookup");
+        fs::write(&failure, &commit).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&commit),
+            "{out:?}"
+        );
+        let recipients = ["comments-23", "comments-42"];
+        assert!(recipients.iter().all(|item| !repo.0.join(item).exists()));
+
+        fs::remove_file(failure).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        for item in recipients {
+            let comments: Vec<Value> =
+                serde_json::from_slice(&fs::read(repo.0.join(item)).unwrap()).unwrap();
+            assert_eq!(comments.len(), 1);
+            let body = comments[0]["body"].as_str().unwrap();
+            assert!(
+                body.contains("cli v0.1.0") && body.contains("lib v0.1.0"),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
     fn release_comments_are_opt_in_and_reruns_fill_only_missing_items() {
         for enabled in [false, true] {
             let settings = if enabled {

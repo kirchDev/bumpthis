@@ -77,6 +77,9 @@ if (root / "mock-comments").exists():
         refs = {"nodes": [issue], "pageInfo": {"hasNextPage": False}}
         respond({"data": {"repository": {"pullRequest": {"id": "pr23", "closingIssuesReferences": refs}}}})
     if path.startswith("/commits/") and "/pulls?" in path:
+        failure = root / "fail-pull-lookup"
+        if failure.exists() and path.split("/")[2] == failure.read_text():
+            respond({}, 503)
         associations = (root / "mock-comments").read_text()
         number = json.loads(associations).get(path.split("/")[2]) if associations else 23
         if number is None:

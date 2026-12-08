@@ -71,8 +71,10 @@ pub(super) fn run(
         let pull = match forge.pull(&ObjectId::new(&id).map_err(forge_error)?) {
             Ok(pull) => pull,
             Err(error) => {
-                eprintln!("Release comments: cannot resolve pull request for commit {id}: {error}");
-                continue;
+                eprintln!(
+                    "Release comments deferred: cannot resolve pull request for commit {id}: {error}"
+                );
+                return Ok(());
             }
         };
         if let Some(number) = pull
