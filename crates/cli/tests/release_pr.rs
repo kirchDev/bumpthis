@@ -239,6 +239,45 @@ release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
     }
 
     #[test]
+    fn dry_run_leaves_the_api_minimum_version_unverified() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "api-minimum = true\nrelease-commands.before-commit = { argv = ['record-version'] }",
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: expose API");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("chore: revise API");
+        let path = mock_forge(&repo);
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/invoked\"\nexit 101\n",
+        );
+        let before = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--dry-run"]);
+        let plan = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            plan.lines().any(|line| line.starts_with("[not verifiable]")
+                && line.contains("version")
+                && line.contains("cargo-semver-checks")),
+            "{plan}"
+        );
+        assert!(plan.contains("record-version"));
+        assert!(!plan.contains("No release pending"));
+        assert!(!repo.0.join("bin/invoked").exists());
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
+    #[test]
     fn managed_release_uses_and_explains_the_checked_api_minimum() {
         checked_api_release(false);
     }
@@ -1431,6 +1470,7 @@ suite = ["cli", "lib"]
             ])
             .args((!extra.contains(&"--dry-run")).then_some("--write"))
             .args(extra)
+            .env("BITBUCKET_TOKEN", "fixture")
             .env("GITEA_TOKEN", "fixture")
             .env("GITLAB_TOKEN", "fixture")
             .env("GNUPGHOME", repo.0.join("gnupg"))
@@ -2382,31 +2422,57 @@ notifications = { team = "slack" }"#,
             time::{Duration, Instant},
         };
 
-        let (repo, path, _) =
-            merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
-        notification_fixtures(&repo, &[("slack", 200)]);
-        fs::write(repo.0.join("overlap-publishers"), "").unwrap();
-        let publish_batch = || {
-            let out = publish_with(&repo, &path, "17", &["--json"]);
-            assert!(out.status.success(), "{out:?}");
-            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-            report["data"]["notifications"]["team"].clone()
-        };
-        thread::scope(|scope| {
-            let first = scope.spawn(publish_batch);
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while !repo.0.join("release-v0.1.0").exists() {
-                assert!(
-                    Instant::now() < deadline && !first.is_finished(),
-                    "first release missing"
+        for forge in ["github", "bitbucket"] {
+            let (repo, path, _) =
+                merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
+            notification_fixtures(&repo, &[("slack", 200)]);
+            let first_record = if forge == "bitbucket" {
+                // Hold the first tag push response until the other publisher creates the second tag.
+                executable(
+                    &repo,
+                    "post-receive",
+                    r#"#!/bin/sh
+read -r old new name
+if [ "$name" = refs/tags/v0.1.0 ]; then
+    for attempt in $(seq 1 600); do
+        git show-ref --verify --quiet refs/tags/lib-v0.1.0 && exit 0
+        sleep 0.1
+    done
+fi
+"#,
                 );
-                thread::sleep(Duration::from_millis(20));
-            }
-            assert_eq!(publish_batch(), "sent");
-            assert_eq!(first.join().unwrap(), "skipped");
-        });
-        let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
-        assert_eq!(messages.lines().count(), 1);
+                repo.git(&[
+                    "config",
+                    "core.hooksPath",
+                    repo.0.join("bin").to_str().unwrap(),
+                ]);
+                ".git/refs/tags/v0.1.0"
+            } else {
+                fs::write(repo.0.join("overlap-publishers"), "").unwrap();
+                "release-v0.1.0"
+            };
+            let publish_batch = || {
+                let out = publish_with(&repo, &path, "17", &["--json", "--forge", forge]);
+                assert!(out.status.success(), "{out:?}");
+                let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                report["data"]["notifications"]["team"].clone()
+            };
+            thread::scope(|scope| {
+                let first = scope.spawn(publish_batch);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !repo.0.join(first_record).exists() {
+                    assert!(
+                        Instant::now() < deadline && !first.is_finished(),
+                        "first release missing"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(publish_batch(), "sent");
+                assert_eq!(first.join().unwrap(), "skipped");
+            });
+            let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+            assert_eq!(messages.lines().count(), 1);
+        }
     }
 
     #[test]
@@ -2483,6 +2549,134 @@ notifications = { team = "slack" }"#,
             assert_eq!(messages.lines().count(), count, "{service}");
         }
         assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+    }
+
+    #[test]
+    fn dry_run_plans_bitbucket_tags_then_packages_then_notifications() {
+        let args = ["--forge", "bitbucket", "--dry-run"];
+        let (repo, path, pull) = merged_packages(
+            MergeMethod::Squash,
+            "notifications = { team = 'slack' }\npublish = { cli = 'npm', lib = 'npm' }",
+        );
+        notification_fixtures(&repo, &[("slack", 200)]);
+        repo.git(&[
+            "tag",
+            "-a",
+            "lib-v0.1.0",
+            "-m",
+            "released",
+            pull["merge_commit_sha"].as_str().unwrap(),
+        ]);
+        let before = repo.git(&["show-ref"]);
+        let out = publish_with(&repo, &path, "17", &args);
+        let plan = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{out:?}");
+        let mut steps = plan.lines();
+        for action in [
+            "[planned] Annotated tag v0.1.0",
+            "[done] Annotated tag lib-v0.1.0",
+            "[planned] Package lib@",
+            "[planned] Package cli@",
+            "[planned] Send notification to team",
+        ] {
+            assert!(
+                steps.any(|step| step.starts_with(action)),
+                "{action}: {plan}"
+            );
+        }
+        assert!(!plan.contains("Forge release"));
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("slack-messages").exists());
+
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "components.lib.draft = true");
+        let out = publish_with(&repo, &path, "17", &args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).lines().any(|line| line.starts_with("[blocked]") && line.contains("drafts or attachments")));
+    }
+
+    #[test]
+    fn bitbucket_tags_the_verified_merge_and_announces_after_registry_completion() {
+        for interrupted in [false, true] {
+            let (repo, path, pull) = merged_packages(
+                MergeMethod::Squash,
+                "release-comments = true\nnotifications = { team = 'slack' }\npublish = { cli = 'npm', lib = 'npm' }",
+            );
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            notification_fixtures(&repo, &[("slack", 200)]);
+            let run = |resend| {
+                let mut args = vec!["--forge", "bitbucket", "--json"];
+                if resend {
+                    args.extend(["--resend", "team"]);
+                }
+                publish_with(&repo, &path, "17", &args)
+            };
+            if !interrupted {
+                repo.git(&[
+                    "tag",
+                    "-a",
+                    "lib-v0.1.0",
+                    "-m",
+                    "lib-v0.1.0",
+                    pull["merge_commit_sha"].as_str().unwrap(),
+                ]);
+            }
+            let log = repo.0.join("slack-messages");
+            if interrupted {
+                fs::write(repo.0.join("fail-cli"), "").unwrap();
+                assert!(!run(false).status.success());
+                assert!(!run(true).status.success());
+                assert!(!log.exists());
+                fs::remove_file(repo.0.join("fail-cli")).unwrap();
+            }
+            let out = run(false);
+            assert!(out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("Release comments require GitHub or GitLab"),
+                "{out:?}"
+            );
+            let tags = repo.git(&["show-ref", "--tags"]);
+            for tag in ["v0.1.0", "lib-v0.1.0"] {
+                assert_eq!(repo.git(&["cat-file", "-t", tag]), "tag");
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                    pull["merge_commit_sha"]
+                );
+            }
+            assert!(run(false).status.success());
+            assert_eq!(repo.git(&["show-ref", "--tags"]), tags);
+            assert_eq!(
+                fs::read_to_string(repo.0.join("uploads")).unwrap(),
+                "lib\ncli\n"
+            );
+            if interrupted {
+                assert!(!log.exists());
+                assert!(run(true).status.success());
+            }
+            let messages = fs::read_to_string(log).unwrap();
+            assert_eq!(messages.lines().count(), 1);
+            let commit = pull["merge_commit_sha"].as_str().unwrap();
+            assert!(messages.contains(&format!(
+                "https://bitbucket.org/org/repo/src/{commit}/NEWS.md"
+            )));
+        }
+    }
+
+    #[test]
+    fn bitbucket_rejects_drafts_and_attachments_before_tagging() {
+        for settings in [
+            "components.lib.draft = true",
+            "attachments = { lib = ['manual.txt'] }",
+        ] {
+            let (repo, path, _) = merged_packages(MergeMethod::MergeCommit, settings);
+            let out = publish_with(&repo, &path, "17", &["--forge", "bitbucket"]);
+            assert!(!out.status.success());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("drafts or attachments"),
+                "{out:?}"
+            );
+            assert!(repo.git(&["tag", "--list"]).is_empty());
+        }
     }
 
     #[test]

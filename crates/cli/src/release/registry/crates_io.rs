@@ -49,7 +49,12 @@ pub(super) fn check_existing_package(pkg: &Package) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(), Diagnostic> {
+pub(super) fn publish(
+    pkg: &Package,
+    dir: &Path,
+    artifacts: &Path,
+    create: bool,
+) -> Result<(), Diagnostic> {
     let name = &pkg.name;
     let version = pkg.version.as_str();
     validate(pkg)?;
@@ -81,6 +86,7 @@ pub(super) fn publish(pkg: &Package, dir: &Path, artifacts: &Path) -> Result<(),
         .ok_or_else(|| pkg.error("Cannot checksum the packaged crate."))?;
     pkg.reconcile(
         checksum,
+        create,
         || lookup(pkg),
         || {
             let mut upload = cargo("publish");
