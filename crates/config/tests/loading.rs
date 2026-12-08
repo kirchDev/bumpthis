@@ -1130,6 +1130,63 @@ fn repository_plugin_uses_the_configuration_revision() {
 }
 
 #[test]
+fn rejects_a_plugin_edit_that_reads_back_as_the_wrong_version() {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    let repo = Repository::new();
+    // Return the old version on every read, even after supplying replacement content.
+    let read = r#"{"protocol":1,"output":{"version":"1.0.0"}}"#;
+    let update = r#"{"protocol":1,"output":{"content":"unchanged"}}"#;
+    let wasm = wat::parse_str(format!(
+        r#"(module
+        (memory (export "memory") 1)
+        (func (export "alloc") (param i32) (result i32) i32.const 0)
+        (data (i32.const 1024) {read:?})
+        (data (i32.const 2048) {update:?})
+        (func (export "run") (param i32 i32) (result i64)
+          ;; The update request includes current_version and new_version.
+          local.get 1 i32.const 110 i32.gt_u
+          if (result i64) i64.const {updated} else i64.const {version} end))"#,
+        updated = (2048u64 << 32) + update.len() as u64,
+        version = (1024u64 << 32) + read.len() as u64
+    ))
+    .unwrap();
+    let pin = hex::encode(Sha256::digest(&wasm));
+    fs::write(repo.0.join("wrong.wasm"), wasm).unwrap();
+    fs::write(repo.0.join("EDITION"), "original").unwrap();
+    fs::write(repo.0.join("bumpthis.toml"), format!(
+        "version-files=[{{path='EDITION',updater='plugin',key='wrong'}}]\n[plugins.wrong]\nkind='version-file'\npath='wrong.wasm'\nsha256='{pin}'"
+    )).unwrap();
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "fixture"]);
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    let config = bumpthis_config::load_at_revision(&repo.0, &parent).unwrap();
+    // Publication checks the merged file with the module from the trusted parent.
+    fs::write(repo.0.join("wrong.wasm"), b"replacement").unwrap();
+    repo.git(&["commit", "-qam", "replace module"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut edits = BTreeMap::new();
+    let error = bumpthis_config::version_files::plan_release_version_files(
+        &repo.0,
+        &head,
+        &parent,
+        &config,
+        &[(".".into(), "2.0.0")].into(),
+        &mut BTreeMap::new(),
+        &mut edits,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("Plugin wrong returned content with version 1.0.0, expected 2.0.0"),
+        "{error:?}"
+    );
+    assert!(edits.is_empty());
+}
+
+#[test]
 fn wasm_source_size_is_checked_before_its_pin() {
     let repo = Repository::new();
     let file = fs::File::create(repo.0.join("rules.wasm")).unwrap();

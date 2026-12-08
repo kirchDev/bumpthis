@@ -32,6 +32,7 @@ pub struct VersionFile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Updater {
+    Plugin,
     HelmAppVersion,
     Citation,
     Codemeta,
@@ -264,11 +265,13 @@ pub enum NotificationService {
 }
 
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Registry {
     CratesIo,
     Npm,
+    #[serde(untagged)]
+    Plugin(#[cfg_attr(test, schemars(regex(pattern = "^plugin:.+$")))] String),
 }
 
 #[derive(Clone, Debug)]
@@ -908,7 +911,19 @@ impl Settings {
                 }
             }
         }
-        for name in config.publish.keys() {
+        for (name, registry) in &config.publish {
+            if let Registry::Plugin(target) = registry
+                && !target
+                    .strip_prefix("plugin:")
+                    .and_then(|id| config.plugins.get(id))
+                    .is_some_and(|p| p.kind == crate::plugins::PluginKind::Registry)
+            {
+                return Err(Diagnostic::new(
+                    "config.invalid_setting",
+                    format!("Invalid registry target '{target}' for '{name}'."),
+                    "Choose crates-io, npm or plugin:<name> for a declared registry plugin.",
+                ));
+            }
             if !(config.components.contains_key(name)
                 || name == "." && config.components.is_empty())
             {

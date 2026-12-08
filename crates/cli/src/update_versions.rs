@@ -7,6 +7,9 @@ use std::{
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Check the planned edit and list its files.
+    #[arg(long)]
+    dry_run: bool,
     /// Repository to edit.
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -107,13 +110,22 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         &mut sources,
         &mut edits,
     )?;
-    stage_edits(&root, &head, &sources, &edits)?;
+    if args.dry_run {
+        bumpthis_git::check_edits(&root, &head, &sources, &edits)?;
+    } else {
+        stage_edits(&root, &head, &sources, &edits)?;
+    }
     let files: Vec<_> = edits.keys().collect();
     if json {
         crate::output::success("update-versions", serde_json::json!({"files":files}));
     } else {
+        let action = if args.dry_run {
+            "Would stage"
+        } else {
+            "Staged"
+        };
         for file in files {
-            println!("Staged {file}");
+            println!("{action} {file}");
         }
     }
     Ok(())
