@@ -100,20 +100,18 @@ impl GitLab {
             let transfer = |path: &Path, upload| {
                 transfer::file(&self.api, transfer::Format::GitLab, &url, path, upload).map(|_| ())
             };
-            match transfer(&readback, false) {
-                Err(Error::Http(404))
-                    if existing.is_none() && mode != PublicationMode::VerifyOnly =>
-                {
-                    let result = transfer(
-                        local
-                            .as_deref()
-                            .ok_or(Error::Invalid("Missing package input"))?,
-                        true,
-                    );
-                    transfer(&readback, false).map_err(|e| result.err().unwrap_or(e))?;
-                }
-                result => result?,
-            }
+            let upload = || {
+                transfer(
+                    local
+                        .as_deref()
+                        .ok_or(Error::Invalid("Missing package input"))?,
+                    true,
+                )
+            };
+            transfer::stage_file(
+                || transfer(&readback, false),
+                (existing.is_none() && mode != PublicationMode::VerifyOnly).then_some(upload),
+            )?;
             if artifact_sha256(&readback)? != digest {
                 return Err(Error::Invalid(
                     "GitLab package attachment has conflicting content",

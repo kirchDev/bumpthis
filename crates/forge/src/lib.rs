@@ -72,7 +72,8 @@ mod http;
 mod managed;
 mod push;
 pub use managed::{
-    GitRemote, Instructions, IntegratedRelease, PreviewCheckout, ReleaseEdits, ReleaseSnapshot,
+    GitRemote, Instructions, IntegratedRelease, PendingDirect, PreviewCheckout, ReleaseEdits,
+    ReleaseSnapshot,
 };
 mod publication;
 pub use publication::{
@@ -269,7 +270,9 @@ pub trait ReleasePulls: Forge {
         Err(Error::Unsupported(Capability::ReleaseLookup))
     }
     fn release_comments(&self) -> Result<ReleaseComments<'_>, Error> {
-        Err(Error::Invalid("Release comments require GitHub or GitLab"))
+        Err(Error::Invalid(
+            "Release comments require GitHub, GitLab or Bitbucket Cloud",
+        ))
     }
     fn discussion(&self, _number: u64) -> Result<Discussion<'_>, Error> {
         Err(Error::Unsupported(Capability::PullRequestMetadata))

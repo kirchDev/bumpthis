@@ -86,7 +86,9 @@ pub(super) fn reconcile(
         .flatten();
     let drafts = (publication.draft
         || artifacts.is_some()
-        || (!publication.attachments.is_empty() && registry.is_none()))
+        || (!publication.attachments.is_empty()
+            && registry.is_none()
+            && client.bitbucket_cloud().is_none()))
     .then(|| client.drafts())
     .transpose()
     .map_err(forge_error)?;
@@ -95,6 +97,28 @@ pub(super) fn reconcile(
         .then(|| setting("BUMPTHIS_OPENPGP_FINGERPRINT"))
         .transpose()?;
     if let Some(cloud) = client.bitbucket_cloud() {
+        let mut attachment_urls = Vec::new();
+        if !publication.attachments.is_empty() {
+            let tagged = repo.inspect_annotated_tag(tag).map_err(forge_error)?;
+            let inputs = (mode == PublicationMode::Publish).then(|| input_dir(repo));
+            let readback = repo.path().join(".git/download-readback");
+            for name in &publication.attachments {
+                let local = inputs.as_ref().map(|dir| dir.join(name));
+                if !cloud
+                    .reconcile_download(
+                        tag,
+                        name,
+                        local.as_deref(),
+                        &readback,
+                        inputs.is_some() && !tagged,
+                    )
+                    .map_err(forge_error)?
+                {
+                    return Err(error(format!("Bitbucket download '{name}' is missing.")));
+                }
+                attachment_urls.push(cloud.download_url(tag, name));
+            }
+        }
         let created = client
             .git_remote()
             .map_err(forge_error)?
@@ -102,6 +126,7 @@ pub(super) fn reconcile(
             .map_err(forge_error)?;
         return Ok(ConfirmedRelease {
             draft: false,
+            attachment_urls,
             notes_url: Some(cloud.changelog_url(&repo.commit, &section.path)),
             created,
         });
