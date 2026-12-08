@@ -21,8 +21,8 @@ jobs:
         run: cargo test --locked --release --target $env:TARGET -p bumpthis --test update_versions nested_poetry_lock
       - name: Cache dependencies for the offline workspace rehearsal
         run: cargo fetch --locked --target $env:TARGET
-      - name: Test release workflows against local fixtures
-        run: cargo test --locked --release --target $env:TARGET -p bumpthis --test release_pr
+      - name: Test all commands against local fixtures
+        run: cargo test --locked --release --target $env:TARGET -p bumpthis --no-fail-fast
       - name: Package the tested executable
         shell: bash
         run: /usr/bin/tar --mtime=@0 --owner=0 --group=0 -czf "bumpthis-$TARGET.tar.gz" -C "target/$TARGET/release" bumpthis.exe
