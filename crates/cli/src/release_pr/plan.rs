@@ -279,7 +279,7 @@ pub(super) fn edits(
             snapshot,
             path,
             accepted.get(&name).copied(),
-            version.as_str(),
+            &name,
             &prediction,
             &mut section,
         )?;

@@ -61,22 +61,12 @@ impl Summaries {
         snapshot: &ReleaseSnapshot,
         path: &str,
         preview: Option<&str>,
-        version: &str,
+        component: &str,
         prediction: &crate::prediction::Prediction,
         markdown: &mut String,
     ) -> Result<(), Diagnostic> {
-        let notes_len = markdown.len();
-        if let Some(api) = &prediction.api_evidence {
-            markdown.push_str(&format!("\n{api}\n"));
-        }
-        // A new acceptance was reviewed against the changelog preview. A frozen
-        // acceptance was reviewed and stored with the release's API evidence.
-        let expected = if preview.is_some() {
-            &markdown[..notes_len]
-        } else {
-            markdown.as_str()
-        };
-        let (heading, entries) = expected.split_once('\n').expect("dated release heading");
+        let version = prediction.version_text().expect("pending release");
+        let (heading, entries) = markdown.split_once('\n').expect("dated release heading");
         let text = if let Some(preview) = preview {
             let matches_version =
                 |heading: &str| match prediction.changelog.changelog_date_format.as_deref() {
@@ -107,6 +97,16 @@ impl Summaries {
             let frozen = read(previous.as_str())?;
             let old = read(&format!("{}^", previous.as_str()))?;
             let (release, _) = heading.rsplit_once(" (").expect("dated release heading");
+            // The previous managed commit identifies the exact evidence appended
+            // after this component's reviewed entries.
+            let evidence = snapshot
+                .instructions
+                .api_checks
+                .get(component)
+                .and_then(|record| {
+                    record.strip_prefix(&format!("Prepared {component} {version}. "))
+                })
+                .map(|api| format!("\n{api}"));
             frozen
                 .strip_suffix(&old)
                 .unwrap_or("")
@@ -119,13 +119,21 @@ impl Summaries {
                     if Some(name) != release.strip_prefix("# ") {
                         return None;
                     }
-                    summary::matching_paragraph(body, entries).map(str::to_owned)
+                    let body = body.trim_end_matches('\n');
+                    let entries_with_summary = evidence
+                        .as_deref()
+                        .and_then(|suffix| body.strip_suffix(suffix))
+                        .unwrap_or(body);
+                    summary::matching_paragraph(entries_with_summary, entries).map(str::to_owned)
                 })
         } else {
             None
         };
         if let Some(text) = text {
             summary::insert(markdown, &text);
+        }
+        if let Some(api) = &prediction.api_evidence {
+            markdown.push_str(&format!("\n{api}\n"));
         }
         Ok(())
     }

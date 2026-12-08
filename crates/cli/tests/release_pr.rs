@@ -158,6 +158,53 @@ mod lifecycle {
     }
 
     #[test]
+    fn docs_only_refresh_retains_summary_and_updates_api_evidence() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum=true").unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join("src")).unwrap();
+        fs::write(repo.0.join("src/lib.rs"), "pub fn widget() {}").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure widget");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("feat: introduce filters");
+        let before = repo.git(&["rev-parse", "HEAD"]);
+        let path = mock_forge(&repo);
+        executable(&repo, "cargo-semver-checks", "#!/bin/sh\nexit 0\n");
+        let preview = String::from_utf8(repo.run("changelog", &[]).stdout).unwrap();
+        let marker = "> **Generated summary:** Filter the result list.";
+        fs::write(
+            repo.0.join("accepted.md"),
+            preview.replacen('\n', &format!("\n\n{marker}\n"), 1),
+        )
+        .unwrap();
+        let initial = release_with(&repo, &path, &["--accept-summary", "accepted.md"]);
+        assert!(initial.status.success(), "{initial:?}");
+        let notes = || repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"]);
+        let body = || fs::read_to_string(repo.0.join("pull-body")).unwrap();
+        let original = [notes(), body()];
+        for text in &original {
+            assert!(
+                text.contains("1.1.0") && text.contains(marker) && text.contains(&before),
+                "{text}"
+            );
+        }
+        fs::write(repo.0.join("README.md"), "Contributor guide").unwrap();
+        repo.git(&["add", "README.md"]);
+        repo.commit("docs: update contributor guide");
+        let after = repo.git(&["rev-parse", "HEAD"]);
+        let refreshed = release(&repo, &path);
+        assert!(refreshed.status.success(), "{refreshed:?}");
+        for (old, new) in original.iter().zip([notes(), body()]) {
+            assert_eq!(new, old.replace(&before, &after));
+        }
+    }
+
+    #[test]
     fn checked_candidate_keeps_accepted_summary_and_promotes_api_evidence_after_squash() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(repo.0.join("bumpthis.toml"), "api-minimum=true").unwrap();
