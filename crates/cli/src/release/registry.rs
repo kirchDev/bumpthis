@@ -1,5 +1,6 @@
 mod crates_io;
 mod npm;
+mod trusted;
 
 use crate::release_pr::forge_error;
 use bumpthis_config::{Config, Registry, dependencies_at_revision, version_files::package_name};
@@ -21,6 +22,7 @@ enum Destination {
 pub(super) struct Package {
     dir: PathBuf,
     registry: Destination,
+    oidc: bool,
     name: String,
     version: ReleaseVersion,
 }
@@ -65,12 +67,15 @@ pub(super) fn plan(
         let name = package_name(&manifest, source)?;
         let registry = match registry {
             Registry::CratesIo => Destination::CratesIo,
-            Registry::Npm => Destination::Npm(npm::registry_args(&name, source)),
+            Registry::Npm => {
+                Destination::Npm(npm::registry_args(&name, source, config.trusted_publishing))
+            }
         };
         ordered.push(Package {
             dir: Path::new(&manifest).parent().unwrap().to_owned(),
             registry,
             name,
+            oidc: config.trusted_publishing,
             version,
         });
     }
