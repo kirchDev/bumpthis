@@ -143,15 +143,16 @@ impl<'a> Drafts<'a> {
                 return Err(Error::Invalid("Published release is missing"));
             }
             None => {
-                let created = self.api.request::<Value>("POST", "/releases", Some(&json!({
+                let created = self.api.request::<DraftRelease>("POST", "/releases", Some(&json!({
                     "tag_name": tag.as_str(), "target_commitish": target.as_str(), "name": text.title,
                     "body": text.body, "prerelease": prerelease, "draft": true
                 })));
-                lookup()?.ok_or_else(|| {
-                    created
-                        .err()
-                        .unwrap_or(Error::Invalid("Draft release is missing"))
-                })?
+                // The list can lag behind the create response. It still reveals a
+                // lost response or a second draft from a concurrent publisher.
+                match lookup()? {
+                    Some(record) => record,
+                    None => created?,
+                }
             }
         };
         if release.tag_name != tag.as_str()

@@ -1350,6 +1350,27 @@ notifications = { team = "slack" }"#,
     }
 
     #[test]
+    fn publishes_when_lookups_lag_behind_the_create_response() {
+        for draft in [false, true] {
+            let settings = format!("draft = {draft}");
+            let (repo, path, _) = merged_packages(MergeMethod::MergeCommit, &settings);
+            fs::create_dir(repo.0.join("read-lag")).unwrap();
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            for tag in ["v0.1.0", "lib-v0.1.0"] {
+                let record = format!("release-{tag}");
+                assert!(repo.0.join("read-lag").join(&record).exists(), "{tag}");
+                let record: Value =
+                    serde_json::from_slice(&fs::read(repo.0.join(record)).unwrap()).unwrap();
+                assert_eq!(record["draft"].as_bool().unwrap_or_default(), draft);
+            }
+            let writes = fs::read(repo.0.join("writes")).unwrap();
+            assert!(publish(&repo, &path).status.success());
+            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        }
+    }
+
+    #[test]
     fn skipped_announcement_explains_recovery_after_a_lost_create_response() {
         let (repo, path, _) = merged_packages(
             MergeMethod::FastForward,

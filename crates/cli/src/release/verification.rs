@@ -195,7 +195,17 @@ impl Evidence<'_> {
 
     fn upload_and_read(&self, name: &str, src: &Path, dest: &Path) -> Result<(), Diagnostic> {
         let result = self.drafts.upload(&self.release, name, src);
-        if !self.download(name, dest)? {
+        // The asset list can lag behind a successful upload.
+        let delays: &[u64] = if result.is_ok() { &[1, 2, 4] } else { &[] };
+        let mut found = self.download(name, dest)?;
+        for delay in delays {
+            if found {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(*delay));
+            found = self.download(name, dest)?;
+        }
+        if !found {
             result.map_err(forge_error)?;
             return Err(error(format!("Uploaded asset '{name}' is missing.")));
         }
