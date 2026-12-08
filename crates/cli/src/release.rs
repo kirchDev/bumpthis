@@ -1,4 +1,5 @@
 mod notifications;
+pub(crate) mod preview;
 pub(crate) mod promotion;
 mod registry;
 mod verification;
@@ -364,7 +365,7 @@ fn publications(
         .collect();
     let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
     version_files::verify_versions(&sources, &targets)?;
-    let packages = registry::plan(snapshot, &config, packages, &sources)?;
+    let packages = registry::plan(root, snapshot.commit.as_str(), &config, packages, &sources)?;
     Ok(Publications {
         verification: config.verification,
         releases,
@@ -393,8 +394,9 @@ pub fn run(
     if !json {
         notifications.print();
     }
-    if release.resend.is_empty() {
-        registry::publish(&release.repo, &release.packages).inspect_err(|_| {
+    if release.resend.is_empty() && !release.packages.is_empty() {
+        release.repo.checkout().map_err(forge_error)?;
+        registry::publish(release.repo.path(), &release.packages).inspect_err(|_| {
             if json {
                 notifications.print();
             }

@@ -36,7 +36,8 @@ if url == "https://crates.io/api/v1/crates/fixture-crate":
     print(404 if (root / "first-publication").exists() else 200, end="")
     sys.exit(0)
 if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("https://crates.io/"):
-    assert sys.argv[sys.argv.index("--url") + 1] == "https://crates.io/api/v1/crates/fixture-crate/0.1.0"
+    version = (root / "preview-version").read_text() if (root / "preview-version").exists() else "0.1.0"
+    assert url == f"https://crates.io/api/v1/crates/fixture-crate/{version}"
     record = root / "crate-record"
     print(record.read_text() if record.exists() else "{}")
     print(200 if record.exists() else 404, end="")

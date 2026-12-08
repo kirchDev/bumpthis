@@ -124,6 +124,9 @@ fn requirement(
     new: &ReleaseVersion,
 ) -> Result<()> {
     let requirement = &value[prefix_len..];
+    if new.preview_channel().is_some() {
+        return edit.replace(token, value, prefix_len..value.len(), &format!("={new}"));
+    }
     if requirement == "*" {
         return Ok(());
     }
@@ -230,7 +233,7 @@ impl<'s> Document<'s> {
         shared: Option<&ReleaseVersion>,
     ) -> Result<()> {
         match self {
-            Self::Npm(p) => p.edit(edit, version, versions),
+            Self::Npm(p) => p.edit(path, edit, version, versions),
             Self::Cargo(t) => {
                 if let Some(new) = version
                     && !cargo::inherits(t)

@@ -45,7 +45,10 @@ def record_path(name, version):
 if args[0] == "pack":
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     verified = [json.loads(p.read_text())["merge_commit_sha"] for p in (root / "pull.json", root / "promotion.json") if p.exists()]
-    assert revision in verified
+    if (root / "preview-source").exists():
+        assert subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip() == (root / "preview-source").read_text()
+    else:
+        assert revision in verified
     data = Path("package.json").read_bytes()
     package = json.loads(data)
     filename = package["name"] + "-" + package["version"] + ".tgz"
@@ -54,6 +57,9 @@ if args[0] == "pack":
 elif args[0] == "view":
     assert trusted or "--registry=https://registry.invalid/" in args
     name, version = args[1].rsplit("@", 1)
+    if version in ("nightly", "snapshot") and (root / ("tag-" + name + "-" + version)).exists():
+        print(json.dumps((root / ("tag-" + name + "-" + version)).read_text()))
+        sys.exit(0)
     record = record_path(name, version)
     if not record.exists():
         print('{"error":{"code":"E404"}}')
@@ -64,7 +70,11 @@ elif args[0] == "publish":
     blob = next(Path(arg) for arg in args if arg.endswith(".tgz")).read_bytes()
     pkg = json.loads(blob)
     name = pkg["name"]
-    if pkg["version"] == "0.1.0-rc.1":
+    if (root / "preview-source").exists():
+        channel = pkg["version"].split("-")[1].split(".")[0]
+        assert "--tag=" + channel in args
+        (root / ("tag-" + name + "-" + channel)).write_text(pkg["version"])
+    elif pkg["version"] == "0.1.0-rc.1":
         assert "--tag=rc" in args
     else:
         assert pkg["version"] == "0.1.0" and "--tag=rc" not in args
