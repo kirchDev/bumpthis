@@ -436,3 +436,53 @@ fn blocked_developer_cannot_issue_commands() {
         );
     }
 }
+
+#[test]
+fn release_comments_follow_the_latest_local_issue_closure() {
+    let lab = server(vec![
+        get(
+            &format!("/repository/commits/{SHA}/merge_requests?per_page=100&page=1"),
+            200,
+            json!([mr()]),
+        ),
+        get("/merge_requests/17", 200, json!({"id": 100})),
+        get(
+            "/merge_requests/17/closes_issues?per_page=100&page=1",
+            200,
+            json!([
+                {"state":"closed","project_id":23,"iid":3},
+                {"state":"closed","project_id":99,"iid":3},
+                {"state":"closed","project_id":23,"iid":5},
+                {"state":"closed","project_id":23,"iid":4}
+            ]),
+        ),
+        get(
+            "/issues/3/resource_state_events?per_page=100&page=1",
+            200,
+            json!([{"id":10,"state":"closed","source_merge_request_id":100}]),
+        ),
+        get(
+            "/issues/5/resource_state_events?per_page=100&page=1",
+            503,
+            json!({}),
+        ),
+        get(
+            "/issues/4/resource_state_events?per_page=100&page=1",
+            200,
+            json!([
+                {"id":10,"state":"closed","source_merge_request_id":100},
+                {"id":12,"state":"closed","source_merge_request_id":null}
+            ]),
+        ),
+    ]);
+    let comments = crate::ReleaseComments::GitLab(&lab, 23);
+    assert_eq!(
+        comments.pull(&ObjectId::new(SHA).unwrap()).unwrap(),
+        Some(17)
+    );
+    let mut closures = Vec::new();
+    comments
+        .visit_closed_issues(17, |issue, closed| closures.push((issue, closed.ok())))
+        .unwrap();
+    assert_eq!(closures, [(3, Some(true)), (5, None), (4, Some(false))]);
+}

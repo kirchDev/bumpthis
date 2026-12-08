@@ -40,7 +40,10 @@ impl Discussion<'_> {
     }
 
     pub fn comments(&self) -> Result<Vec<Comment>, Error> {
-        let path = self.path();
+        self.comments_at(&self.path())
+    }
+
+    pub(crate) fn comments_at(&self, path: &str) -> Result<Vec<Comment>, Error> {
         let mut comments = Vec::new();
         let collection = format!("{}{path}?", self.api.endpoint);
         let mut next = None;
@@ -167,6 +170,20 @@ impl Discussion<'_> {
         })
     }
 
+    pub(crate) fn graphql(&self, payload: &Value) -> Result<Value, Error> {
+        let base = self
+            .api
+            .endpoint
+            .strip_suffix(&format!("/repos/{}", self.project))
+            .ok_or(Error::InvalidResponse)?;
+        let url = format!("{}/graphql", base.strip_suffix("/v3").unwrap_or(base));
+        let result: Value = self.api.request_url("POST", &url, Some(payload))?;
+        if result.get("errors").is_some() {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(result)
+    }
+
     /// Return the authenticated account in the same form as Comment::author.
     pub fn runner(&self) -> Result<String, Error> {
         let collection = match self.service {
@@ -181,12 +198,7 @@ impl Discussion<'_> {
             .ok_or(Error::InvalidResponse)?;
         if matches!(self.service, Service::Github) {
             // The REST /user endpoint requires a user token. Actions uses an installation token.
-            let graphql = format!("{}/graphql", base.strip_suffix("/v3").unwrap_or(base));
-            let viewer: Value = self.api.request_url(
-                "POST",
-                &graphql,
-                Some(&json!({"query":"{ viewer { login } }"})),
-            )?;
+            let viewer = self.graphql(&json!({"query":"{ viewer { login } }"}))?;
             return string(&viewer["data"]["viewer"]["login"]).map(str::to_owned);
         }
         let viewer: Value = self.api.request_url("GET", &format!("{base}/user"), None)?;
@@ -201,13 +213,16 @@ impl Discussion<'_> {
     }
 
     pub fn reply(&self, body: &str) -> Result<(), Error> {
+        self.reply_at(&self.path(), body)
+    }
+
+    pub(crate) fn reply_at(&self, path: &str, body: &str) -> Result<(), Error> {
         let payload = if matches!(self.service, Service::Bitbucket) {
             json!({"content":{"raw":body}})
         } else {
             json!({"body":body})
         };
-        self.api
-            .request::<Value>("POST", &self.path(), Some(&payload))?;
+        self.api.request::<Value>("POST", path, Some(&payload))?;
         Ok(())
     }
 }

@@ -1,3 +1,4 @@
+mod comments;
 mod notifications;
 pub(crate) mod preview;
 pub(crate) mod promotion;
@@ -209,6 +210,7 @@ impl Publication {
 }
 
 struct Publications {
+    release_comments: bool,
     verification: bumpthis_config::Verification,
     notifications: notifications::Targets,
     releases: Vec<Publication>,
@@ -367,6 +369,7 @@ fn publications(
     version_files::verify_versions(&sources, &targets)?;
     let packages = registry::plan(root, snapshot.commit.as_str(), &config, packages, &sources)?;
     Ok(Publications {
+        release_comments: config.release_comments,
         verification: config.verification,
         releases,
         packages,
@@ -390,7 +393,7 @@ pub fn run(
     let client = args.connection.client().map_err(forge_error)?;
     let release =
         VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote, args.resend)?;
-    let notifications = release.publish_forge(client.as_ref())?;
+    let (notifications, urls) = release.publish_forge(client.as_ref())?;
     if !json {
         notifications.print();
     }
@@ -401,6 +404,7 @@ pub fn run(
                 notifications.print();
             }
         })?;
+        release.comment(client.as_ref(), &urls);
     }
     let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
     let commit = release.repo.commit.as_str();
@@ -423,6 +427,9 @@ pub fn run(
 }
 
 pub(crate) struct VerifiedRelease {
+    release_comments: bool,
+    number: u64,
+    base: Branch,
     verification: bumpthis_config::Verification,
     pub notifications: notifications::Targets,
     resend: Vec<String>,
@@ -454,6 +461,7 @@ impl VerifiedRelease {
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
         let Publications {
+            release_comments,
             verification,
             releases,
             packages,
@@ -461,6 +469,9 @@ impl VerifiedRelease {
         } = publications(client, &repo)?;
         promotion::verify(client, base, &repo, promote, &releases[0].section.date)?;
         Ok(Self {
+            release_comments,
+            number,
+            base: base.clone(),
             repo,
             head: pull.head,
             verification,
@@ -469,6 +480,10 @@ impl VerifiedRelease {
             releases,
             packages,
         })
+    }
+
+    pub fn has_packages(&self) -> bool {
+        !self.packages.is_empty()
     }
 
     pub fn tags(&self) -> impl Iterator<Item = &Tag> {
@@ -481,10 +496,23 @@ impl VerifiedRelease {
             && self.releases == other.releases
     }
 
+    pub fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
+        if self.release_comments
+            && urls.len() == self.releases.len()
+            && self
+                .releases
+                .iter()
+                .all(|p| p.section.version.candidate_base().is_none())
+            && let Err(error) = comments::run(self, client, urls)
+        {
+            eprintln!("Release comments: {error}");
+        }
+    }
+
     pub fn publish_forge(
         &self,
         client: &dyn ReleasePulls,
-    ) -> Result<notifications::Report, Diagnostic> {
+    ) -> Result<(notifications::Report, Vec<Option<String>>), Diagnostic> {
         let mode = if self.resend.is_empty() {
             PublicationMode::Publish
         } else {
@@ -531,10 +559,10 @@ impl VerifiedRelease {
                 records.push((&publication.tag, record));
             }
         }
-        Ok(notifications::dispatch(
-            &self.notifications,
-            &records,
-            &self.resend,
+        let urls = records.iter().map(|(_, r)| r.notes_url.clone()).collect();
+        Ok((
+            notifications::dispatch(&self.notifications, &records, &self.resend),
+            urls,
         ))
     }
 }

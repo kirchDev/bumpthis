@@ -1,0 +1,118 @@
+//! Resolve all component memberships before adding the first comment.
+use super::{VerifiedRelease, invalid};
+use crate::{release_pr::forge_error, repository::component_history};
+use bumpthis_core::Diagnostic;
+use bumpthis_forge::{ObjectId, ReleasePulls, ReleasedItem};
+use bumpthis_git::{StableVersion, TagFormat, read_release_state_in_line};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn run(
+    release: &VerifiedRelease,
+    client: &dyn ReleasePulls,
+    urls: &[Option<String>],
+) -> Result<(), Diagnostic> {
+    let forge = client.release_comments().map_err(forge_error)?;
+    let runner = forge.runner().map_err(forge_error)?;
+    let root = release.repo.path();
+    release
+        .repo
+        .select_integration_parent()
+        .map_err(forge_error)?;
+    let config = bumpthis_config::load_at_revision(root, release.repo.parent.as_str())?;
+    let line = config.branch_line(release.base.as_str())?;
+    let mut history = (!config.components.is_empty())
+        .then(|| component_history(root, &config))
+        .transpose()?;
+    let mut commits = BTreeMap::<String, BTreeSet<String>>::new();
+    for (publication, url) in release.releases.iter().zip(urls) {
+        let url = url
+            .as_deref()
+            .filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "Missing release link for {}.",
+                    publication.tag.as_str()
+                ))
+            })?;
+        let name = &publication.name;
+        let version = publication.section.version.as_str();
+        let label = if name == "." {
+            format!("v{version}")
+        } else {
+            format!("{name} v{version}")
+        };
+        let entry = format!("{label} — {url}");
+        let component = config.components.get(name);
+        let state = match (component, &mut history) {
+            (Some(settings), Some(history)) => {
+                let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
+                history.read_in_line(&format, &settings.path, line)?
+            }
+            _ => {
+                let format = TagFormat::for_component(None, Some(&config.tag_template))?;
+                read_release_state_in_line(root, &format, line)?
+            }
+        };
+        let stage = StableVersion::parse(state.current_version())
+            .expect("validated version")
+            .stage();
+        for change in state
+            .bump(stage, config.rules_for(component))
+            .release_commits()
+        {
+            commits
+                .entry(change.id.clone())
+                .or_default()
+                .insert(entry.clone());
+        }
+    }
+    let mut pulls = BTreeMap::<u64, BTreeSet<String>>::new();
+    for (id, entries) in commits {
+        let pull = match forge.pull(&ObjectId::new(&id).map_err(forge_error)?) {
+            Ok(pull) => pull,
+            Err(error) => {
+                eprintln!(
+                    "Release comments deferred: cannot resolve pull request for commit {id}: {error}"
+                );
+                return Ok(());
+            }
+        };
+        if let Some(number) = pull
+            && number != release.number
+            && Some(number) != release.repo.promotion
+        {
+            pulls.entry(number).or_default().extend(entries);
+        }
+    }
+    let mut items = BTreeMap::<ReleasedItem, BTreeSet<String>>::new();
+    for (pull, entries) in pulls {
+        let closures = forge.visit_closed_issues(pull, |issue, closed| match closed {
+            Ok(true) => {
+                items.entry(ReleasedItem::Issue(issue)).or_default().extend(entries.iter().cloned());
+            }
+            Ok(false) => {}
+            Err(error) => eprintln!("Release comments: cannot confirm that pull request #{pull} closed issue #{issue}: {error}"),
+        });
+        if let Err(error) = closures {
+            eprintln!(
+                "Release comments: cannot confirm issues closed by pull request #{pull}: {error}"
+            );
+        }
+        items.insert(ReleasedItem::Pull(pull), entries);
+    }
+    let marker = format!("<!-- bumpthis:release:{} -->", release.repo.commit.as_str());
+    for (item, entries) in items {
+        let message = format!(
+            "Released in:\n\n{}",
+            entries
+                .into_iter()
+                .map(|e| format!("- {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        if let Err(error) = forge.deliver(item, &runner, &marker, &message) {
+            eprintln!("Release comment for {item:?}: delivery unconfirmed ({error}).");
+        }
+    }
+    Ok(())
+}
