@@ -39,6 +39,16 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "changeset" },
+          "data": {
+            "type": "object",
+            "required": ["path"],
+            "properties": { "path": { "type": "string" } }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "pr-preview" },
           "data": {
             "type": "object",

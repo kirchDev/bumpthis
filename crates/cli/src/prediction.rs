@@ -364,7 +364,7 @@ pub(crate) fn change_files(
     path: &Path,
     config: &Config,
     revision: Option<&str>,
-) -> Result<Vec<bumpthis_config::changesets::ChangeFile>, Diagnostic> {
+) -> Result<bumpthis_config::changesets::ChangeHistory, Diagnostic> {
     revision
         .map(|id| bumpthis_config::changesets::read(path, id, config))
         .transpose()
@@ -379,7 +379,7 @@ impl Prediction {
         component: Option<&Component>,
         build: &BuildArgs,
         family: Option<&StableVersion>,
-        files: &[bumpthis_config::changesets::ChangeFile],
+        files: &bumpthis_config::changesets::ChangeHistory,
     ) -> Result<Self, Diagnostic> {
         let mut prediction = Self::from_state(state, config, component, build, family, files)?;
         if build.check_api && component.map_or(config.api_minimum, |c| c.api_minimum) {
@@ -406,7 +406,7 @@ impl Prediction {
         component: Option<&Component>,
         build: &BuildArgs,
         family: Option<&StableVersion>,
-        files: &[bumpthis_config::changesets::ChangeFile],
+        files: &bumpthis_config::changesets::ChangeHistory,
     ) -> Result<Self, Diagnostic> {
         let baseline = family
             .or(state.last_release.as_ref().map(|r| &r.version))

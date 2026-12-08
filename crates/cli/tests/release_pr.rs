@@ -355,17 +355,20 @@ changelog-template = """
         fs::create_dir(repo.0.join(".changeset")).unwrap();
         fs::write(
             repo.0.join(".changeset/widget.md"),
-            "---\n'.': minor\n---\n\nWidget release.\n",
+            "---\n'.': patch\n---\n\nWidget release.\n",
         )
         .unwrap();
         fs::write(
             repo.0.join("package.json"),
-            r#"{"name":"widget","version":"0.0.0"}"#,
+            r#"{"name":"widget","version":"1.0.0"}"#,
         )
         .unwrap();
         fs::write(repo.0.join("bumpthis.toml"), "draft = false\n").unwrap();
-        repo.git(&["add", ".changeset", "package.json", "bumpthis.toml"]);
-        repo.commit("chore: widget");
+        repo.git(&["add", "package.json", "bumpthis.toml"]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.git(&["add", ".changeset"]);
+        repo.commit("feat!: raw");
         let path = mock_forge(&repo);
         executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
         let prepared = release_with(
@@ -376,6 +379,21 @@ changelog-template = """
         assert!(prepared.status.success(), "{prepared:?}");
         merge_prepared(&repo, MergeMethod::Squash);
         assert!(!repo.0.join(".changeset/widget.md").exists());
+        // A merged PR is no longer returned by the forge's open-pull query.
+        fs::remove_file(repo.0.join("promotion-open")).unwrap();
+        let retry = release_with(
+            &repo,
+            &path,
+            &["--github-app-signing", "41898282+github-actions"],
+        );
+        assert!(
+            String::from_utf8_lossy(&retry.stderr).contains("release.unpublished_stable"),
+            "{retry:?}"
+        );
+        assert!(
+            repo.git(&["branch", "--list", "bumpthis/release/main"])
+                .is_empty()
+        );
         for _ in 0..2 {
             let out = publish_with(
                 &repo,
@@ -387,11 +405,62 @@ changelog-template = """
         }
         let notes = fs::read_to_string(repo.0.join("CHANGELOG.md")).unwrap();
         assert_eq!(notes.matches("Widget release.").count(), 1);
-        assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0");
+        assert_eq!(repo.git(&["tag", "--list"]), "v1.0.0\nv1.0.1");
         assert!(
             String::from_utf8(repo.run("next", &[]).stdout)
                 .unwrap()
-                .contains("0.1.1")
+                .contains("1.0.2")
+        );
+    }
+
+    #[test]
+    fn stable_cleanup_keeps_a_new_recipient_on_a_candidate() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "[components.api]\n[components.cli]\n",
+        )
+        .unwrap();
+        for name in ["api", "cli"] {
+            fs::create_dir(repo.0.join(name)).unwrap();
+            fs::write(
+                repo.0.join(name).join("package.json"),
+                json!({"name":name,"version":"1.0.0"}).to_string(),
+            )
+            .unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "api-v1.0.0"]);
+        fs::create_dir(repo.0.join(".changeset")).unwrap();
+        let file = ".changeset/shared.md";
+        fs::write(repo.0.join(file), "---\napi: patch\n---\nShared note.").unwrap();
+        repo.git(&["add", file]);
+        repo.commit("chore: api note");
+        repo.git(&["tag", "cli-v1.0.0"]);
+        fs::write(
+            repo.0.join(file),
+            "---\napi: patch\ncli: minor\n---\nShared note.",
+        )
+        .unwrap();
+        fs::write(repo.0.join("cli/input"), "input").unwrap();
+        repo.git(&["add", file, "cli/input"]);
+        repo.commit("chore: include cli\n\nBumpthis-Prerelease: rc");
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        let managed = "bumpthis/release/main";
+        assert!(
+            repo.git(&["show", &format!("{managed}:api/CHANGELOG.md")])
+                .contains("1.0.1")
+        );
+        assert!(
+            repo.git(&["show", &format!("{managed}:cli/CHANGELOG.md")])
+                .contains("1.1.0-rc.1")
+        );
+        assert_eq!(
+            repo.git(&["ls-tree", "--name-only", managed, "--", file]),
+            file
         );
     }
 
@@ -1759,6 +1828,47 @@ notifications = { team = "slack" }"#,
             "confirmed issue missed: {out:?}"
         );
         assert!(String::from_utf8_lossy(&out.stderr).contains("#24"));
+    }
+
+    #[test]
+    fn change_file_only_release_comments_on_its_pull_and_closed_issue() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "release-comments = true\n[components.api]\n",
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join("api")).unwrap();
+        fs::write(
+            repo.0.join("api/package.json"),
+            r#"{"name":"api","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "api-v1.0.0"]);
+        fs::create_dir(repo.0.join(".changeset")).unwrap();
+        fs::write(
+            repo.0.join(".changeset/api.md"),
+            "---\napi: patch\n---\nAPI note.",
+        )
+        .unwrap();
+        repo.git(&["add", ".changeset"]);
+        repo.commit("chore: document API");
+        let commit = repo.git(&["rev-parse", "HEAD"]);
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        merge_prepared(&repo, MergeMethod::Squash);
+        fs::write(repo.0.join("mock-comments"), json!({commit:23}).to_string()).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        for n in [23, 42] {
+            assert!(
+                repo.0.join(format!("comments-{n}")).exists(),
+                "missing #{n}: {out:?}"
+            );
+        }
     }
 
     #[test]

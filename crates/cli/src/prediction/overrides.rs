@@ -17,6 +17,7 @@ pub struct ForcedVersion {
 
 #[derive(Default)]
 pub struct Overrides {
+    pub removed_change_files: BTreeSet<String>,
     pub change_inputs: Vec<String>,
     pub evidence: Vec<String>,
     pub notes: Vec<String>,
@@ -34,7 +35,7 @@ impl Overrides {
         config: &Config,
         component: Option<&Component>,
         current: &StableVersion,
-        files: &[bumpthis_config::changesets::ChangeFile],
+        files: &bumpthis_config::changesets::ChangeHistory,
     ) -> Result<Self, Diagnostic> {
         let mut result = Self::default();
         result
@@ -44,19 +45,43 @@ impl Overrides {
             .evidence
             .extend(state.corrections.findings.iter().map(|d| d.message.clone()));
         let name = component.map_or(".", |c| c.name.as_str());
+        result.change_inputs.extend(
+            files
+                .inputs
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|id| state.pull_requests.pending(id))
+                .cloned(),
+        );
+        result.removed_change_files.extend(
+            files
+                .removals
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|id| state.pull_requests.pending(id))
+                .cloned(),
+        );
         let changes: Vec<_> = files
+            .files
             .iter()
             .filter_map(|file| {
                 let bump = file.components.get(name)?;
-                (file.origin.is_empty() || state.pull_requests.pending(&file.origin))
-                    .then_some((file, *bump))
+                file.pending(name, state).then_some((file, *bump))
             })
             .collect();
         let mut covered = BTreeSet::new();
         for (file, _) in &changes {
             let origin = file.origin.as_str();
             covered.insert(origin);
-            if let Some(members) = state.pull_requests.proven_members(origin) {
+            let members = state.pull_requests.proven_members(origin).or_else(|| {
+                state
+                    .pull_requests
+                    .introducing_merge(origin)
+                    .and_then(|merge| state.pull_requests.proven_members(merge))
+            });
+            if let Some(members) = members {
                 covered.extend(members);
             }
         }
@@ -189,7 +214,6 @@ impl Overrides {
                     file.path, file.text
                 ));
                 result.notes.push(file.text.clone());
-                result.change_inputs.push(file.latest.clone());
             }
         }
         Ok(result)

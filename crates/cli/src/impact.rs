@@ -134,19 +134,20 @@ pub(crate) fn preview_changes(
     let mut change_components = BTreeSet::new();
     for (path, bytes) in updates {
         let prior = projected_files
+            .files
             .iter()
             .position(|f| &f.path == path)
-            .map(|i| projected_files.remove(i));
+            .map(|i| projected_files.files.remove(i));
         if let Some(prior) = &prior {
             change_components.extend(prior.components.keys().cloned());
         }
         if let Some(bytes) = bytes {
             let mut file = bumpthis_config::changesets::ChangeFile::parse(path, bytes, config)?;
-            if let Some(prior) = prior {
-                file.origin = prior.origin;
+            if let Some(prior) = &prior {
+                file.inherit(&[prior], None, "");
             }
             change_components.extend(file.components.keys().cloned());
-            projected_files.push(file);
+            projected_files.files.push(file);
         }
     }
     let proposals = affected_history(
@@ -223,6 +224,7 @@ pub(crate) fn preview_changes(
                 .expect("proposal included")
                 .bump;
             let bump = projected_files
+                .files
                 .iter()
                 .filter(|f| updates.contains_key(&f.path))
                 .filter_map(|f| f.components.get(name))
