@@ -49,6 +49,21 @@
       },
       {
         "properties": {
+          "command": { "const": "publish-preview" },
+          "data": {
+            "type": "object",
+            "required": ["versions"],
+            "properties": {
+              "versions": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "pr-preview" },
           "data": {
             "type": "object",

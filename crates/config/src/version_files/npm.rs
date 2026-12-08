@@ -110,6 +110,7 @@ impl Package<'_> {
 
     pub(super) fn edit(
         &self,
+        path: &str,
         edit: &mut Editor,
         new: Option<&ReleaseVersion>,
         versions: &Versions,
@@ -126,11 +127,14 @@ impl Package<'_> {
             }
             edit.replace(span, &old, 0..old.len(), new.as_str())?;
         }
-        for group in [
-            &self.dependencies,
-            &self.dev_dependencies,
-            &self.peer_dependencies,
-            &self.optional_dependencies,
+        let preview = versions
+            .values()
+            .any(|target| target.version.preview_channel().is_some());
+        for (group, development_only) in [
+            (&self.dependencies, false),
+            (&self.dev_dependencies, true),
+            (&self.peer_dependencies, false),
+            (&self.optional_dependencies, false),
         ] {
             for (key, raw) in group {
                 let (span, value) = text(raw, edit.source)?;
@@ -140,6 +144,43 @@ impl Package<'_> {
                     .and_then(|s| s.rsplit_once('@'))
                     .filter(|(name, _)| !name.is_empty());
                 let (name, spec) = alias.unwrap_or((key.as_str(), workspace.unwrap_or(&value)));
+                if preview {
+                    let local = value
+                        .strip_prefix("file:")
+                        .or_else(|| value.strip_prefix("link:"))
+                        .or_else(|| {
+                            (spec.starts_with("./") || spec.starts_with("../")).then_some(spec)
+                        });
+                    let target = if let Some(dir) = local {
+                        let manifest = super::graph::relative_manifest(path, dir, "package.json");
+                        versions
+                            .iter()
+                            .find(|(_, v)| Some(v.path) == manifest.as_deref())
+                    } else if spec.contains([':', '/']) {
+                        None
+                    } else {
+                        versions.get_key_value(name)
+                    };
+                    if let Some((package, target)) = target {
+                        if target.version.preview_channel().is_none()
+                            && workspace.is_none()
+                            && local.is_none()
+                        {
+                            continue;
+                        }
+                        let pinned = if package == key {
+                            target.version.to_string()
+                        } else {
+                            format!("npm:{package}@{}", target.version)
+                        };
+                        edit.replace(span, &value, 0..value.len(), &pinned)?;
+                    } else if new.is_some() && workspace.is_some() && !development_only {
+                        return Err(format!(
+                            "No release version for workspace dependency '{key}'."
+                        ));
+                    }
+                    continue;
+                }
                 let Some(version) = versions.get(name) else {
                     continue;
                 };

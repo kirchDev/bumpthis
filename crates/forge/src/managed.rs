@@ -9,6 +9,8 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+mod preview;
+pub use preview::PreviewCheckout;
 mod signed;
 mod tag;
 
