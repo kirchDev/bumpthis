@@ -28,6 +28,40 @@ fn setting(name: &str) -> Result<String, Diagnostic> {
         .ok_or_else(|| error(format!("Set {name} for release verification.")))
 }
 
+fn input_dir(repo: &IntegratedRelease) -> PathBuf {
+    repo.path().join(".git/bumpthis-inputs")
+}
+
+pub(super) fn snapshot_inputs(
+    repo: &IntegratedRelease,
+    releases: &[Publication],
+    policy: &Verification,
+) -> Result<(), Diagnostic> {
+    let mut names = std::collections::BTreeSet::new();
+    for release in releases {
+        names.extend(release.attachments.iter().cloned());
+        for name in policy.artifacts.get(&release.name).into_iter().flatten() {
+            names.insert(name.clone());
+            names.insert(format!("{name}.spdx.json"));
+        }
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    let source = PathBuf::from(setting("BUMPTHIS_ARTIFACT_DIR")?);
+    let dest = input_dir(repo);
+    fs::create_dir_all(&dest).map_err(|_| error("Cannot prepare artifact input directory."))?;
+    for name in names {
+        let path = source.join(&name);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err(error(format!("Expected regular artifact input '{name}'.")));
+        }
+        fs::copy(path, dest.join(&name))
+            .map_err(|_| error(format!("Cannot snapshot '{name}'.")))?;
+    }
+    Ok(())
+}
+
 pub(super) fn reconcile(
     client: &dyn ReleasePulls,
     repo: &IntegratedRelease,
@@ -39,10 +73,15 @@ pub(super) fn reconcile(
     let section = &publication.section;
     let prerelease = section.version.candidate_base().is_some();
     let artifacts = policy.artifacts.get(&publication.name);
-    let drafts = (publication.draft || artifacts.is_some())
-        .then(|| client.drafts())
-        .transpose()
-        .map_err(forge_error)?;
+    let registry = (!publication.attachments.is_empty())
+        .then(|| client.package_registry())
+        .flatten();
+    let drafts = (publication.draft
+        || artifacts.is_some()
+        || (!publication.attachments.is_empty() && registry.is_none()))
+    .then(|| client.drafts())
+    .transpose()
+    .map_err(forge_error)?;
     let key = policy
         .sign_tags
         .then(|| setting("BUMPTHIS_OPENPGP_FINGERPRINT"))
@@ -70,9 +109,20 @@ pub(super) fn reconcile(
         }
     }
     let Some(drafts) = drafts else {
-        let record = client
-            .reconcile_version(tag, &repo.commit, publication.text(), prerelease, mode)
-            .map_err(forge_error)?;
+        let record = if let Some(registry) = registry {
+            let inputs = (mode != PublicationMode::VerifyOnly).then(|| input_dir(repo));
+            registry.publish_attachments(
+                tag,
+                repo,
+                publication.text(),
+                mode,
+                &publication.attachments,
+                inputs.as_deref(),
+            )
+        } else {
+            client.reconcile_version(tag, &repo.commit, publication.text(), prerelease, mode)
+        }
+        .map_err(forge_error)?;
         if key.is_some() && mode == PublicationMode::PublishTagged {
             verify_tag(false)?;
         }
@@ -81,35 +131,36 @@ pub(super) fn reconcile(
     let release = drafts
         .stage(tag, &repo.commit, publication.text(), prerelease, mode)
         .map_err(forge_error)?;
-    let Some(names) = artifacts else {
-        verify_tag(false)?;
-        return drafts
-            .finish_with_visibility(
-                &release,
-                tag,
-                &repo.commit,
-                publication.draft,
-                publication.latest,
-            )
-            .map_err(forge_error);
-    };
-    let work = repo.path().join(".git").join("bumpthis-evidence");
+    let work = repo.path().join(".git/bumpthis-evidence");
     fs::create_dir_all(&work).map_err(|_| error("Cannot prepare private evidence directory."))?;
-    let inputs = if mode == PublicationMode::VerifyOnly {
-        None
-    } else {
-        Some(PathBuf::from(setting("BUMPTHIS_ARTIFACT_DIR")?))
-    };
+    let inputs = (mode != PublicationMode::VerifyOnly).then(|| input_dir(repo));
     let evidence = Evidence {
         drafts,
         release,
         work,
-        builder: setting("BUMPTHIS_BUILDER_ID")?,
-        issuer: setting("BUMPTHIS_SIGSTORE_ISSUER")?,
-        identity: setting("BUMPTHIS_SIGSTORE_IDENTITY")?,
     };
-    for name in names {
-        evidence.verify_artifact(name, repo.commit.as_str(), tag.as_str(), inputs.as_deref())?;
+    for name in &publication.attachments {
+        if let Some(dir) = &inputs {
+            evidence.persist(name, &dir.join(name))?;
+        } else if !evidence.download(name, &evidence.work.join("readback"))? {
+            return Err(error(format!("Release asset '{name}' is missing.")));
+        }
+    }
+    if let Some(names) = artifacts {
+        let signer = Signer {
+            builder: setting("BUMPTHIS_BUILDER_ID")?,
+            issuer: setting("BUMPTHIS_SIGSTORE_ISSUER")?,
+            identity: setting("BUMPTHIS_SIGSTORE_IDENTITY")?,
+        };
+        for name in names {
+            evidence.verify_artifact(
+                name,
+                repo.commit.as_str(),
+                tag.as_str(),
+                inputs.as_deref(),
+                &signer,
+            )?;
+        }
     }
     verify_tag(false)?;
     evidence
@@ -128,25 +179,16 @@ struct Evidence<'a> {
     drafts: Drafts<'a>,
     release: DraftRelease,
     work: PathBuf,
+}
+
+struct Signer {
     builder: String,
     issuer: String,
     identity: String,
 }
 
 fn sha256(path: &Path) -> Result<String, Diagnostic> {
-    let out = Command::new("sha256sum")
-        .arg("--")
-        .arg(path)
-        .output()
-        .map_err(|_| error("Cannot execute sha256sum."))?;
-    let digest = std::str::from_utf8(&out.stdout)
-        .ok()
-        .and_then(|line| line.split_whitespace().next())
-        .filter(|s| {
-            out.status.success() && s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-        })
-        .ok_or_else(|| error("Cannot compute artifact SHA-256."))?;
-    Ok(digest.into())
+    bumpthis_forge::artifact_sha256(path).map_err(forge_error)
 }
 
 fn check_spdx(path: &Path, digest: &str) -> Result<(), Diagnostic> {
@@ -238,7 +280,9 @@ impl Evidence<'_> {
         }
         Ok(())
     }
+}
 
+impl Signer {
     fn cosign(&self, sign: bool, bundle: &Path, statement: &Path) -> Result<(), Diagnostic> {
         let mut cmd = Command::new("cosign");
         if sign {
@@ -267,13 +311,16 @@ impl Evidence<'_> {
         }
         Ok(())
     }
+}
 
+impl Evidence<'_> {
     fn verify_artifact(
         &self,
         name: &str,
         commit: &str,
         tag: &str,
         inputs: Option<&Path>,
+        signer: &Signer,
     ) -> Result<(), Diagnostic> {
         let artifact = self.work.join("subject");
         let sbom = self.work.join("sbom");
@@ -293,7 +340,7 @@ impl Evidence<'_> {
                 "buildDefinition":{"buildType":"https://github.com/kirchDev/bumpthis/releases/artifact/v1",
                     "externalParameters":{"tag":tag},"internalParameters":{},
                     "resolvedDependencies":[{"uri":self.drafts.source_uri(),"digest":{"gitCommit":commit}}]},
-                "runDetails":{"builder":{"id":self.builder}}
+                "runDetails":{"builder":{"id":signer.builder}}
             }
         });
         fs::write(&statement, provenance.to_string())
@@ -308,10 +355,10 @@ impl Evidence<'_> {
                 return Err(error("Published release lacks its Sigstore bundle."));
             }
             let generated = self.work.join("generated-bundle");
-            self.cosign(true, &generated, &statement)?;
-            self.cosign(false, &generated, &statement)?;
+            signer.cosign(true, &generated, &statement)?;
+            signer.cosign(false, &generated, &statement)?;
             self.upload_and_read(&bundle_name, &generated, &bundle)?;
         }
-        self.cosign(false, &bundle, &statement)
+        signer.cosign(false, &bundle, &statement)
     }
 }

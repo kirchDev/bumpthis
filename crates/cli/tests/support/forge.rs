@@ -25,7 +25,7 @@ case " $* " in
       git -C "$root" -c user.name=Tester -c user.email=test@example.invalid commit --allow-empty -qm "feat: racing change"
     fi ;;
 esac
-exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" "$@"
+exec git -c "url.file://$root.insteadOf=https://github.com/org/repo.git" -c "url.file://$root.insteadOf=https://gitlab.com/org/repo.git" "$@"
 "#,
     );
     executable(repo, "curl", include_str!("../fixtures/release-pr-curl.sh"));

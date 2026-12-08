@@ -21,6 +21,22 @@ method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
 if "--output" in sys.argv:
     parts = urlsplit(url)
+    if parts.hostname == "gitlab.com":
+        assert "/packages/generic/bumpthis-" in parts.path
+        digest, version, name = parts.path.split("/")[-3:]
+        assert version == "1.0.0" and len(digest.removeprefix("bumpthis-")) == 64
+        package = root / digest / name
+        if method == "PUT":
+            assert not package.exists()
+            package.parent.mkdir(exist_ok=True)
+            package.write_bytes(Path(sys.argv[sys.argv.index("--data-binary") + 1][1:]).read_bytes())
+            print("201", end="")
+        elif package.exists():
+            Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(package.read_bytes())
+            print("200", end="")
+        else:
+            print("404", end="")
+        sys.exit(0)
     if method == "POST":
         assert parts.hostname == "uploads.github.com"
         release_id = parts.path.split("/")[-2]
@@ -58,6 +74,49 @@ def respond(value, status=200):
     print(json.dumps(value))
     print(status, end="")
     sys.exit(0)
+
+if url.startswith("https://gitlab.com/"):
+    path = unquote(url.removeprefix("https://gitlab.com/api/v4/projects/org%2Frepo"))
+    if url.endswith("/personal_access_tokens/self"):
+        respond({"active": True, "scopes": ["api"]})
+    if not path:
+        respond({"id": 1, "archived": False, "permissions": {"project_access": {"access_level": 30}},
+                 "repository_access_level": "enabled", "merge_requests_access_level": "enabled",
+                 "http_url_to_repo": "https://gitlab.com/org/repo.git"})
+    if path == "/merge_requests/17":
+        pr = json.loads((root / "pull.json").read_text())
+        respond({"iid": 17, "source_project_id": 1, "target_project_id": 1,
+                 "source_branch": pr["head"]["ref"], "target_branch": "main", "state": "merged",
+                 "sha": pr["head"]["sha"], "merge_commit_sha": pr["merge_commit_sha"],
+                 "title": pr["title"], "description": pr["body"]})
+    if path == "/repository/tags" and method == "POST":
+        git("update-ref", "refs/tags/" + payload["tag_name"], payload["ref"], "0" * 40)
+        respond({}, 201)
+    if path.startswith("/repository/tags/"):
+        tag = path.split("/")[-1]
+        if not git("tag", "--list", tag):
+            respond({}, 404)
+        respond({"name": tag, "commit": {"id": git("rev-parse", tag)}})
+    if path.startswith("/releases/"):
+        record = root / ("release-" + path.split("/")[-1])
+        if (root / "racing-gitlab-release").exists():
+            respond({}, 404)
+        respond(json.loads(record.read_text()) if record.exists() else {}, 200 if record.exists() else 404)
+    if path == "/releases" and method == "POST":
+        record = root / ("release-" + payload["tag_name"])
+        race = root / "racing-gitlab-release"
+        if race.exists():
+            assert record.exists()
+            race.unlink()
+            respond({}, 409)
+        assert not record.exists()
+        for link in payload.get("assets", {}).get("links", []):
+            digest, _, name = urlsplit(link["url"]).path.split("/")[-3:]
+            assert name == link["name"] and (root / digest / name).is_file()
+        payload["commit"] = {"id": git("rev-parse", payload["tag_name"])}
+        record.write_text(json.dumps(payload))
+        respond(payload, 201)
+    respond({}, 500)
 
 if method == "POST":
     with (root / "writes").open("a") as log:

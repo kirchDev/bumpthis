@@ -6,11 +6,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Provider {
@@ -198,7 +194,7 @@ impl<'a> Drafts<'a> {
             )?
             .to_owned(),
         };
-        self.transfer(&url, dest, false)?;
+        crate::transfer::file(self.api, self.provider.into(), &url, dest, false)?;
         Ok(true)
     }
 
@@ -239,93 +235,13 @@ impl<'a> Drafts<'a> {
                 return Err(Error::Http(status));
             }
         }
-        self.transfer(&format!("{base}?name={}", encode(name)), file, true)
-    }
-
-    fn transfer(&self, url: &str, path: &Path, upload: bool) -> Result<(), Error> {
-        let mut cmd = Command::new("curl");
-        cmd.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .args([
-                "--disable",
-                "--silent",
-                "--globoff",
-                "--proto",
-                "=https",
-                "--max-time",
-                "300",
-                "--config",
-                "-",
-                "--url",
-                url,
-                "--write-out",
-                "%{http_code}",
-            ]);
-        let scheme = match self.provider {
-            Provider::GitHub => "Bearer",
-            Provider::Gitea => "token",
-        };
-        let config = format!(
-            "header = {}\n",
-            json!(format!("Authorization: {scheme} {}", self.api.token.secret))
-        );
-        if upload {
-            cmd.args([
-                "--request",
-                "POST",
-                "--output",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            ]);
-            let path = path
-                .to_str()
-                .ok_or(Error::Invalid("Non-UTF8 evidence path"))?;
-            match self.provider {
-                Provider::GitHub => {
-                    cmd.args([
-                        "--header",
-                        "Content-Type: application/octet-stream",
-                        "--data-binary",
-                        &format!("@{path}"),
-                    ]);
-                }
-                Provider::Gitea => {
-                    let quoted = path.replace('\\', "\\\\").replace('"', "\\\"");
-                    cmd.args(["--form", &format!("attachment=@\"{quoted}\"")]);
-                }
-            }
-        } else {
-            // curl strips Authorization on cross-origin redirects.
-            cmd.args([
-                "--request",
-                "GET",
-                "--location",
-                "--proto-redir",
-                "=https",
-                "--header",
-                "Accept: application/octet-stream",
-                "--output",
-            ])
-            .arg(path);
-        }
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| Error::Transport)?;
-        let sent = child.stdin.take().unwrap().write_all(config.as_bytes());
-        let output = child.wait_with_output().map_err(|_| Error::Transport)?;
-        if sent.is_err() || !output.status.success() {
-            return Err(Error::Transport);
-        }
-        let status: u16 = std::str::from_utf8(&output.stdout)
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .ok_or(Error::Transport)?;
-        if !(200..300).contains(&status) {
-            return Err(Error::Http(status));
-        }
-        Ok(())
+        crate::transfer::file(
+            self.api,
+            self.provider.into(),
+            &format!("{base}?name={}", encode(name)),
+            file,
+            true,
+        )
     }
 
     pub fn finish(
