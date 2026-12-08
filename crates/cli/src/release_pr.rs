@@ -367,7 +367,11 @@ pub(crate) fn reconcile(
             _ => commands::Commands::default(),
         };
         commands.instructions.direct = direct;
-        let ((edits, notes), signoff) = if let Some(number) = promote {
+        let before_commit = config.release_commands.before_commit.clone();
+        if let Some(command) = &before_commit {
+            crate::release_commands::check_paths(command, plan::destinations(&config)?.values())?;
+        }
+        let ((mut edits, notes), versions, signoff) = if let Some(number) = promote {
             let promotion = crate::release::promotion::plan(
                 client.as_ref(),
                 &base,
@@ -378,55 +382,24 @@ pub(crate) fn reconcile(
                 preview.as_deref_mut(),
             )?;
             commands.instructions.api_checks = promotion.api_checks;
-            ((promotion.edits, promotion.pull_notes), promotion.signoff)
+            (
+                (promotion.edits, promotion.pull_notes),
+                promotion.versions,
+                promotion.signoff,
+            )
         } else {
-            if let Some(plan) = preview.as_deref_mut() {
-                use crate::dry_run::State;
-                let mut checked: Vec<_> = config
-                    .components
-                    .iter()
-                    .filter(|(_, component)| component.api_minimum)
-                    .map(|(name, _)| name.as_str())
-                    .collect();
-                if config.components.is_empty() && config.api_minimum {
-                    checked.push(".");
-                }
-                if !checked.is_empty() {
-                    let (states, _) = crate::prediction::release_states(
-                        snapshot.path(),
-                        &config,
-                        config.branch_line(base.as_str())?,
-                    )?;
-                    for name in checked {
-                        crate::api_check::inputs(
-                            snapshot.path(),
-                            &states[name],
-                            &config,
-                            config.components.get(name),
-                        )?;
-                        plan.add(
-                            State::NotVerifiable,
-                            format!("Release version for {name} depends on cargo-semver-checks"),
-                        );
-                    }
-                    let dependent = if direct {
-                        "File edits, target and pending branch updates, and publication depend on the checked release version"
-                    } else {
-                        "File edits, managed branch and pull request depend on the checked release version"
-                    };
-                    plan.add(State::NotVerifiable, dependent);
-                    plan.add(State::NotVerifiable, "Forge write permissions");
-                    return Ok(());
-                }
-            }
-            let mut plan = plan::Plan::load(
+            let Some(mut plan) = plan::Plan::load(
                 &snapshot,
                 config,
                 base.as_str(),
                 &date,
                 args.prerelease.as_ref(),
                 &commands,
-            )?;
+                preview.as_deref_mut(),
+            )?
+            else {
+                return Ok(());
+            };
             let links = crate::changelog::LinkBase::new(&remote.repository, connection.forge);
             for prediction in plan.predictions.values_mut() {
                 prediction.note_links = Some(links.clone());
@@ -441,6 +414,11 @@ pub(crate) fn reconcile(
                     _ => continue,
                 }
             }
+            let versions = plan
+                .predictions
+                .iter()
+                .filter_map(|(name, p)| Some((name.clone(), p.version_text()?.to_string())))
+                .collect();
             for (name, prediction) in &plan.predictions {
                 if let (Some(api), Some(version)) =
                     (&prediction.api_evidence, prediction.version_text())
@@ -454,9 +432,21 @@ pub(crate) fn reconcile(
             let signoff = plan.config.signoff.clone();
             (
                 plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?,
+                versions,
                 signoff,
             )
         };
+        if !edits.is_empty()
+            && let Some(command) = &before_commit
+        {
+            crate::release_commands::before_commit(
+                &snapshot,
+                &mut edits,
+                command,
+                &versions,
+                preview.is_some(),
+            )?;
+        }
         if direct {
             if edits.is_empty() {
                 if let Some(plan) = preview {
@@ -474,6 +464,14 @@ pub(crate) fn reconcile(
             let commit = if let Some(plan) = preview.as_deref_mut() {
                 for (path, content) in &edits {
                     plan.file_change(crate::dry_run::State::Planned, path, content.as_deref());
+                }
+                if let Some(command) = &before_commit {
+                    crate::release_commands::preview(
+                        plan,
+                        crate::dry_run::State::Planned,
+                        "Before release commit",
+                        command,
+                    );
                 }
                 snapshot.prepare_local(&edits, None, signoff.as_deref(), &commands.instructions)
             } else {
@@ -541,8 +539,20 @@ pub(crate) fn reconcile(
                     };
                     plan.file_change(State::from_done(matches), path, content.as_deref());
                 }
+                if let Some(command) = &before_commit {
+                    crate::release_commands::preview(
+                        plan,
+                        State::Planned,
+                        "Before release commit",
+                        command,
+                    );
+                }
                 plan.add(
-                    State::from_done(current),
+                    if before_commit.is_some() {
+                        State::NotVerifiable
+                    } else {
+                        State::from_done(current)
+                    },
                     format!("Update managed branch {}", head.as_str()),
                 );
                 let body = pull_body(bumpthis_forge::MANAGED_MARKER, &notes);

@@ -132,7 +132,8 @@ impl Plan {
         date: &str,
         channel: Option<&CandidateChannel>,
         commands: &super::commands::Commands,
-    ) -> Result<Self, Diagnostic> {
+        preview: Option<&mut crate::dry_run::Plan>,
+    ) -> Result<Option<Self>, Diagnostic> {
         let root = snapshot.path();
         let target = snapshot.target.as_str();
         let instructions = &commands.instructions;
@@ -152,13 +153,68 @@ impl Plan {
             })?),
             prerelease: channel.cloned().map(BuildChannel::Candidate),
         };
-        let (mut predictions, _) = component_predictions(root, &config, line, None, &build)?;
+        let files = destinations(&config)?;
+        let (mut predictions, _) =
+            crate::prediction::component_inputs(root, &config, line, &build)?;
+        for (name, prediction) in &predictions {
+            require_published_changeset_release(
+                root,
+                target,
+                &files[name],
+                &config,
+                name,
+                prediction,
+            )?;
+        }
+        if let Some(plan) = preview {
+            use crate::dry_run::State;
+            let mut needs_checker = false;
+            for (name, prediction) in &predictions {
+                let component = config.components.get(name);
+                if component.map_or(config.api_minimum, |c| c.api_minimum) {
+                    crate::api_check::inputs(root, &prediction.state, &config, component)?;
+                    needs_checker = true;
+                    plan.add(
+                        State::NotVerifiable,
+                        format!("Release version for {name} depends on cargo-semver-checks"),
+                    );
+                }
+            }
+            if needs_checker {
+                let dependent = if instructions.direct {
+                    "File edits, target and pending branch updates, and publication depend on the checked release version"
+                } else {
+                    "File edits, managed branch and pull request depend on the checked release version"
+                };
+                plan.add(State::NotVerifiable, dependent);
+                if let Some(command) = &config.release_commands.before_commit {
+                    crate::release_commands::preview(
+                        plan,
+                        State::NotVerifiable,
+                        "Before release commit (if a release is pending)",
+                        command,
+                    );
+                }
+                if instructions.direct
+                    && let Some(command) = &config.release_commands.after_publication
+                {
+                    crate::release_commands::preview(
+                        plan,
+                        State::NotVerifiable,
+                        "After publication (if all releases become public)",
+                        command,
+                    );
+                }
+                plan.add(State::NotVerifiable, "Forge write permissions");
+                return Ok(None);
+            }
+        }
+        crate::prediction::finish_predictions(root, &config, None, &build, &mut predictions)?;
         if let Some(notes) = &instructions.notes {
             for prediction in predictions.values_mut() {
                 prediction.overrides.notes.push(notes.clone());
             }
         }
-        let files = destinations(&config)?;
         let mut published = Vec::new();
         for (name, prediction) in &predictions {
             prediction.check_line(line)?;
@@ -176,7 +232,6 @@ impl Plan {
                 }
             }
             let path = &files[name];
-            require_published_changeset_release(root, target, path, &config, name, prediction)?;
             let Some(text) = prediction.version_text() else {
                 continue;
             };
@@ -220,10 +275,10 @@ impl Plan {
         for name in published {
             predictions.remove(&name);
         }
-        Ok(Self {
+        Ok(Some(Self {
             config,
             predictions,
-        })
+        }))
     }
 }
 

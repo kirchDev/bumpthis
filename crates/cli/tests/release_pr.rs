@@ -211,6 +211,117 @@ mod lifecycle {
     }
 
     #[test]
+    fn direct_release_retries_only_the_publication_command() {
+        let (repo, path) = direct_fixture();
+        fs::write(repo.0.join("package.json"), r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#).unwrap();
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                r#"
+[publish]
+'.' = 'npm'
+[release-commands.before-commit]
+argv = ["sh", "generate.sh", "{0}"]
+paths = ["generated.txt"]
+[release-commands.after-publication]
+argv = ["sh", "after.sh", "{0}"]
+"#,
+                repo.0.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("generate.sh"),
+            r#"set -eu
+test ! -e "$1/generated-once"
+touch "$1/generated-once"
+cat CHANGELOG.md > generated.txt
+"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("after.sh"),
+            r#"set -eu
+cmp CHANGELOG.md generated.txt
+test -e "$1/release-v0.1.0"
+test -e "$1/npm-widget"
+git rev-parse HEAD >> "$1/after-attempts"
+test -e "$1/allow-after"
+"#,
+        )
+        .unwrap();
+        repo.git(&[
+            "add",
+            "package.json",
+            "bumpthis.toml",
+            "generate.sh",
+            "after.sh",
+        ]);
+        repo.commit("chore: configure release commands");
+
+        let preview = || {
+            let refs = repo.git(&["show-ref"]);
+            let writes = fs::read(repo.0.join("writes")).ok();
+            let out = release_with(&repo, &path, &["--direct", "--dry-run"]);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(repo.git(&["show-ref"]), refs);
+            assert_eq!(fs::read(repo.0.join("writes")).ok(), writes);
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let report = preview();
+        let mut lines = report.lines();
+        for action in [
+            "Before release commit",
+            "Generated file generated.txt",
+            "Push release commit",
+            "Package widget@",
+            "After publication",
+            "Remove bumpthis/pending/main",
+        ] {
+            assert!(
+                lines.any(|line| line.contains(action)),
+                "{action}: {report}"
+            );
+        }
+        assert!(!repo.0.join("generated-once").exists());
+        assert!(!repo.0.join("after-attempts").exists());
+
+        let first = release_with(&repo, &path, &["--direct"]);
+        assert!(!first.status.success(), "{first:?}");
+        let commit = repo.git(&["rev-parse", "bumpthis/pending/main"]);
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), commit);
+        let attempts = repo.0.join("after-attempts");
+        assert_eq!(
+            fs::read_to_string(&attempts).unwrap(),
+            format!("{commit}\n")
+        );
+        repo.commit("feat: newer change");
+        let later = repo.git(&["rev-parse", "main"]);
+        let report = preview();
+        assert!(!report.contains("Before release commit"));
+        assert!(report.contains("After publication"));
+        assert_eq!(
+            fs::read_to_string(&attempts).unwrap(),
+            format!("{commit}\n")
+        );
+
+        fs::write(repo.0.join("allow-after"), "").unwrap();
+        let retry = release_with(&repo, &path, &["--direct"]);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(
+            fs::read_to_string(attempts).unwrap(),
+            format!("{commit}\n{commit}\n")
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join("uploads")).unwrap(),
+            "widget\n"
+        );
+        assert_eq!(repo.git(&["rev-parse", "main"]), later);
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/pending/*"]), "");
+    }
+
+    #[test]
     fn direct_release_reports_missing_notification_settings_and_finishes_publication() {
         let (repo, path) = direct_fixture();
         fs::write(
@@ -407,9 +518,165 @@ mod lifecycle {
     }
 
     #[test]
+    fn before_commit_command_reads_planned_files_and_dry_run_only_lists_it() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                r#"
+[release-commands.before-commit]
+argv = ["sh", "generate.sh", "{}"]
+paths = ["release.txt", "revision.txt", "stamp.txt"]
+"#,
+                repo.0.join("command-ran").display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join(".changeset")).unwrap();
+        fs::write(
+            repo.0.join(".changeset/widget.md"),
+            "---\n'.': minor\n---\n\nWidget release.\n",
+        )
+        .unwrap();
+        fs::write(repo.0.join(".gitattributes"), "stamp.txt text eol=crlf\n").unwrap();
+        fs::write(repo.0.join("stamp.txt"), "old\n").unwrap();
+        fs::write(
+            repo.0.join("generate.sh"),
+            r#"set -eu
+test -z "${GITHUB_TOKEN:-}"
+test "$BUMPTHIS_RELEASE_VERSIONS" = '{".":"0.1.0"}'
+test ! -e .changeset/widget.md
+touch "$1"
+cat CHANGELOG.md > release.txt
+git rev-parse HEAD > revision.txt
+test -z "$(git remote)"
+git ls-files --eol stamp.txt | grep -q w/crlf
+sed -i s/old/new/ stamp.txt
+"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        let refs = repo.git(&["show-ref"]);
+        let preview = release_with(&repo, &path, &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        let plan = String::from_utf8(preview.stdout).unwrap();
+        assert!(
+            plan.contains("[planned] Remove .changeset/widget.md"),
+            "{plan}"
+        );
+        assert!(plan.contains("generate.sh"), "{plan}");
+        assert!(
+            plan.contains("[not verifiable] Generated file release.txt"),
+            "{plan}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert!(repo.0.join(".changeset/widget.md").is_file());
+        assert!(repo.run("next", &[]).status.success());
+        assert!(!repo.0.join("command-ran").exists());
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:release.txt"]),
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+        );
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:revision.txt"]),
+            repo.git(&["rev-parse", "HEAD"])
+        );
+        let raw = Command::new("git")
+            .current_dir(&repo.0)
+            .args(["show", "bumpthis/release/main:stamp.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(raw.stdout, b"new\n");
+        assert!(repo.0.join("command-ran").exists());
+        assert!(!repo.0.join("release.txt").exists());
+        repo.git(&["checkout", "bumpthis/release/main"]);
+        assert!(
+            repo.git(&["status", "--porcelain", "--", "stamp.txt"])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn idle_component_changelogs_are_reserved_before_running_a_command() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"
+components.api.path = "api"
+components.web.path = "web"
+changelog-files.web = "docs/web.md"
+release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
+"#,
+        )
+        .unwrap();
+        for name in ["api", "web"] {
+            fs::create_dir(repo.0.join(name)).unwrap();
+            fs::write(
+                repo.0.join(name).join("package.json"),
+                json!({"name":name,"version":"1.0.0"}).to_string(),
+            )
+            .unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        for tag in ["api-v1.0.0", "web-v1.0.0"] {
+            repo.git(&["tag", tag]);
+        }
+        fs::write(repo.0.join("api/file"), "fix").unwrap();
+        repo.git(&["add", "api/file"]);
+        repo.commit("fix: update api");
+        let before = repo.git(&["show-ref"]);
+        let output = release(&repo, &mock_forge(&repo));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("docs/web.md overlaps"),
+            "{output:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
+    #[test]
+    fn undeclared_command_outputs_stop_preparation_before_the_forge_write() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"release-commands.before-commit = { argv = ["touch", "ignored.log"] }"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join(".gitignore"), "*.log\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let before = repo.git(&["show-ref"]);
+        let out = release(&repo, &mock_forge(&repo));
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("undeclared path ignored.log"),
+            "{out:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
+    #[test]
     fn dry_run_leaves_the_api_minimum_version_unverified() {
         let repo = Repo::init(&["-b", "main"]);
-        fs::write(repo.0.join("bumpthis.toml"), "api-minimum = true").unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "api-minimum = true\nrelease-commands.before-commit = { argv = ['record-version'] }",
+        )
+        .unwrap();
         fs::write(
             repo.0.join("Cargo.toml"),
             "[package]\nname='widget'\nversion='1.0.0'",
@@ -435,6 +702,7 @@ mod lifecycle {
                 && line.contains("cargo-semver-checks")),
             "{plan}"
         );
+        assert!(plan.contains("record-version"));
         assert!(!plan.contains("No release pending"));
         let direct = release_with(&repo, &path, &["--direct", "--dry-run"]);
         assert!(direct.status.success(), "{direct:?}");
@@ -467,6 +735,12 @@ mod lifecycle {
         );
         let check = |code: &str| {
             let before = repo.git(&["show-ref"]);
+            let write = release_with(&repo, &path, &["--json"]);
+            assert_eq!(write.status.code(), Some(2), "{write:?}");
+            assert!(
+                String::from_utf8_lossy(&write.stdout).contains(code),
+                "{write:?}"
+            );
             let out = release_with(&repo, &path, &["--dry-run", "--json"]);
             assert_eq!(out.status.code(), Some(2), "{out:?}");
             let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -484,6 +758,26 @@ mod lifecycle {
         };
         check("api.no_baseline");
         repo.git(&["tag", "v1.0.0"]);
+        fs::create_dir(repo.0.join(".changeset")).unwrap();
+        fs::write(
+            repo.0.join(".changeset/widget.md"),
+            "---\n'.': patc\n---\nFix widget.\n",
+        )
+        .unwrap();
+        repo.git(&["add", ".changeset"]);
+        repo.commit("fix: describe widget change");
+        check("changeset.invalid");
+        repo.git(&["rm", ".changeset/widget.md"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "api-minimum = true\nrelease-as = '1.0.0'",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure an obsolete version override");
+        check("release.invalid_override");
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum = true").unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
         repo.git(&["rm", "Cargo.toml"]);
         repo.commit("chore: remove manifest");
         check("api.missing_manifest");
@@ -1800,6 +2094,15 @@ suite = ["cli", "lib"]
         number: &str,
         extra: &[&str],
     ) -> std::process::Output {
+        publish_command(repo, path, number, extra).output().unwrap()
+    }
+
+    fn publish_command(
+        repo: &Repo,
+        path: &std::ffi::OsStr,
+        number: &str,
+        extra: &[&str],
+    ) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bumpthis"));
         cmd.env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
         if repo.0.join("fixture-identity").exists() {
@@ -1847,9 +2150,53 @@ suite = ["cli", "lib"]
                 "https://discord.invalid/fixture",
             )
             .env("PATH", path)
-            .env("GITHUB_TOKEN", "fixture")
-            .output()
-            .unwrap()
+            .env("GITHUB_TOKEN", "fixture");
+        cmd
+    }
+
+    #[test]
+    fn after_publication_command_retries_against_the_public_release() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            r#"release-commands.after-publication = { argv = ["sh", "check.sh"], env = ["GITHUB_TOKEN"] }"#,
+            |repo| {
+                let attempts = repo.0.join("attempts");
+                fs::write(
+                    repo.0.join("check.sh"),
+                    format!(
+                        r#"set -eu
+test "$GITHUB_TOKEN" = fixture
+test "$BUMPTHIS_RELEASE_VERSIONS" = '{{"cli":"0.1.0","lib":"0.1.0"}}'
+test -f NEWS.md
+if ! test -f '{0}'; then
+    echo first > '{0}'
+    echo 'retry delivery' >&2
+    exit 1
+fi
+echo again >> '{0}'
+"#,
+                        attempts.display()
+                    ),
+                )
+                .unwrap();
+            },
+        );
+        let preview = publish_with(&repo, &path, "17", &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(String::from_utf8_lossy(&preview.stdout).contains("check.sh"));
+        assert!(!repo.0.join("attempts").exists());
+        let first = publish_with(&repo, &path, "17", &[]);
+        assert!(!first.status.success(), "{first:?}");
+        assert!(
+            String::from_utf8_lossy(&first.stderr).contains("retry delivery"),
+            "{first:?}"
+        );
+        let retry = publish_with(&repo, &path, "17", &[]);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("attempts")).unwrap(),
+            "first\nagain\n"
+        );
     }
 
     #[test]
@@ -2239,7 +2586,7 @@ suite = ["cli", "lib"]
     }
 
     #[test]
-    fn interpolated_npm_registry_leaves_lookup_credentials_and_upload_unverified() {
+    fn unresolved_npm_registry_blocks_trusted_publication() {
         let (repo, path, _) = merged_packages_with(
             MergeMethod::Squash,
             "trusted-publishing = true\npublish.lib = 'npm'",
@@ -2253,23 +2600,7 @@ suite = ["cli", "lib"]
         );
         fs::write(repo.0.join("fixture-identity"), "").unwrap();
         let out = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
-        assert!(out.status.success(), "{out:?}");
-        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-        for action in [
-            "Look up",
-            "Request trusted publishing credentials",
-            "Publish lib@",
-        ] {
-            assert!(
-                doc["data"]["steps"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s["state"] == "not_verifiable"
-                        && s["action"].as_str().unwrap().starts_with(action)),
-                "{doc}"
-            );
-        }
+        assert_blocked(out, "Cannot resolve npm package registry.");
         assert!(!repo.0.join("token-requests").exists());
     }
 
@@ -3071,6 +3402,61 @@ fi
     }
 
     #[test]
+    fn trusted_npm_preflight_checks_user_and_global_scoped_registries() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish.lib = 'npm'",
+            |repo| {
+                fs::write(
+                    repo.0.join("lib/package.json"),
+                    r#"{"name":"@example/lib","version":"0.0.0"}"#,
+                )
+                .unwrap();
+            },
+        );
+        fs::write(repo.0.join("fixture-identity"), "").unwrap();
+        // The fixture delegates config reads to real npm and keeps publication offline.
+        fs::write(repo.0.join(".npmrc"), "").unwrap();
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        let registry = "@example:registry=https://packages.example.invalid/\n";
+        let run = |extra: &[&str]| {
+            publish_command(&repo, &path, "17", extra)
+                .env("NPM_CONFIG_USERCONFIG", repo.0.join("user.npmrc"))
+                .env("NPM_CONFIG_GLOBALCONFIG", repo.0.join("global.npmrc"))
+                .output()
+                .unwrap()
+        };
+        for (user, global) in [(registry, ""), ("", registry)] {
+            fs::write(repo.0.join("user.npmrc"), user).unwrap();
+            fs::write(repo.0.join("global.npmrc"), global).unwrap();
+            let why = "requires https://registry.npmjs.org/";
+            fs::write(repo.0.join("inspect-npm"), "").unwrap();
+            assert_blocked(run(&["--dry-run", "--json"]), why);
+            fs::remove_file(repo.0.join("inspect-npm")).unwrap();
+            let write = run(&[]);
+            assert_eq!(write.status.code(), Some(2), "{write:?}");
+            assert!(
+                String::from_utf8_lossy(&write.stderr).contains(why),
+                "{write:?}"
+            );
+        }
+        fs::write(repo.0.join("inspect-npm"), "").unwrap();
+        fs::write(
+            repo.0.join("global.npmrc"),
+            "@example:registry=https://registry.npmjs.org/",
+        )
+        .unwrap();
+        let preview = || run(&["--dry-run", "--json"]);
+        let allowed = preview();
+        assert!(allowed.status.success(), "{allowed:?}");
+        fs::write(repo.0.join("old-npm"), "").unwrap();
+        assert_blocked(preview(), "requires npm 11.5.1 or later");
+        assert!(!repo.0.join("unexpected-npm-action").exists());
+        assert!(!repo.0.join("token-requests").exists());
+        assert!(!repo.0.join("uploads").exists());
+    }
+
+    #[test]
     fn npm_uses_the_workspace_scoped_registry_for_token_and_trusted_publication() {
         for (pnpm, trusted) in [(false, true), (true, true), (true, false)] {
             let settings = format!("trusted-publishing = {trusted}\npublish = {{ lib = 'npm' }}");
@@ -3096,19 +3482,14 @@ fi
                 )
                 .unwrap();
             });
-            executable(
-                &repo,
-                "npm",
-                "#!/bin/sh\ntouch \"$(dirname \"$0\")/npm-invoked\"\nexit 99\n",
-            );
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
             let plan = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
             if trusted {
                 assert_blocked(plan, "requires https://registry.npmjs.org/");
             } else {
                 assert!(plan.status.success(), "{plan:?}");
             }
-            assert!(!repo.0.join("bin/npm-invoked").exists());
-            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            assert!(!repo.0.join("uploads").exists());
             let out = publish(&repo, &path);
             if trusted {
                 assert!(!out.status.success());
@@ -3305,7 +3686,12 @@ fi
         fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
         fs::write(
             repo.0.join("bumpthis.toml"),
-            "major-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+            "release-commands.before-commit = { argv = ['sh', 'versions.sh'], paths = ['versions.json'] }\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("versions.sh"),
+            r#"echo "$BUMPTHIS_RELEASE_VERSIONS" > versions.json"#,
         )
         .unwrap();
         fs::create_dir(repo.0.join(".changeset")).unwrap();
@@ -3365,7 +3751,7 @@ fi
             let prepared = repo.git(&["rev-parse", head]);
             assert_eq!(
                 repo.git(&["diff", "--name-only", "HEAD", head]),
-                ".changeset/widget.md\nCHANGELOG.md\npackage-lock.json\npackage.json"
+                ".changeset/widget.md\nCHANGELOG.md\npackage-lock.json\npackage.json\nversions.json"
             );
             if advance_before_merge {
                 fs::write(repo.0.join("code"), "untested code").unwrap();

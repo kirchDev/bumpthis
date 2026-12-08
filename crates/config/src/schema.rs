@@ -63,6 +63,18 @@ fn schema_and_loader_agree_on_configuration_structure() {
             true,
             json!({"components":{"api":{"tag-template":"v{version}-api"}}}),
         ),
+        (
+            true,
+            json!({"release-commands":{"before-commit":{"argv":["generate"],"paths":["release/versions"]}}}),
+        ),
+        (
+            false,
+            json!({"release-commands":{"before-commit":{"argv":[]}}}),
+        ),
+        (
+            false,
+            json!({"release-commands":{"after-publication":{"argv":["notify"],"paths":["versions"]}}}),
+        ),
         (false, json!({"tag-template":"v{ver}"})),
         (
             false,

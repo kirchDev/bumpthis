@@ -12,6 +12,9 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 args = [arg for arg in sys.argv[1:] if not arg.startswith("--prefix=")]
 trusted = "--registry=https://registry.npmjs.org/" in args
+if (root / "inspect-npm").exists() and args[0] not in ("config", "--version"):
+    (root / "unexpected-npm-action").write_text(args[0])
+    sys.exit(1)
 preview = (root / "preview-source").exists()
 workspace = (root / ".npmrc").exists()
 if (preview and args[0] == "pack") or ((preview or workspace) and args[0] in ("prefix", "config")):
@@ -29,7 +32,7 @@ if args[0] == "config":
     print(next((arg.split("=", 1)[1] for arg in args if arg.startswith("--registry=")), "https://registry.npmjs.org/"))
     sys.exit(0)
 if args[0] == "--version":
-    print("11.5.1")
+    print("10.0.0" if (root / "old-npm").exists() else "11.5.1")
     sys.exit(0)
 if trusted:
     assert "NODE_AUTH_TOKEN" not in os.environ

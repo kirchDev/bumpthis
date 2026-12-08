@@ -88,6 +88,7 @@ impl ReleaseSnapshot {
             dir: self.dir.clone(),
             api_checks: instructions.api_checks,
             parent: self.target.clone(),
+            reviewed: commit.clone(),
             commit,
             promotion: None,
         })

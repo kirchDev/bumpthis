@@ -129,6 +129,11 @@ pub(super) fn existing(
                 package.preview(&release.repo, plan);
             }
         }
+        if scope == Scope::AllSteps
+            && let Some(command) = release.publication_command(public_releases)
+        {
+            crate::release_commands::preview(plan, State::Planned, "After publication", command);
+        }
         if scope == Scope::AllSteps && release.should_comment(public_releases) {
             if let Some(tag) = missing_link {
                 plan.add(
