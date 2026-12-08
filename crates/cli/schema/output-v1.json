@@ -189,6 +189,21 @@
                 "oneOf": [
                   { "properties": { "status": { "const": "ok" } } },
                   {
+                    "required": [
+                      "baseline",
+                      "checkedCommit",
+                      "required",
+                      "change"
+                    ],
+                    "properties": {
+                      "status": { "const": "checked" },
+                      "baseline": { "type": "string" },
+                      "checkedCommit": { "type": "string" },
+                      "required": { "$ref": "#/definitions/bump" },
+                      "change": { "type": "string" }
+                    }
+                  },
+                  {
                     "required": ["claimed", "detected"],
                     "properties": {
                       "status": { "const": "warning" },

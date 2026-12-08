@@ -45,9 +45,9 @@ pub(super) type Targets = BTreeMap<String, NotificationService>;
 pub(super) fn dispatch(
     targets: &Targets,
     releases: &[(&Tag, ConfirmedRelease)],
+    completed: bool,
     resend: &[String],
 ) -> Report {
-    let created = releases.last().is_some_and(|(_, record)| record.created);
     let lines: Option<Vec<_>> = releases
         .iter()
         .map(|(tag, record)| {
@@ -64,7 +64,7 @@ pub(super) fn dispatch(
             .iter()
             .filter(|(name, _)| resend.is_empty() || resend.contains(name))
             .map(|(name, service)| {
-                let outcome = if releases.is_empty() || (!created && resend.is_empty()) {
+                let outcome = if releases.is_empty() || (!completed && resend.is_empty()) {
                     Outcome::Skipped
                 } else if let Some(message) = &message {
                     request(name, *service, message)

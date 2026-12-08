@@ -106,6 +106,232 @@ mod lifecycle {
     }
 
     #[test]
+    fn managed_release_uses_and_explains_the_checked_api_minimum() {
+        checked_api_release(false);
+    }
+
+    #[test]
+    fn release_requires_a_new_api_check_after_a_source_change() {
+        checked_api_release(true);
+    }
+
+    fn checked_api_release(advance_base: bool) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "api-minimum = true\nchangelog-template = 'Custom release notes.'",
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join("src")).unwrap();
+        fs::write(repo.0.join("src/lib.rs"), "pub fn old() {}").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: expose function");
+        repo.git(&["tag", "v1.0.0"]);
+        let baseline = repo.git(&["rev-parse", "HEAD"]);
+        fs::write(repo.0.join("src/lib.rs"), "").unwrap();
+        repo.git(&["add", "src"]);
+        repo.commit("chore: clean up");
+        let target = repo.git(&["rev-parse", "HEAD"]);
+        let path = mock_forge(&repo);
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\necho 'build failed' >&2\nexit 101\n",
+        );
+        let failed = release(&repo, &path);
+        assert!(!failed.status.success());
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("api.checker_failed"),
+            "{failed:?}"
+        );
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\necho '--- failure function_missing: pub fn removed ---'\nexit 100\n",
+        );
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        let notes = repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"]);
+        for fact in [
+            "Custom release notes.",
+            "2.0.0",
+            "major",
+            "function_missing",
+            &baseline,
+            &target,
+        ] {
+            assert!(notes.contains(fact), "{notes}");
+        }
+        repo.git(&["checkout", "bumpthis/release/main"]);
+        let explanation = repo.run("explain", &[]);
+        assert!(
+            String::from_utf8_lossy(&explanation.stdout).contains("function_missing"),
+            "{explanation:?}"
+        );
+        repo.git(&["checkout", "main"]);
+        if advance_base {
+            fs::write(repo.0.join("src/lib.rs"), "pub fn different() {}").unwrap();
+            repo.git(&["add", "src"]);
+            repo.commit("chore: update API after review");
+        }
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        executable(&repo, "cargo-semver-checks", "#!/bin/sh\nexit 101\n");
+        let out = publish_with(&repo, &path, "17", &["--json"]);
+        if advance_base {
+            assert!(!out.status.success());
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("after the Rust API check"),
+                "{out:?}"
+            );
+            return;
+        }
+        assert!(out.status.success(), "{out:?}");
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["data"]["releases"][0]["tag"], "v2.0.0");
+        let published: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("release-v2.0.0")).unwrap()).unwrap();
+        let body = published["body"].as_str().unwrap();
+        assert!(
+            body.contains("Custom release notes.") && body.contains("function_missing"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn docs_only_refresh_retains_summary_and_updates_api_evidence() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum=true").unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join("src")).unwrap();
+        fs::write(repo.0.join("src/lib.rs"), "pub fn widget() {}").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure widget");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("feat: introduce filters");
+        let before = repo.git(&["rev-parse", "HEAD"]);
+        let path = mock_forge(&repo);
+        executable(&repo, "cargo-semver-checks", "#!/bin/sh\nexit 0\n");
+        let preview = String::from_utf8(repo.run("changelog", &[]).stdout).unwrap();
+        let marker = "> **Generated summary:** Filter the result list.";
+        fs::write(
+            repo.0.join("accepted.md"),
+            preview.replacen('\n', &format!("\n\n{marker}\n"), 1),
+        )
+        .unwrap();
+        let initial = release_with(&repo, &path, &["--accept-summary", "accepted.md"]);
+        assert!(initial.status.success(), "{initial:?}");
+        let notes = || repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"]);
+        let body = || fs::read_to_string(repo.0.join("pull-body")).unwrap();
+        let original = [notes(), body()];
+        for text in &original {
+            assert!(
+                text.contains("1.1.0") && text.contains(marker) && text.contains(&before),
+                "{text}"
+            );
+        }
+        fs::write(repo.0.join("README.md"), "Contributor guide").unwrap();
+        repo.git(&["add", "README.md"]);
+        repo.commit("docs: update contributor guide");
+        let after = repo.git(&["rev-parse", "HEAD"]);
+        let refreshed = release(&repo, &path);
+        assert!(refreshed.status.success(), "{refreshed:?}");
+        for (old, new) in original.iter().zip([notes(), body()]) {
+            assert_eq!(new, old.replace(&before, &after));
+        }
+    }
+
+    #[test]
+    fn checked_candidate_keeps_accepted_summary_and_promotes_api_evidence_after_squash() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "api-minimum=true").unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname='widget'\nversion='1.0.0'",
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join("src")).unwrap();
+        fs::write(repo.0.join("src/lib.rs"), "pub fn old() {}").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: expose function");
+        repo.git(&["tag", "v1.0.0"]);
+        let baseline = repo.git(&["rev-parse", "HEAD"]);
+        fs::write(repo.0.join("src/lib.rs"), "").unwrap();
+        repo.git(&["add", "src"]);
+        repo.commit("feat: replace old function");
+        let target = repo.git(&["rev-parse", "HEAD"]);
+        let path = mock_forge(&repo);
+        executable(
+            &repo,
+            "cargo-semver-checks",
+            "#!/bin/sh\necho '--- failure function_missing: removed ---'\nexit 100\n",
+        );
+        let preview = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .args(["changelog", "--check-api", "--prerelease", "rc"])
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(preview.status.success(), "{preview:?}");
+        let canonical = String::from_utf8(preview.stdout).unwrap();
+        let marker = "\n> **Generated summary:** Removes the old function.\n";
+        fs::write(
+            repo.0.join("accepted.md"),
+            canonical.replacen('\n', &format!("\n{marker}"), 1),
+        )
+        .unwrap();
+        let head = "bumpthis/release/main";
+        let initial = release_with(
+            &repo,
+            &path,
+            &["--prerelease", "rc", "--accept-summary", "accepted.md"],
+        );
+        assert!(initial.status.success(), "{initial:?}");
+        let prepared = repo.git(&["rev-parse", head]);
+        let refresh = release_with(&repo, &path, &["--prerelease", "rc"]);
+        assert!(refresh.status.success(), "{refresh:?}");
+        assert_eq!(repo.git(&["rev-parse", head]), prepared);
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+                .contains(marker)
+        );
+
+        repo.git(&["merge", "--squash", head]);
+        repo.commit("chore: merge candidate");
+        let pull = json!({
+            "number":17,"title":"chore: release main","body":"Managed by bumpthis for main.",
+            "state":"closed","merged_at":"2026-02-04","merge_commit_sha":repo.git(&["rev-parse","HEAD"]),
+            "head":{"ref":head,"sha":prepared,"repo":{"full_name":"org/repo"}},
+            "base":{"ref":"main","repo":{"full_name":"org/repo"}}
+        });
+        fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let published = publish(&repo, &path);
+        assert!(published.status.success(), "{published:?}");
+        let promotion = release_with(&repo, &path, &["--promote", "17"]);
+        assert!(promotion.status.success(), "{promotion:?}");
+        repo.git(&["checkout", head]);
+        let explain = repo.run("explain", &[]);
+        let explanation = String::from_utf8(explain.stdout).unwrap();
+        for fact in [
+            baseline.as_str(),
+            target.as_str(),
+            "requires major",
+            "function_missing",
+        ] {
+            assert!(explanation.contains(fact), "{explanation}");
+        }
+    }
+
+    #[test]
     fn custom_notes_survive_preparation_and_publication() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
@@ -1072,6 +1298,7 @@ suite = ["cli", "lib"]
             ])
             .args((!extra.contains(&"--dry-run")).then_some("--write"))
             .args(extra)
+            .env("BITBUCKET_TOKEN", "fixture")
             .env("GITEA_TOKEN", "fixture")
             .env("GITLAB_TOKEN", "fixture")
             .env("GNUPGHOME", repo.0.join("gnupg"))
@@ -1978,31 +2205,57 @@ notifications = { team = "slack" }"#,
             time::{Duration, Instant},
         };
 
-        let (repo, path, _) =
-            merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
-        notification_fixtures(&repo, &[("slack", 200)]);
-        fs::write(repo.0.join("overlap-publishers"), "").unwrap();
-        let publish_batch = || {
-            let out = publish_with(&repo, &path, "17", &["--json"]);
-            assert!(out.status.success(), "{out:?}");
-            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-            report["data"]["notifications"]["team"].clone()
-        };
-        thread::scope(|scope| {
-            let first = scope.spawn(publish_batch);
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while !repo.0.join("release-v0.1.0").exists() {
-                assert!(
-                    Instant::now() < deadline && !first.is_finished(),
-                    "first release missing"
+        for forge in ["github", "bitbucket"] {
+            let (repo, path, _) =
+                merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
+            notification_fixtures(&repo, &[("slack", 200)]);
+            let first_record = if forge == "bitbucket" {
+                // Hold the first tag push response until the other publisher creates the second tag.
+                executable(
+                    &repo,
+                    "post-receive",
+                    r#"#!/bin/sh
+read -r old new name
+if [ "$name" = refs/tags/v0.1.0 ]; then
+    for attempt in $(seq 1 600); do
+        git show-ref --verify --quiet refs/tags/lib-v0.1.0 && exit 0
+        sleep 0.1
+    done
+fi
+"#,
                 );
-                thread::sleep(Duration::from_millis(20));
-            }
-            assert_eq!(publish_batch(), "sent");
-            assert_eq!(first.join().unwrap(), "skipped");
-        });
-        let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
-        assert_eq!(messages.lines().count(), 1);
+                repo.git(&[
+                    "config",
+                    "core.hooksPath",
+                    repo.0.join("bin").to_str().unwrap(),
+                ]);
+                ".git/refs/tags/v0.1.0"
+            } else {
+                fs::write(repo.0.join("overlap-publishers"), "").unwrap();
+                "release-v0.1.0"
+            };
+            let publish_batch = || {
+                let out = publish_with(&repo, &path, "17", &["--json", "--forge", forge]);
+                assert!(out.status.success(), "{out:?}");
+                let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                report["data"]["notifications"]["team"].clone()
+            };
+            thread::scope(|scope| {
+                let first = scope.spawn(publish_batch);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !repo.0.join(first_record).exists() {
+                    assert!(
+                        Instant::now() < deadline && !first.is_finished(),
+                        "first release missing"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(publish_batch(), "sent");
+                assert_eq!(first.join().unwrap(), "skipped");
+            });
+            let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+            assert_eq!(messages.lines().count(), 1);
+        }
     }
 
     #[test]
@@ -2079,6 +2332,91 @@ notifications = { team = "slack" }"#,
             assert_eq!(messages.lines().count(), count, "{service}");
         }
         assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+    }
+
+    #[test]
+    fn bitbucket_tags_the_verified_merge_and_announces_after_registry_completion() {
+        for interrupted in [false, true] {
+            let (repo, path, pull) = merged_packages(
+                MergeMethod::Squash,
+                "release-comments = true\nnotifications = { team = 'slack' }\npublish = { cli = 'npm', lib = 'npm' }",
+            );
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            notification_fixtures(&repo, &[("slack", 200)]);
+            let run = |resend| {
+                let mut args = vec!["--forge", "bitbucket", "--json"];
+                if resend {
+                    args.extend(["--resend", "team"]);
+                }
+                publish_with(&repo, &path, "17", &args)
+            };
+            if !interrupted {
+                repo.git(&[
+                    "tag",
+                    "-a",
+                    "lib-v0.1.0",
+                    "-m",
+                    "lib-v0.1.0",
+                    pull["merge_commit_sha"].as_str().unwrap(),
+                ]);
+            }
+            let log = repo.0.join("slack-messages");
+            if interrupted {
+                fs::write(repo.0.join("fail-cli"), "").unwrap();
+                assert!(!run(false).status.success());
+                assert!(!run(true).status.success());
+                assert!(!log.exists());
+                fs::remove_file(repo.0.join("fail-cli")).unwrap();
+            }
+            let out = run(false);
+            assert!(out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("Release comments require GitHub or GitLab"),
+                "{out:?}"
+            );
+            let tags = repo.git(&["show-ref", "--tags"]);
+            for tag in ["v0.1.0", "lib-v0.1.0"] {
+                assert_eq!(repo.git(&["cat-file", "-t", tag]), "tag");
+                assert_eq!(
+                    repo.git(&["rev-parse", &format!("{tag}^{{commit}}")]),
+                    pull["merge_commit_sha"]
+                );
+            }
+            assert!(run(false).status.success());
+            assert_eq!(repo.git(&["show-ref", "--tags"]), tags);
+            assert_eq!(
+                fs::read_to_string(repo.0.join("uploads")).unwrap(),
+                "lib\ncli\n"
+            );
+            if interrupted {
+                assert!(!log.exists());
+                assert!(run(true).status.success());
+            }
+            let messages = fs::read_to_string(log).unwrap();
+            assert_eq!(messages.lines().count(), 1);
+            let commit = pull["merge_commit_sha"].as_str().unwrap();
+            assert!(messages.contains(&format!(
+                "https://bitbucket.org/org/repo/src/{commit}/NEWS.md"
+            )));
+        }
+    }
+
+    #[test]
+    fn bitbucket_rejects_drafts_and_attachments_before_tagging() {
+        for settings in [
+            "components.lib.draft = true",
+            "attachments = { lib = ['manual.txt'] }",
+        ] {
+            let (repo, path, _) = merged_packages(MergeMethod::MergeCommit, settings);
+            let out = publish_with(&repo, &path, "17", &["--forge", "bitbucket"]);
+            assert!(!out.status.success());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("drafts or attachments"),
+                "{out:?}"
+            );
+            assert!(repo.git(&["tag", "--list"]).is_empty());
+        }
     }
 
     #[test]
