@@ -62,22 +62,57 @@ fn verify(
     }
 }
 
+impl IntegratedRelease {
+    /// Check the fetched annotated tag's name and target without running a signer.
+    pub fn inspect_annotated_tag(&self, tag: &Tag) -> Result<bool, Error> {
+        let Some(object) = self.tag_object(tag)? else {
+            return Ok(false);
+        };
+        verify(self, tag, &ObjectId::new(&object)?, None)?;
+        Ok(true)
+    }
+
+    /// Inspect the fetched tag without invoking the signature verifier.
+    pub fn check_signature_present(&self, tag: &Tag) -> Result<(), Error> {
+        if let Some(object) = self.tag_object(tag)? {
+            let text = checked(git(self.path()).args(["cat-file", "tag", &object]))?;
+            if !text.contains("\n-----BEGIN PGP SIGNATURE-----\n")
+                || !text.trim_end().ends_with("-----END PGP SIGNATURE-----")
+            {
+                return Err(Error::Invalid(
+                    "Existing release tag has no OpenPGP signature",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn tag_object(&self, tag: &Tag) -> Result<Option<String>, Error> {
+        let dir = self.path();
+        let name = format!("refs/tags/{}", tag.as_str());
+        let refs =
+            checked(git(dir).args(["for-each-ref", "--format=%(refname) %(objectname)", &name]))?;
+        Ok(refs
+            .lines()
+            .filter_map(|row| row.split_once(' '))
+            .find(|(r, _)| *r == name)
+            .map(|(_, oid)| oid.to_owned()))
+    }
+}
+
 impl GitRemote<'_> {
     /// Advance the alias under a lease against the fetched tag snapshot.
     pub fn move_major_tag(&self, repo: &IntegratedRelease, tag: &Tag) -> Result<(), Error> {
         let dir = repo.path();
         let name = format!("refs/tags/{}", tag.as_str());
-        let refs =
-            checked(git(dir).args(["for-each-ref", "--format=%(refname) %(objectname)", &name]))?;
-        let previous = refs
-            .lines()
-            .filter_map(|row| row.split_once(' '))
-            .find(|(r, _)| *r == name)
-            .map(|(_, oid)| oid);
-        if previous == Some(repo.commit.as_str()) {
+        let previous = repo.tag_object(tag)?;
+        if previous.as_deref() == Some(repo.commit.as_str()) {
             return Ok(());
         }
-        let lease = format!("--force-with-lease={name}:{}", previous.unwrap_or(""));
+        let lease = format!(
+            "--force-with-lease={name}:{}",
+            previous.as_deref().unwrap_or("")
+        );
         let spec = format!("{}:{name}", repo.commit.as_str());
         checked(self.git(dir).args(["push", &lease, &self.url, &spec])).map(|_| ())
     }

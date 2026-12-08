@@ -21,7 +21,7 @@ fn error(message: impl Into<String>) -> Diagnostic {
     )
 }
 
-fn setting(name: &str) -> Result<String, Diagnostic> {
+pub(super) fn setting(name: &str) -> Result<String, Diagnostic> {
     env::var(name)
         .ok()
         .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
@@ -32,11 +32,10 @@ fn input_dir(repo: &IntegratedRelease) -> PathBuf {
     repo.path().join(".git/bumpthis-inputs")
 }
 
-pub(super) fn snapshot_inputs(
-    repo: &IntegratedRelease,
+pub(super) fn input_names(
     releases: &[Publication],
     policy: &Verification,
-) -> Result<(), Diagnostic> {
+) -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
     for release in releases {
         names.extend(release.attachments.iter().cloned());
@@ -45,6 +44,15 @@ pub(super) fn snapshot_inputs(
             names.insert(format!("{name}.spdx.json"));
         }
     }
+    names
+}
+
+pub(super) fn snapshot_inputs(
+    repo: &IntegratedRelease,
+    releases: &[Publication],
+    policy: &Verification,
+) -> Result<(), Diagnostic> {
+    let names = input_names(releases, policy);
     if names.is_empty() {
         return Ok(());
     }
@@ -240,6 +248,21 @@ fn check_spdx(path: &Path, digest: &str) -> Result<(), Diagnostic> {
     Ok(())
 }
 
+pub(super) fn regular_input(dir: &Path, name: &str) -> Result<PathBuf, Diagnostic> {
+    let path = dir.join(name);
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err(error(format!("Expected regular artifact input '{name}'.")));
+    }
+    fs::File::open(&path).map_err(|_| error(format!("Cannot read artifact input '{name}'.")))?;
+    Ok(path)
+}
+
+pub(super) fn check_local_inputs(dir: &Path, name: &str) -> Result<(), Diagnostic> {
+    let artifact = regular_input(dir, name)?;
+    let sbom = regular_input(dir, &format!("{name}.spdx.json"))?;
+    check_spdx(&sbom, &sha256(&artifact)?)
+}
+
 impl Evidence<'_> {
     fn download(&self, name: &str, path: &Path) -> Result<bool, Diagnostic> {
         self.drafts
@@ -276,10 +299,7 @@ impl Evidence<'_> {
 
     fn input(&self, name: &str, dest: &Path, dir: Option<&Path>) -> Result<(), Diagnostic> {
         if let Some(dir) = dir {
-            let src = dir.join(name);
-            if !fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) {
-                return Err(error(format!("Expected regular artifact input '{name}'.")));
-            }
+            let src = regular_input(dir, name)?;
             fs::copy(src, dest).map_err(|_| error(format!("Cannot snapshot '{name}'.")))?;
         } else if !self.download(name, dest)? {
             return Err(error(format!("Release asset '{name}' is missing.")));

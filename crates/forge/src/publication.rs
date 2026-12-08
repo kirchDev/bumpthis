@@ -108,6 +108,19 @@ pub struct ConfirmedRelease {
     pub created: bool,
 }
 
+pub(super) fn inspect<F: Publisher>(
+    forge: &F,
+    tag: &Tag,
+    target: &ObjectId,
+    text: ReleaseText<'_>,
+    prerelease: bool,
+) -> Result<Option<Release>, Error> {
+    forge
+        .published_record(tag, target, prerelease)?
+        .map(|release| compatible(release, tag, text))
+        .transpose()
+}
+
 pub(super) fn publish<F: Publisher>(
     forge: &F,
     tag: &Tag,
@@ -137,10 +150,7 @@ pub(super) fn publish_with<F: Publisher>(
         PublicationMode::VerifyOnly => &[Capability::ReleaseLookup],
     };
     forge.require(capabilities)?;
-    let existing = forge
-        .published_record(tag, target, prerelease)?
-        .map(|release| compatible(release, tag, text))
-        .transpose()?;
+    let existing = inspect(forge, tag, target, text, prerelease)?;
     if !forge.tag_at(tag, target)? {
         if mode != PublicationMode::Publish {
             return Err(Error::Invalid("Release tag is missing"));

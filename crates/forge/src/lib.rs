@@ -254,6 +254,20 @@ pub trait Forge {
 
 /// Operations needed to reconcile a release PR identified by same-project head and base.
 pub trait ReleasePulls: Forge {
+    /// Inspect an annotated version tag without creating it.
+    fn inspect_tag(&self, _tag: &Tag, _target: &ObjectId) -> Result<bool, Error> {
+        Err(Error::Unsupported(Capability::ReleaseLookup))
+    }
+    /// Check the persisted release metadata without creating a missing record.
+    fn inspect_release(
+        &self,
+        _tag: &Tag,
+        _target: &ObjectId,
+        _text: ReleaseText<'_>,
+        _prerelease: bool,
+    ) -> Result<Option<Release>, Error> {
+        Err(Error::Unsupported(Capability::ReleaseLookup))
+    }
     fn release_comments(&self) -> Result<ReleaseComments<'_>, Error> {
         Err(Error::Invalid("Release comments require GitHub or GitLab"))
     }

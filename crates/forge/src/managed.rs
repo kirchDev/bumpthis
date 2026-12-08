@@ -437,6 +437,29 @@ impl ReleaseSnapshot {
         &self.dir.0
     }
 
+    /// Compare the planned tree, parent and trailers in the private snapshot.
+    pub fn matches_plan(
+        &self,
+        edits: &ReleaseEdits,
+        promotion: Option<u64>,
+        signoff: Option<&str>,
+        instructions: &Instructions,
+    ) -> Result<bool, Error> {
+        let tree = edited_tree(self.path(), &self.target, edits)?;
+        let Some(previous) = &self.previous else {
+            return Ok(false);
+        };
+        let message = managed_message(&self.base, tree.as_str(), promotion, signoff, instructions);
+        let info = checked(git(self.path()).args([
+            "show",
+            "-s",
+            "--format=%T %P%n%B",
+            previous.as_str(),
+        ]))?;
+        Ok(info.trim_end_matches('\n')
+            == format!("{} {}\n{message}", tree.as_str(), self.target.as_str()))
+    }
+
     pub fn prepare(&self, edits: &BTreeMap<String, String>) -> Result<ObjectId, Error> {
         self.prepare_for(edits, None)
     }

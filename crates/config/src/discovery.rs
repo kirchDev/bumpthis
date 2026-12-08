@@ -212,6 +212,48 @@ pub(crate) fn declared_members(
     resolve_member_patterns(root, commit, prefix, name, patterns, manifest)
 }
 
+/// Locate the project .npmrc used by a package in a committed npm workspace.
+pub fn npm_project_dir(
+    root: &Path,
+    commit: &str,
+    package: &Path,
+) -> Result<std::path::PathBuf, Diagnostic> {
+    let member = package
+        .join("package.json")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut npm_root = None;
+    for parent in package.ancestors() {
+        let prefix = parent.to_string_lossy().replace('\\', "/");
+        let prefix = if prefix.is_empty() {
+            prefix
+        } else {
+            format!("{prefix}/")
+        };
+        let manifest = format!("{prefix}package.json");
+        let pnpm = format!("{prefix}pnpm-workspace.yaml");
+        let files = bumpthis_git::read_root_files(root, commit, &[&manifest, &pnpm])?;
+        if matches!(files.get(&pnpm), Some(bumpthis_git::RootFile::Regular(_))) {
+            return Ok(parent.to_owned());
+        }
+        if parent != package
+            && npm_root.is_none()
+            && let Some(file) = files.get(&manifest)
+            && declared_members(
+                root,
+                Some(commit),
+                &prefix,
+                "package.json",
+                source(&manifest, file)?,
+            )?
+            .contains(&member)
+        {
+            npm_root = Some(parent.to_owned());
+        }
+    }
+    Ok(npm_root.unwrap_or_else(|| package.to_owned()))
+}
+
 /// Only uv's lock uses the workspace declaration in pyproject.toml.
 pub(crate) fn uv_workspace_members(
     root: &Path,

@@ -1,5 +1,7 @@
 mod comments;
 mod notifications;
+mod preview;
+pub(crate) use preview::preview;
 pub(crate) mod promotion;
 pub(crate) mod publish_preview;
 mod registry;
@@ -34,6 +36,9 @@ pub struct Args {
     /// Allow annotated tag and forge release creation.
     #[arg(long)]
     write: bool,
+    /// Show the ordered plan without making changes.
+    #[arg(long, conflicts_with = "write")]
+    pub(crate) dry_run: bool,
 }
 
 fn invalid(message: impl Into<String>) -> Diagnostic {
@@ -406,8 +411,14 @@ pub fn run(
     }
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
-    let release =
-        VerifiedRelease::load(client.as_ref(), &base, args.pr, args.promote, args.resend)?;
+    let release = VerifiedRelease::load(
+        client.as_ref(),
+        &base,
+        args.pr,
+        args.promote,
+        args.resend,
+        None,
+    )?;
     let (notifications, urls) = release.publish_forge(client.as_ref())?;
     if !json {
         notifications.print();
@@ -462,6 +473,7 @@ impl VerifiedRelease {
         number: u64,
         promote: Option<u64>,
         resend: Vec<String>,
+        mut preview: Option<&mut crate::dry_run::Plan>,
     ) -> Result<Self, Diagnostic> {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
         let required: &[_] = if client.bitbucket_cloud().is_some() {
@@ -476,8 +488,11 @@ impl VerifiedRelease {
         } else {
             &[PullRequestMetadata, ReleaseLookup]
         };
-        client.require(required).map_err(forge_error)?;
+        crate::dry_run::Plan::capabilities(client, required, preview.as_deref_mut())?;
         let pull = client.merged_pull(number, base).map_err(forge_error)?;
+        if let Some(plan) = preview.as_deref_mut() {
+            plan.revision = Some(pull.integrated.as_str().into());
+        }
         let repo = client
             .git_remote()
             .map_err(forge_error)?
@@ -495,7 +510,14 @@ impl VerifiedRelease {
             packages,
             notifications,
         } = publications(client, &repo)?;
-        promotion::verify(client, base, &repo, promote, &releases[0].section.date)?;
+        promotion::verify(
+            client,
+            base,
+            &repo,
+            promote,
+            &releases[0].section.date,
+            preview,
+        )?;
         Ok(Self {
             release_comments,
             number,
@@ -524,14 +546,18 @@ impl VerifiedRelease {
             && self.releases == other.releases
     }
 
-    pub fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
-        if self.release_comments
-            && urls.len() == self.releases.len()
+    fn should_comment(&self, public_releases: usize) -> bool {
+        self.release_comments
+            && public_releases == self.releases.len()
             && self
                 .releases
                 .iter()
                 .all(|p| p.section.version.candidate_base().is_none())
-            && let Err(error) = comments::run(self, client, urls)
+    }
+
+    pub fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
+        if self.should_comment(urls.len())
+            && let Err(error) = comments::run(self, client, comments::Mode::Publish(urls))
         {
             eprintln!("Release comments: {error}");
         }
