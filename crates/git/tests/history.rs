@@ -352,6 +352,19 @@ fn unborn_head_has_an_empty_unreleased_history() {
 }
 
 #[test]
+fn damaged_head_is_not_an_empty_history() {
+    let missing = "1".repeat(40);
+    for content in ["", "garbage", &missing] {
+        let repo = Repository::new();
+        repo.commit("first");
+        let branch = repo.git(&["symbolic-ref", "HEAD"]);
+        std::fs::write(repo.0.join(".git").join(branch.trim()), content).unwrap();
+        let state = read_release_state(&repo.0, &TagFormat::default());
+        assert!(state.is_err(), "{content}");
+    }
+}
+
+#[test]
 fn equal_precedence_tags_on_distinct_commits_are_ambiguous() {
     for same_commit in [false, true] {
         let repo = Repository::new();
