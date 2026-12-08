@@ -536,6 +536,18 @@ impl VerifiedRelease {
         if mode == PublicationMode::Publish {
             verification::snapshot_inputs(&self.repo, &self.releases, &self.verification)?;
         }
+        // Each publisher visits the tags in the same order. Only the creator of the
+        // last tag missing from its initial snapshot can complete the batch.
+        let existing_tags = if client.bitbucket_cloud().is_some()
+            && mode == PublicationMode::Publish
+            && !self.notifications.is_empty()
+        {
+            bumpthis_git::reachable_tags_at(self.repo.path(), self.repo.commit.as_str())?
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        } else {
+            Default::default()
+        };
         let mut records = Vec::new();
         for publication in &self.releases {
             let record =
@@ -556,9 +568,14 @@ impl VerifiedRelease {
         if client.bitbucket_cloud().is_some() {
             registry::publish(&self.repo, &self.packages, mode == PublicationMode::Publish)?;
         }
+        let completed = records
+            .iter()
+            .rfind(|(tag, _)| !existing_tags.contains(tag.as_str()))
+            .is_some_and(|(_, record)| record.created);
         Ok(notifications::dispatch(
             &self.notifications,
             &records,
+            completed,
             &self.resend,
         ))
     }

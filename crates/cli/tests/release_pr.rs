@@ -1513,31 +1513,57 @@ notifications = { team = "slack" }"#,
             time::{Duration, Instant},
         };
 
-        let (repo, path, _) =
-            merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
-        notification_fixtures(&repo, &[("slack", 200)]);
-        fs::write(repo.0.join("overlap-publishers"), "").unwrap();
-        let publish_batch = || {
-            let out = publish_with(&repo, &path, "17", &["--json"]);
-            assert!(out.status.success(), "{out:?}");
-            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-            report["data"]["notifications"]["team"].clone()
-        };
-        thread::scope(|scope| {
-            let first = scope.spawn(publish_batch);
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while !repo.0.join("release-v0.1.0").exists() {
-                assert!(
-                    Instant::now() < deadline && !first.is_finished(),
-                    "first release missing"
+        for forge in ["github", "bitbucket"] {
+            let (repo, path, _) =
+                merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
+            notification_fixtures(&repo, &[("slack", 200)]);
+            let first_record = if forge == "bitbucket" {
+                // Hold the first tag push response until the other publisher creates the second tag.
+                executable(
+                    &repo,
+                    "post-receive",
+                    r#"#!/bin/sh
+read -r old new name
+if [ "$name" = refs/tags/v0.1.0 ]; then
+    for attempt in $(seq 1 600); do
+        git show-ref --verify --quiet refs/tags/lib-v0.1.0 && exit 0
+        sleep 0.1
+    done
+fi
+"#,
                 );
-                thread::sleep(Duration::from_millis(20));
-            }
-            assert_eq!(publish_batch(), "sent");
-            assert_eq!(first.join().unwrap(), "skipped");
-        });
-        let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
-        assert_eq!(messages.lines().count(), 1);
+                repo.git(&[
+                    "config",
+                    "core.hooksPath",
+                    repo.0.join("bin").to_str().unwrap(),
+                ]);
+                ".git/refs/tags/v0.1.0"
+            } else {
+                fs::write(repo.0.join("overlap-publishers"), "").unwrap();
+                "release-v0.1.0"
+            };
+            let publish_batch = || {
+                let out = publish_with(&repo, &path, "17", &["--json", "--forge", forge]);
+                assert!(out.status.success(), "{out:?}");
+                let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                report["data"]["notifications"]["team"].clone()
+            };
+            thread::scope(|scope| {
+                let first = scope.spawn(publish_batch);
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !repo.0.join(first_record).exists() {
+                    assert!(
+                        Instant::now() < deadline && !first.is_finished(),
+                        "first release missing"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(publish_batch(), "sent");
+                assert_eq!(first.join().unwrap(), "skipped");
+            });
+            let messages = fs::read_to_string(repo.0.join("slack-messages")).unwrap();
+            assert_eq!(messages.lines().count(), 1);
+        }
     }
 
     #[test]
@@ -1632,6 +1658,16 @@ notifications = { team = "slack" }"#,
                 }
                 publish_with(&repo, &path, "17", &args)
             };
+            if !interrupted {
+                repo.git(&[
+                    "tag",
+                    "-a",
+                    "lib-v0.1.0",
+                    "-m",
+                    "lib-v0.1.0",
+                    pull["merge_commit_sha"].as_str().unwrap(),
+                ]);
+            }
             let log = repo.0.join("slack-messages");
             if interrupted {
                 fs::write(repo.0.join("fail-cli"), "").unwrap();
