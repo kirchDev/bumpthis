@@ -76,6 +76,9 @@ fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, Entry>, Diagnostic> {
     while let Some(dir) = directories.pop() {
         for entry in fs::read_dir(dir).map_err(invalid)? {
             let path = entry.map_err(invalid)?.path();
+            if path == root.join(".git") {
+                continue;
+            }
             let metadata = fs::symlink_metadata(&path).map_err(invalid)?;
             let info = if metadata.is_symlink() {
                 Entry::Link(fs::read_link(&path).map_err(invalid)?)
@@ -96,6 +99,23 @@ fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, Entry>, Diagnostic> {
     Ok(files)
 }
 
+pub fn check_paths<'a>(
+    command: &ReleaseCommand,
+    managed: impl Iterator<Item = &'a String> + Clone,
+) -> Result<(), Diagnostic> {
+    for path in &command.paths {
+        if managed
+            .clone()
+            .any(|edit| Path::new(edit).starts_with(path) || Path::new(path).starts_with(edit))
+        {
+            return Err(invalid(format!(
+                "Declared command path {path} overlaps a bumpthis-managed release path."
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn before_commit(
     snapshot: &ReleaseSnapshot,
     edits: &mut BTreeMap<String, String>,
@@ -103,16 +123,7 @@ pub fn before_commit(
     versions: &Versions,
     dry_run: bool,
 ) -> Result<(), Diagnostic> {
-    for path in &command.paths {
-        if edits
-            .keys()
-            .any(|edit| Path::new(edit).starts_with(path) || Path::new(path).starts_with(edit))
-        {
-            return Err(invalid(format!(
-                "Declared command path {path} overlaps a planned release edit."
-            )));
-        }
-    }
+    check_paths(command, edits.keys())?;
     let paths = command.paths.iter().map(String::as_str).collect::<Vec<_>>();
     for (name, entry) in
         bumpthis_git::read_root_files(snapshot.path(), snapshot.target.as_str(), &paths)?
@@ -128,11 +139,15 @@ pub fn before_commit(
         return Ok(());
     }
     let tree = snapshot.planned_tree(edits).map_err(forge_error)?;
-    let checkout = ReleaseCheckout::new(snapshot.path(), tree.as_str())?;
+    let checkout = ReleaseCheckout::new(
+        snapshot.path(),
+        snapshot.target.as_str(),
+        Some(tree.as_str()),
+    )?;
     let root = checkout.path();
-    let before = inventory(&root)?;
-    execute(&root, command, versions)?;
-    let after = inventory(&root)?;
+    let before = inventory(root)?;
+    execute(root, command, versions)?;
+    let after = inventory(root)?;
     for path in before.keys() {
         if !after.contains_key(path) {
             return Err(invalid(format!(
@@ -169,7 +184,7 @@ pub fn before_commit(
                 "Unsupported file type or mode change at {name}."
             )));
         }
-        let content = fs::read_to_string(root.join(path)).map_err(invalid)?;
+        let content = String::from_utf8(checkout.normalized_bytes(&name)?).map_err(invalid)?;
         if content.contains('\0') {
             return Err(invalid(format!("Expected text in {name}.")));
         }
@@ -184,6 +199,6 @@ pub fn after_publication(
     command: &ReleaseCommand,
     versions: &Versions,
 ) -> Result<(), Diagnostic> {
-    let checkout = ReleaseCheckout::new(root, commit)?;
-    execute(&checkout.path(), command, versions)
+    let checkout = ReleaseCheckout::new(root, commit, None)?;
+    execute(checkout.path(), command, versions)
 }

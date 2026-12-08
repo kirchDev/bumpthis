@@ -114,7 +114,7 @@ mod lifecycle {
                 r#"
 [release-commands.before-commit]
 argv = ["sh", "generate.sh", "{}"]
-paths = ["release.txt"]
+paths = ["release.txt", "revision.txt", "stamp.txt"]
 "#,
                 repo.0.join("command-ran").display()
             ),
@@ -125,6 +125,8 @@ paths = ["release.txt"]
             r#"{"name":"widget","version":"0.0.0"}"#,
         )
         .unwrap();
+        fs::write(repo.0.join(".gitattributes"), "stamp.txt text eol=crlf\n").unwrap();
+        fs::write(repo.0.join("stamp.txt"), "old\n").unwrap();
         fs::write(
             repo.0.join("generate.sh"),
             r#"set -eu
@@ -132,6 +134,10 @@ test -z "${GITHUB_TOKEN:-}"
 test "$BUMPTHIS_RELEASE_VERSIONS" = '{".":"0.1.0"}'
 touch "$1"
 cat CHANGELOG.md > release.txt
+git rev-parse HEAD > revision.txt
+test -z "$(git remote)"
+git ls-files --eol stamp.txt | grep -q w/crlf
+sed -i s/old/new/ stamp.txt
 "#,
         )
         .unwrap();
@@ -149,8 +155,61 @@ cat CHANGELOG.md > release.txt
             repo.git(&["show", "bumpthis/release/main:release.txt"]),
             repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
         );
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:revision.txt"]),
+            repo.git(&["rev-parse", "HEAD"])
+        );
+        let raw = Command::new("git")
+            .current_dir(&repo.0)
+            .args(["show", "bumpthis/release/main:stamp.txt"])
+            .output()
+            .unwrap();
+        assert_eq!(raw.stdout, b"new\n");
         assert!(repo.0.join("command-ran").exists());
         assert!(!repo.0.join("release.txt").exists());
+        repo.git(&["checkout", "bumpthis/release/main"]);
+        assert!(
+            repo.git(&["status", "--porcelain", "--", "stamp.txt"])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn idle_component_changelogs_are_reserved_before_running_a_command() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"
+components.api.path = "api"
+components.web.path = "web"
+changelog-files.web = "docs/web.md"
+release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
+"#,
+        )
+        .unwrap();
+        for name in ["api", "web"] {
+            fs::create_dir(repo.0.join(name)).unwrap();
+            fs::write(
+                repo.0.join(name).join("package.json"),
+                json!({"name":name,"version":"1.0.0"}).to_string(),
+            )
+            .unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        for tag in ["api-v1.0.0", "web-v1.0.0"] {
+            repo.git(&["tag", tag]);
+        }
+        fs::write(repo.0.join("api/file"), "fix").unwrap();
+        repo.git(&["add", "api/file"]);
+        repo.commit("fix: update api");
+        let before = repo.git(&["show-ref"]);
+        let output = release(&repo, &mock_forge(&repo));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("docs/web.md overlaps"),
+            "{output:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
     }
 
     #[test]

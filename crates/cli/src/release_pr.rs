@@ -300,6 +300,9 @@ pub(crate) fn reconcile(
             _ => commands::Commands::default(),
         };
         let before_commit = config.release_commands.before_commit.clone();
+        if let Some(command) = &before_commit {
+            crate::release_commands::check_paths(command, plan::destinations(&config)?.values())?;
+        }
         let ((mut edits, notes), versions, signoff) = if let Some(number) = promote {
             let promotion = crate::release::promotion::plan(
                 client.as_ref(),
