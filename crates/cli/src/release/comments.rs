@@ -16,7 +16,7 @@ pub(super) fn run(
     let root = release.repo.path();
     release
         .repo
-        .select_preparation_base()
+        .select_integration_parent()
         .map_err(forge_error)?;
     let config = bumpthis_config::load_at_revision(root, release.repo.parent.as_str())?;
     let line = config.branch_line(release.base.as_str())?;
@@ -68,13 +68,13 @@ pub(super) fn run(
     }
     let mut pulls = BTreeMap::<u64, BTreeSet<String>>::new();
     for (id, entries) in commits {
-        let pull = forge
-            .pull(&ObjectId::new(&id).map_err(forge_error)?)
-            .map_err(|error| {
-                invalid(format!(
-                    "Cannot resolve pull request for commit {id}: {error}"
-                ))
-            })?;
+        let pull = match forge.pull(&ObjectId::new(&id).map_err(forge_error)?) {
+            Ok(pull) => pull,
+            Err(error) => {
+                eprintln!("Release comments: cannot resolve pull request for commit {id}: {error}");
+                continue;
+            }
+        };
         if let Some(number) = pull
             && number != release.number
             && Some(number) != release.repo.promotion
@@ -82,53 +82,35 @@ pub(super) fn run(
             pulls.entry(number).or_default().extend(entries);
         }
     }
-    let mut issues = BTreeMap::<ReleasedItem, BTreeSet<String>>::new();
-    // A missing relationship could leave a shared issue with an incomplete component list.
-    let mut complete = true;
-    for (&pull, entries) in &pulls {
-        match forge.closed_issues(pull) {
-            Ok(numbers) => {
-                for number in numbers {
-                    issues
-                        .entry(ReleasedItem::Issue(number))
-                        .or_default()
-                        .extend(entries.iter().cloned());
-                }
+    let mut items = BTreeMap::<ReleasedItem, BTreeSet<String>>::new();
+    for (pull, entries) in pulls {
+        let closures = forge.visit_closed_issues(pull, |issue, closed| match closed {
+            Ok(true) => {
+                items.entry(ReleasedItem::Issue(issue)).or_default().extend(entries.iter().cloned());
             }
-            Err(error) => {
-                eprintln!(
-                    "Release comments: cannot confirm issues closed by pull request #{pull}: {error}"
-                );
-                complete = false;
-            }
+            Ok(false) => {}
+            Err(error) => eprintln!("Release comments: cannot confirm that pull request #{pull} closed issue #{issue}: {error}"),
+        });
+        if let Err(error) = closures {
+            eprintln!(
+                "Release comments: cannot confirm issues closed by pull request #{pull}: {error}"
+            );
         }
-    }
-    let mut items: BTreeMap<_, _> = pulls
-        .into_iter()
-        .map(|(n, entries)| (ReleasedItem::Pull(n), entries))
-        .collect();
-    if complete {
-        items.extend(issues);
-    }
-    if items.is_empty() {
-        return Ok(());
+        items.insert(ReleasedItem::Pull(pull), entries);
     }
     let marker = format!("<!-- bumpthis:release:{} -->", release.repo.commit.as_str());
-    forge
-        .with_lock(&release.repo.commit, || {
-            for (item, entries) in items {
-                let message = format!(
-                    "Released in:\n\n{}",
-                    entries
-                        .into_iter()
-                        .map(|e| format!("- {e}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                );
-                if let Err(error) = forge.deliver(item, &runner, &marker, &message) {
-                    eprintln!("Release comment for {item:?}: delivery unconfirmed ({error}).");
-                }
-            }
-        })
-        .map_err(forge_error)
+    for (item, entries) in items {
+        let message = format!(
+            "Released in:\n\n{}",
+            entries
+                .into_iter()
+                .map(|e| format!("- {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        if let Err(error) = forge.deliver(item, &runner, &marker, &message) {
+            eprintln!("Release comment for {item:?}: delivery unconfirmed ({error}).");
+        }
+    }
+    Ok(())
 }

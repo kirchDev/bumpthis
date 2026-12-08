@@ -310,9 +310,14 @@ impl IntegratedRelease {
         Ok(())
     }
 
-    /// Select the verified preparation base for read-only component history queries.
-    pub fn select_preparation_base(&self) -> Result<(), Error> {
-        checked(git(self.path()).args(["update-ref", "--no-deref", "HEAD", self.parent.as_str()]))?;
+    /// Include target-branch changes up to integration, excluding the release edits.
+    pub fn select_integration_parent(&self) -> Result<(), Error> {
+        checked(git(self.path()).args([
+            "update-ref",
+            "--no-deref",
+            "HEAD",
+            &format!("{}^1", self.commit.as_str()),
+        ]))?;
         Ok(())
     }
 

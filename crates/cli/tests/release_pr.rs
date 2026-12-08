@@ -1250,6 +1250,56 @@ notifications = { team = "slack" }"#,
     }
 
     #[test]
+    fn release_comments_follow_surviving_changes_at_integration_despite_a_failed_lookup() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "release-comments = true").unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml", "package.json"]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        let fix = |file: &str| {
+            fs::write(repo.0.join(file), "fixed").unwrap();
+            repo.git(&["add", file]);
+            repo.commit(&format!("fix: {file}"));
+            repo.git(&["rev-parse", "HEAD"])
+        };
+        let early = fix("early");
+        let removed = fix("removed");
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+
+        let late = fix("late");
+        repo.git(&["revert", "--no-edit", &removed]);
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        fs::write(
+            repo.0.join("mock-comments"),
+            json!({early:23, late:24, removed:25}).to_string(),
+        )
+        .unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            repo.0.join("comments-24").exists(),
+            "late fix missed: {out:?}"
+        );
+        assert!(
+            !repo.0.join("comments-25").exists(),
+            "reverted fix included"
+        );
+        assert!(repo.0.join("comments-23").exists());
+        assert!(
+            repo.0.join("comments-42").exists(),
+            "confirmed issue missed: {out:?}"
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("#24"));
+    }
+
+    #[test]
     fn release_comments_are_opt_in_and_reruns_fill_only_missing_items() {
         for enabled in [false, true] {
             let settings = if enabled {

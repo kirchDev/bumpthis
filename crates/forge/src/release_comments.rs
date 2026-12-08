@@ -1,5 +1,5 @@
 //! Forge evidence and idempotent delivery for post-publication comments.
-use crate::{Discussion, Error, GitHub, GitLab, ObjectId, ReleasePulls, http::encode};
+use crate::{Discussion, Error, GitHub, GitLab, ObjectId, ReleasePulls};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -61,9 +61,12 @@ impl ReleaseComments<'_> {
         Ok(rows)
     }
 
-    pub fn closed_issues(&self, pull: u64) -> Result<Vec<u64>, Error> {
+    pub fn visit_closed_issues(
+        &self,
+        pull: u64,
+        mut visit: impl FnMut(u64, Result<bool, Error>),
+    ) -> Result<(), Error> {
         let discussion = self.discussion(pull)?;
-        let mut issues = Vec::new();
         match self {
             Self::GitHub(_) => {
                 let (owner, repo) = discussion
@@ -84,7 +87,7 @@ impl ReleaseComments<'_> {
                                 .is_some_and(|s| s.eq_ignore_ascii_case(discussion.project))
                             && issue["timelineItems"]["nodes"][0]["closer"]["id"] == id
                         {
-                            issues.push(number(issue, "number")?);
+                            visit(number(issue, "number")?, Ok(true));
                         }
                     }
                     if !refs["pageInfo"]["hasNextPage"]
@@ -111,49 +114,20 @@ impl ReleaseComments<'_> {
                         continue;
                     }
                     let iid = number(&issue, "iid")?;
-                    let events = self.pages(&format!("/issues/{iid}/resource_state_events"))?;
-                    if events
-                        .iter()
-                        .max_by_key(|row| row["id"].as_u64())
-                        .is_some_and(|event| {
-                            event["state"] == "closed" && event["source_merge_request_id"] == id
-                        })
-                    {
-                        issues.push(iid);
-                    }
+                    let closed = self
+                        .pages(&format!("/issues/{iid}/resource_state_events"))
+                        .map(|events| {
+                            events
+                                .iter()
+                                .max_by_key(|row| row["id"].as_u64())
+                                .is_some_and(|event| {
+                                    event["state"] == "closed"
+                                        && event["source_merge_request_id"] == id
+                                })
+                        });
+                    visit(iid, closed);
                 }
             }
-        }
-        Ok(issues)
-    }
-
-    /// The forge atomically creates a per-release branch. Only its creator delivers.
-    pub fn with_lock(&self, commit: &ObjectId, deliver: impl FnOnce()) -> Result<(), Error> {
-        let name = format!("bumpthis/comments/{}", commit.as_str());
-        let discussion = self.discussion(0)?;
-        let (create, payload, delete) = match self {
-            Self::GitHub(_) => (
-                "/git/refs",
-                json!({"ref":format!("refs/heads/{name}"),"sha":commit.as_str()}),
-                format!("/git/refs/heads/{name}"),
-            ),
-            Self::GitLab(..) => (
-                "/repository/branches",
-                json!({"branch":name,"ref":commit.as_str()}),
-                format!("/repository/branches/{}", encode(&name)),
-            ),
-        };
-        discussion
-            .api
-            .request::<Value>("POST", create, Some(&payload))?;
-        deliver();
-        let url = format!("{}{delete}", discussion.api.endpoint);
-        let (status, _) = discussion
-            .api
-            .http
-            .send("DELETE", &url, &discussion.api.token, None)?;
-        if !(200..300).contains(&status) {
-            return Err(Error::Http(status));
         }
         Ok(())
     }

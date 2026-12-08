@@ -452,6 +452,7 @@ fn release_comments_follow_the_latest_local_issue_closure() {
             json!([
                 {"state":"closed","project_id":23,"iid":3},
                 {"state":"closed","project_id":99,"iid":3},
+                {"state":"closed","project_id":23,"iid":5},
                 {"state":"closed","project_id":23,"iid":4}
             ]),
         ),
@@ -459,6 +460,11 @@ fn release_comments_follow_the_latest_local_issue_closure() {
             "/issues/3/resource_state_events?per_page=100&page=1",
             200,
             json!([{"id":10,"state":"closed","source_merge_request_id":100}]),
+        ),
+        get(
+            "/issues/5/resource_state_events?per_page=100&page=1",
+            503,
+            json!({}),
         ),
         get(
             "/issues/4/resource_state_events?per_page=100&page=1",
@@ -474,5 +480,9 @@ fn release_comments_follow_the_latest_local_issue_closure() {
         comments.pull(&ObjectId::new(SHA).unwrap()).unwrap(),
         Some(17)
     );
-    assert_eq!(comments.closed_issues(17).unwrap(), [3]);
+    let mut closures = Vec::new();
+    comments
+        .visit_closed_issues(17, |issue, closed| closures.push((issue, closed.ok())))
+        .unwrap();
+    assert_eq!(closures, [(3, Some(true)), (5, None), (4, Some(false))]);
 }

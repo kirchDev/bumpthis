@@ -64,21 +64,26 @@ if method == "POST":
         print(path, file=log)
 
 if (root / "mock-comments").exists():
+    if path == "/git/refs" and payload["ref"].startswith("refs/heads/"):
+        respond({}, 403)
     if url == "https://api.github.com/graphql":
         if "viewer" in payload["query"]:
             respond({"data": {"viewer": {"login": "release-bot"}}})
+        if payload["variables"]["pr"] == 24:
+            respond({}, 503)
         assert payload["variables"]["pr"] == 23
         issue = {"number": 42, "closed": True, "repository": {"nameWithOwner": "org/repo"},
                  "timelineItems": {"nodes": [{"closer": {"id": "pr23"}}]}}
         refs = {"nodes": [issue], "pageInfo": {"hasNextPage": False}}
         respond({"data": {"repository": {"pullRequest": {"id": "pr23", "closingIssuesReferences": refs}}}})
     if path.startswith("/commits/") and "/pulls?" in path:
-        respond([{"number": 23, "title": "Add feature", "merged_at": "yesterday",
+        associations = (root / "mock-comments").read_text()
+        number = json.loads(associations).get(path.split("/")[2]) if associations else 23
+        if number is None:
+            respond([])
+        respond([{"number": number, "title": "Add feature", "merged_at": "yesterday",
                   "base": {"repo": {"full_name": "org/repo"}}}])
-    if path.startswith("/git/refs/heads/bumpthis/comments/") and method == "DELETE":
-        git("update-ref", "-d", path.removeprefix("/git/"))
-        respond({}, 204)
-    if path.startswith(("/issues/23/comments", "/issues/42/comments")):
+    if path.startswith("/issues/") and "/comments" in path:
         file = root / ("comments-" + path.split("/")[2])
         comments = json.loads(file.read_text()) if file.exists() else []
         if method == "POST":
