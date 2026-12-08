@@ -44,6 +44,13 @@ fn candidates(manifest: &Path) -> &'static [&'static str] {
     }
 }
 
+pub(super) fn is_lockfile(name: &str) -> bool {
+    super::graph::MANIFESTS
+        .into_iter()
+        .chain(["composer.json"])
+        .any(|manifest| candidates(Path::new(manifest)).contains(&name))
+}
+
 // Read the format marker for diagnostics only. A binary or unversioned
 // format still blocks the edit and reports its version as unknown.
 fn unsupported_version(name: &str, source: &str) -> Option<String> {

@@ -11,6 +11,7 @@ pub use lockfiles::plan_lockfiles;
 mod compat;
 mod ecosystems;
 mod markers;
+mod plugin;
 pub(crate) mod presets;
 mod structured;
 pub use markers::{

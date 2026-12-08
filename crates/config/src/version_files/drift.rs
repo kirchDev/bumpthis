@@ -114,6 +114,29 @@ pub fn version_drift(
             }
         }
         if let Some(selectors) = configured.get(&path) {
+            if let [file] = selectors.as_slice()
+                && file.updater == crate::Updater::Plugin
+            {
+                let found =
+                    super::plugin::Assigned::new(root, (!working).then_some(head), config, file)
+                        .and_then(|plugin| plugin.read(source));
+                match found {
+                    Ok(found) if found != release.version.as_str() => {
+                        differences.entry(path.clone()).or_default().insert(
+                            0,
+                            Difference {
+                                field: "version".into(),
+                                found,
+                                expected: release.version.to_string(),
+                                span: None,
+                            },
+                        );
+                    }
+                    Ok(_) => (),
+                    Err(error) => findings.push(error),
+                }
+                continue;
+            }
             match markers::configured_replacements(
                 root,
                 &release.commit,

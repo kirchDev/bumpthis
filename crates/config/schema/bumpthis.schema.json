@@ -340,6 +340,7 @@
     },
     "Updater": {
       "enum": [
+        "plugin",
         "helm-app-version",
         "citation",
         "codemeta",
