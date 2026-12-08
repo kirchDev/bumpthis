@@ -276,6 +276,7 @@ pub fn changelog_entries<'a, Id>(
         };
         let pull = membership(&decision.id);
         let (scope, subject) = pull
+            .filter(|_| decision.plugin.is_none())
             .and_then(|(_, title)| title)
             .map_or((scope, subject), title_parts);
         let subject = if options.changelog_sentence_case == Some(true) {

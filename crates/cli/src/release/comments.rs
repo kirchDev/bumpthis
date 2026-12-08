@@ -94,9 +94,9 @@ pub(super) fn run(
         let stage = StableVersion::parse(state.current_version())
             .expect("validated version")
             .stage();
-        for change in state
-            .bump(stage, config.rules_for(component))
-            .release_commits()
+        for change in
+            crate::commit_rules::score(&state, stage, config.rules_for(component), &config)?
+                .release_commits()
         {
             commits
                 .entry(change.id.clone())

@@ -451,7 +451,12 @@ impl Prediction {
         let current = baseline.clone().unwrap_or_else(|| {
             StableVersion::parse(state.current_version()).expect("validated release version")
         });
-        let mut report = state.bump(current.stage(), config.rules_for(component));
+        let mut report = crate::commit_rules::score(
+            &state,
+            current.stage(),
+            config.rules_for(component),
+            config,
+        )?;
         let overrides =
             overrides::Overrides::apply(&state, &mut report, config, component, &current, files)?;
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)

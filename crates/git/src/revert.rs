@@ -162,39 +162,42 @@ impl ReleaseState {
     fn scoring_history(&self) -> impl Iterator<Item = HistoryEntry> + Clone {
         self.commits.iter().map(|c| {
             let parsed = parse(&c.message);
-            let effect = match c.kind {
-                CommitKind::Merge { resolution_change }
-                    if !resolution_change || parsed.is_err() =>
-                {
-                    HistoryEffect::IgnoredMerge
-                }
-                _ => match &c.revert {
-                    Some(target) if self.corrections.replaces(&c.id) => {
-                        HistoryEffect::CorrectedRevert {
-                            target: target.clone(),
-                            dropped: c.kind == CommitKind::OverrideOnly,
-                        }
-                    }
-                    Some(RevertTarget::Released(id)) if c.kind == CommitKind::OverrideOnly => {
-                        HistoryEffect::ReleasedRevertOverrideOnly(id.clone())
-                    }
-                    Some(target) => {
-                        let blocks = bumpthis_core::overrides::Blocks::parse(&c.message);
-                        if c.release_as.is_some()
-                            || blocks.replacements.is_some()
-                            || !blocks.notes.is_empty()
-                        {
-                            HistoryEffect::RevertWithInstructions(target.clone())
-                        } else {
-                            HistoryEffect::Revert(target.clone())
-                        }
-                    }
-                    None if c.kind == CommitKind::OverrideOnly => HistoryEffect::OverrideOnly,
-                    None => HistoryEffect::Ordinary,
-                },
-            };
+            let effect = self.history_effect(c, parsed.is_ok());
             (c.id.clone(), parsed, effect)
         })
+    }
+
+    /// Apply Git attribution and rollback evidence to the selected interpretation of a message.
+    pub fn history_effect(&self, c: &Commit, conventional: bool) -> HistoryEffect<String> {
+        match c.kind {
+            CommitKind::Merge { resolution_change } if !resolution_change || !conventional => {
+                HistoryEffect::IgnoredMerge
+            }
+            _ => match &c.revert {
+                Some(target) if self.corrections.replaces(&c.id) => {
+                    HistoryEffect::CorrectedRevert {
+                        target: target.clone(),
+                        dropped: c.kind == CommitKind::OverrideOnly,
+                    }
+                }
+                Some(RevertTarget::Released(id)) if c.kind == CommitKind::OverrideOnly => {
+                    HistoryEffect::ReleasedRevertOverrideOnly(id.clone())
+                }
+                Some(target) => {
+                    let blocks = bumpthis_core::overrides::Blocks::parse(&c.message);
+                    if c.release_as.is_some()
+                        || blocks.replacements.is_some()
+                        || !blocks.notes.is_empty()
+                    {
+                        HistoryEffect::RevertWithInstructions(target.clone())
+                    } else {
+                        HistoryEffect::Revert(target.clone())
+                    }
+                }
+                None if c.kind == CommitKind::OverrideOnly => HistoryEffect::OverrideOnly,
+                None => HistoryEffect::Ordinary,
+            },
+        }
     }
 }
 

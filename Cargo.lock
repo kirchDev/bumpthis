@@ -160,6 +160,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shell-words",
+ "wat",
  "yaml_serde",
 ]
 

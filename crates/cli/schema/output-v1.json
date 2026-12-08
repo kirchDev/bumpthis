@@ -534,6 +534,7 @@
               "rule": {
                 "type": "string"
               },
+              "plugin": { "type": "string" },
               "conventional": {
                 "type": "boolean"
               }

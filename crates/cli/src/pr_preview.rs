@@ -56,6 +56,7 @@ fn escape(text: &str) -> String {
 
 fn forecast(
     pr: &PreviewPull,
+    config: &bumpthis_config::Config,
     paths: Option<std::collections::BTreeSet<String>>,
     changes: &impact::ChangeFileUpdates,
 ) -> Report {
@@ -75,7 +76,7 @@ fn forecast(
         },
     };
     let calculate =
-        |lint| impact::preview_changes(&repository, &pr.title, Some(&paths), changes, lint);
+        |lint| impact::preview_changes(&repository, config, &pr.title, Some(&paths), changes, lint);
     let mut result = calculate(true);
     let lint_failure = result
         .as_ref()
@@ -86,6 +87,7 @@ fn forecast(
     let (state, summary) = match result {
         Err(err) if matches!(err.code, "lint.invalid_message" | "lint.unknown_type") =>
             (State::Failure, "The title fails Conventional Commit lint. Edit it and the preview will refresh.".into()),
+        Err(err) if err.code.starts_with("plugin.") => (State::Error, format!("Preview unavailable: {}", escape(&err.message))),
         Err(err) => (State::Error, format!("Preview unavailable (<code>{}</code>).", escape(err.code))),
         Ok(_) if !complete => (State::Success, "Title passes. Forecast unavailable because GitHub returned an incomplete changed-file list.".into()),
         Ok(rows) if rows.is_empty() => (State::Success, "No configured component is affected.".into()),
@@ -143,7 +145,7 @@ fn execute(mode: Mode) -> Result<String, Failure> {
             if bumpthis_git::head_commit(Path::new("."))?.as_deref() != Some(&live.base.sha) {
                 return Err("Checked-out revision differs from PR base".into());
             }
-            let config = bumpthis_config::load_preview(Path::new("."))?.config;
+            let config = bumpthis_config::load_at_revision(Path::new("."), &live.base.sha)?;
             let is_change = |path: &str| {
                 Path::new(path).parent() == Some(Path::new(&config.changeset_dir))
                     && path.ends_with(".md")
@@ -176,7 +178,7 @@ fn execute(mode: Mode) -> Result<String, Failure> {
             if github.current_preview(&pr)?.is_none() {
                 return Ok("stale".into());
             }
-            let report = forecast(&pr, paths, &changes);
+            let report = forecast(&pr, &config, paths, &changes);
             append(
                 "GITHUB_OUTPUT",
                 &format!("report={}", serde_json::to_string(&report)?),

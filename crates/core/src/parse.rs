@@ -57,7 +57,7 @@ pub fn parse(message: &str) -> Result<Commit, NonConventional> {
     })
 }
 
-pub(crate) fn valid_type(kind: &str) -> bool {
+pub fn valid_type(kind: &str) -> bool {
     !kind.is_empty()
         && kind
             .chars()

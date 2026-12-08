@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+#[path = "support/commit_rules.rs"]
+mod commit_rules;
 mod support;
 
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
@@ -175,9 +177,12 @@ fn action_installs_the_checked_archive_for_the_runner_and_passes_through_status(
 fn preview_calculates_against_the_pr_base_with_paginated_renames() {
     use serde_json::{Value, json};
     let repo = Repo::new();
+    commit_rules::configure(&repo);
+    let config_file = repo.0.join("bumpthis.toml");
+    let config = fs::read_to_string(&config_file).unwrap();
     fs::write(
-        repo.0.join("bumpthis.toml"),
-        "[components.api]\n[components.ui]\n",
+        &config_file,
+        format!("{config}\n[components.api]\n[components.ui]\n"),
     )
     .unwrap();
     repo.git(&["add", "."]);
@@ -186,6 +191,8 @@ fn preview_calculates_against_the_pr_base_with_paginated_renames() {
     repo.git(&["tag", "ui-v2.0.0"]);
     let base = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["checkout", "--detach", "-q", &base]);
+    fs::write(&config_file, "").unwrap();
+    fs::write(repo.0.join("rules.wasm"), b"untrusted working copy").unwrap();
     let curl = repo.0.join("curl");
     fs::write(
         &curl,
@@ -216,6 +223,7 @@ printf '\n200:50'
     )
     .unwrap();
     for (count, title, state, detail) in [
+        (101, "SEARCH+ add endpoint", "success", "1.3.0"),
         (101, "fix: move endpoint", "success", "1.2.1"),
         (102, "fix: move endpoint", "success", "incomplete"),
         (102, "fix: handwritten", "success", "1.3.0"),
@@ -265,7 +273,7 @@ printf '\n200:50'
             report["summary"].as_str().unwrap().contains(detail),
             "{report}"
         );
-        if count == 101 {
+        if count == 101 && title.starts_with("fix:") {
             assert!(report["summary"].as_str().unwrap().contains("2.0.1"));
         }
     }
