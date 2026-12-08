@@ -42,7 +42,8 @@ pub(crate) fn plan(
     let mut pull_notes = Vec::new();
     let candidate = publications(client, &repo)?;
     for publication in candidate.releases {
-        if candidate.verification.sign_tags
+        if !publication.attachments.is_empty()
+            || candidate.verification.sign_tags
             || candidate
                 .verification
                 .artifacts

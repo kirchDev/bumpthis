@@ -116,6 +116,20 @@ pub(super) fn publish<F: Publisher>(
     prerelease: bool,
     mode: PublicationMode,
 ) -> Result<ConfirmedRelease, Error> {
+    publish_with(forge, tag, target, text, prerelease, mode, || {
+        forge.create_release(tag, target, text, prerelease)
+    })
+}
+
+pub(super) fn publish_with<F: Publisher>(
+    forge: &F,
+    tag: &Tag,
+    target: &ObjectId,
+    text: ReleaseText<'_>,
+    prerelease: bool,
+    mode: PublicationMode,
+    create: impl FnOnce() -> Result<Release, Error>,
+) -> Result<ConfirmedRelease, Error> {
     let capabilities: &[_] = match mode {
         PublicationMode::Publish | PublicationMode::PublishTagged => {
             &[Capability::ReleaseLookup, Capability::ReleaseCreate]
@@ -148,7 +162,7 @@ pub(super) fn publish<F: Publisher>(
     if mode == PublicationMode::VerifyOnly {
         return Err(Error::Invalid("Expected a published forge release"));
     }
-    let created = forge.create_release(tag, target, text, prerelease);
+    let created = create();
     let succeeded = created.is_ok();
     // A conflict or lost response can mean a concurrent publisher succeeded. The
     // lookup can also lag behind a successful create response.
