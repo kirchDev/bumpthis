@@ -2,7 +2,15 @@
 
 name: Build CLI release assets
 
-on: workflow_call
+on:
+  workflow_call:
+  # Try the build before a release depends on it.
+  pull_request:
+    branches:
+      - dev
+    paths:
+      - .github/workflows/publish-cli-binaries.yml
+      - rust-toolchain.toml
 
 permissions:
   contents: read
@@ -16,6 +24,10 @@ jobs:
             target: x86_64-unknown-linux-musl
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.target }}
@@ -25,7 +37,9 @@ jobs:
           persist-credentials: false
       - run: rustup target add "$TARGET"
       - run: cargo build --locked --release --target "$TARGET" --package bumpthis --bin bumpthis
-      - run: tar --mtime=@0 --owner=0 --group=0 -czf "bumpthis-$TARGET.tar.gz" -C "target/$TARGET/release" bumpthis
+      - run: '"target/$TARGET/release/bumpthis" --version'
+      # macOS runners provide GNU tar as gtar.
+      - run: $(command -v gtar || command -v tar) --mtime=@0 --owner=0 --group=0 -czf "bumpthis-$TARGET.tar.gz" -C "target/$TARGET/release" bumpthis
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-${{ matrix.target }}
@@ -46,7 +60,7 @@ jobs:
       - name: Create checksums and SPDX documents
         working-directory: assets
         env:
-          COMMITTED_AT: ${{ github.event.head_commit.timestamp }}
+          COMMITTED_AT: ${{ github.event.head_commit.timestamp || github.event.pull_request.updated_at }}
         run: |
           SOURCE_DATE_EPOCH=$(date -d "$COMMITTED_AT" +%s)
           export SOURCE_DATE_EPOCH
