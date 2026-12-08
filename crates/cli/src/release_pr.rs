@@ -299,7 +299,8 @@ pub(crate) fn reconcile(
             )?,
             _ => commands::Commands::default(),
         };
-        let ((edits, notes), signoff) = if let Some(number) = promote {
+        let before_commit = config.release_commands.before_commit.clone();
+        let ((mut edits, notes), versions, signoff) = if let Some(number) = promote {
             let promotion = crate::release::promotion::plan(
                 client.as_ref(),
                 &base,
@@ -309,7 +310,11 @@ pub(crate) fn reconcile(
                 Some(&args.workspace_owner),
                 preview.as_deref_mut(),
             )?;
-            ((promotion.edits, promotion.pull_notes), promotion.signoff)
+            (
+                (promotion.edits, promotion.pull_notes),
+                promotion.versions,
+                promotion.signoff,
+            )
         } else {
             let mut plan = plan::Plan::load(
                 &snapshot,
@@ -333,12 +338,29 @@ pub(crate) fn reconcile(
                     _ => continue,
                 }
             }
+            let versions = plan
+                .predictions
+                .iter()
+                .filter_map(|(name, p)| Some((name.clone(), p.version_text()?.to_string())))
+                .collect();
             let signoff = plan.config.signoff.clone();
             (
                 plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?,
+                versions,
                 signoff,
             )
         };
+        if !edits.is_empty()
+            && let Some(command) = &before_commit
+        {
+            crate::release_commands::before_commit(
+                &snapshot,
+                &mut edits,
+                command,
+                &versions,
+                preview.is_some(),
+            )?;
+        }
         if let Some(plan) = preview {
             use crate::dry_run::State;
             if edits.is_empty() {
@@ -364,8 +386,15 @@ pub(crate) fn reconcile(
                     let matches = matches!(files.get(path), Some(bumpthis_git::RootFile::Regular(bytes)) if *bytes == content.as_bytes());
                     plan.edit(State::from_done(matches), path, content);
                 }
+                if let Some(command) = &before_commit {
+                    crate::release_commands::preview(plan, "Before release commit", command);
+                }
                 plan.add(
-                    State::from_done(current),
+                    if before_commit.is_some() {
+                        State::NotVerifiable
+                    } else {
+                        State::from_done(current)
+                    },
                     format!("Update managed branch {}", head.as_str()),
                 );
                 let body = pull_body(bumpthis_forge::MANAGED_MARKER, &notes);

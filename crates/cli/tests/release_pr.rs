@@ -106,6 +106,73 @@ mod lifecycle {
     }
 
     #[test]
+    fn before_commit_command_reads_planned_files_and_dry_run_only_lists_it() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"
+[release-commands.before-commit]
+argv = ["sh", "generate.sh"]
+paths = ["release.txt"]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("generate.sh"),
+            r#"set -eu
+test -z "${GITHUB_TOKEN:-}"
+test "$BUMPTHIS_RELEASE_VERSIONS" = '{".":"0.1.0"}'
+cat CHANGELOG.md > release.txt
+"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        let preview = release_with(&repo, &path, &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(String::from_utf8_lossy(&preview.stdout).contains("generate.sh"));
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:release.txt"]),
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+        );
+        assert!(!repo.0.join("release.txt").exists());
+    }
+
+    #[test]
+    fn undeclared_command_outputs_stop_preparation_before_the_forge_write() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"release-commands.before-commit = { argv = ["touch", "ignored.log"] }"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(repo.0.join(".gitignore"), "*.log\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let before = repo.git(&["show-ref"]);
+        let out = release(&repo, &mock_forge(&repo));
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("undeclared path ignored.log"),
+            "{out:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
+    #[test]
     fn custom_notes_survive_preparation_and_publication() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
@@ -1097,6 +1164,51 @@ suite = ["cli", "lib"]
             .env("GITHUB_TOKEN", "fixture")
             .output()
             .unwrap()
+    }
+
+    #[test]
+    fn after_publication_command_retries_against_the_public_release() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            r#"release-commands.after-publication = { argv = ["sh", "check.sh"], env = ["GITHUB_TOKEN"] }"#,
+            |repo| {
+                let attempts = repo.0.join("attempts");
+                fs::write(
+                    repo.0.join("check.sh"),
+                    format!(
+                        r#"set -eu
+test "$GITHUB_TOKEN" = fixture
+test "$BUMPTHIS_RELEASE_VERSIONS" = '{{"cli":"0.1.0","lib":"0.1.0"}}'
+test -f NEWS.md
+if ! test -f '{0}'; then
+    echo first > '{0}'
+    echo 'retry delivery' >&2
+    exit 1
+fi
+echo again >> '{0}'
+"#,
+                        attempts.display()
+                    ),
+                )
+                .unwrap();
+            },
+        );
+        let preview = publish_with(&repo, &path, "17", &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(String::from_utf8_lossy(&preview.stdout).contains("check.sh"));
+        assert!(!repo.0.join("attempts").exists());
+        let first = publish_with(&repo, &path, "17", &[]);
+        assert!(!first.status.success(), "{first:?}");
+        assert!(
+            String::from_utf8_lossy(&first.stderr).contains("retry delivery"),
+            "{first:?}"
+        );
+        let retry = publish_with(&repo, &path, "17", &[]);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("attempts")).unwrap(),
+            "first\nagain\n"
+        );
     }
 
     #[test]
@@ -2288,7 +2400,12 @@ esac
         fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
         fs::write(
             repo.0.join("bumpthis.toml"),
-            "major-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+            "release-commands.before-commit = { argv = ['sh', 'versions.sh'], paths = ['versions.json'] }\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("versions.sh"),
+            r#"echo "$BUMPTHIS_RELEASE_VERSIONS" > versions.json"#,
         )
         .unwrap();
         repo.git(&["add", "."]);
@@ -2341,7 +2458,7 @@ esac
             let prepared = repo.git(&["rev-parse", head]);
             assert_eq!(
                 repo.git(&["diff", "--name-only", "HEAD", head]),
-                "CHANGELOG.md\npackage-lock.json\npackage.json"
+                "CHANGELOG.md\npackage-lock.json\npackage.json\nversions.json"
             );
             if advance_before_merge {
                 fs::write(repo.0.join("code"), "untested code").unwrap();

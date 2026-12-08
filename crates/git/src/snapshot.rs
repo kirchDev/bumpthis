@@ -27,3 +27,24 @@ impl ApiSnapshots {
         self.0.path().join("current")
     }
 }
+
+/// A disposable copy of a committed or planned tree for a release command.
+pub struct ReleaseCheckout(Scratch);
+
+impl ReleaseCheckout {
+    pub fn new(repository: &Path, tree: &str) -> Result<Self, Error> {
+        let scratch = Scratch::for_repository(repository)?;
+        output_bytes(scratch.git(&["read-tree", tree])?)?;
+        output_bytes(scratch.git(&[
+            "--work-tree=.",
+            "checkout-index",
+            "--all",
+            "--prefix=release/",
+        ])?)?;
+        Ok(Self(scratch))
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.0.path().join("release")
+    }
+}

@@ -16,6 +16,7 @@ mod output;
 mod pr_preview;
 mod prediction;
 mod release;
+mod release_commands;
 mod release_pr;
 mod repository;
 mod summary;

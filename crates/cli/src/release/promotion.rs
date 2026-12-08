@@ -9,6 +9,8 @@ use bumpthis_forge::{Branch, IntegratedRelease, ObjectId, ReleasePulls};
 use std::collections::BTreeMap;
 
 pub(crate) struct Promotion {
+    command_paths: Vec<String>,
+    pub versions: crate::release_commands::Versions,
     pub signoff: Option<String>,
     pub candidate: ObjectId,
     pub edits: BTreeMap<String, String>,
@@ -107,6 +109,15 @@ pub(crate) fn plan(
         owners,
     )?;
     Ok(Promotion {
+        command_paths: config
+            .release_commands
+            .before_commit
+            .map(|c| c.paths)
+            .unwrap_or_default(),
+        versions: versions
+            .into_iter()
+            .map(|(name, version)| (name, version.to_string()))
+            .collect(),
         signoff: config.signoff,
         candidate: repo.commit,
         edits,
@@ -128,7 +139,26 @@ pub(super) fn verify(
         ));
     }
     if let Some(number) = requested {
-        let promotion = plan(client, branch, number, &repo.parent, date, None, preview)?;
+        let mut promotion = plan(client, branch, number, &repo.parent, date, None, preview)?;
+        // integrated_release verified that these blobs match the reviewed PR.
+        let paths = promotion
+            .command_paths
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let generated = bumpthis_git::read_root_files(repo.path(), repo.commit.as_str(), &paths)?;
+        for (path, file) in generated {
+            let bumpthis_git::RootFile::Regular(bytes) = file else {
+                return Err(invalid(format!(
+                    "Expected a regular generated file at {path}."
+                )));
+            };
+            let text = String::from_utf8(bytes)
+                .map_err(|_| invalid(format!("Expected UTF-8 at {path}.")))?;
+            if promotion.edits.insert(path, text).is_some() {
+                return Err(invalid("Generated file overlaps a planned promotion edit."));
+            }
+        }
         repo.verify_promotion(&promotion.candidate, &promotion.edits)
             .map_err(forge_error)?;
     }

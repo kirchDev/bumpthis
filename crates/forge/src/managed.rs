@@ -272,6 +272,7 @@ fn managed_parent(
 }
 
 pub struct IntegratedRelease {
+    reviewed: ObjectId,
     dir: ScratchRepository,
     pub parent: ObjectId,
     pub commit: ObjectId,
@@ -280,6 +281,31 @@ pub struct IntegratedRelease {
 }
 
 impl IntegratedRelease {
+    /// Check declared outputs even when the generation step left a file unchanged.
+    pub fn verify_command_paths(&self, paths: &[String]) -> Result<(), Error> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let differences = checked(
+            git(self.path())
+                .args([
+                    "--literal-pathspecs",
+                    "diff",
+                    "--name-only",
+                    self.reviewed.as_str(),
+                    self.commit.as_str(),
+                    "--",
+                ])
+                .args(paths),
+        )?;
+        if !differences.is_empty() {
+            return Err(Error::Invalid(
+                "Generated files differ from the reviewed release commit",
+            ));
+        }
+        Ok(())
+    }
+
     /// Materialize only the verified integration in this private repository for packaging.
     pub fn checkout(&self) -> Result<(), Error> {
         checked(git(self.path()).args(["checkout", "--detach", self.commit.as_str()]))?;
@@ -387,6 +413,7 @@ impl GitRemote<'_> {
             ));
         }
         Ok(IntegratedRelease {
+            reviewed: pull.head.clone(),
             dir,
             parent,
             commit: pull.integrated.clone(),
@@ -406,6 +433,11 @@ pub struct ReleaseSnapshot {
 }
 
 impl ReleaseSnapshot {
+    /// Build the same file tree the managed commit would contain.
+    pub fn planned_tree(&self, edits: &BTreeMap<String, String>) -> Result<ObjectId, Error> {
+        edited_tree(self.path(), &self.target, edits)
+    }
+
     pub fn path(&self) -> &Path {
         &self.dir.0
     }

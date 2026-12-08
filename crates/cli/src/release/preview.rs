@@ -91,6 +91,9 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         for package in &release.packages {
             package.preview(&release.repo, plan);
         }
+        if let Some(command) = release.publication_command(public_releases) {
+            crate::release_commands::preview(plan, "After publication", command);
+        }
         if release.should_comment(public_releases)
             && let Err(err) = super::comments::run(
                 &release,
