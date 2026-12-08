@@ -102,6 +102,7 @@ pub enum PublicationMode {
 }
 
 pub struct ConfirmedRelease {
+    pub attachment_urls: Vec<String>,
     pub draft: bool,
     pub notes_url: Option<String>,
     /// Only the publisher whose create request succeeded owns automatic notifications.
@@ -164,6 +165,7 @@ pub(super) fn publish_with<F: Publisher>(
     }
     if let Some(record) = existing {
         return Ok(ConfirmedRelease {
+            attachment_urls: Vec::new(),
             draft: false,
             notes_url: record.notes_url,
             created: false,
@@ -185,6 +187,7 @@ pub(super) fn publish_with<F: Publisher>(
         return Err(Error::Invalid("Published release tag is missing"));
     }
     Ok(ConfirmedRelease {
+        attachment_urls: Vec::new(),
         draft: false,
         notes_url: record.notes_url,
         created: succeeded,

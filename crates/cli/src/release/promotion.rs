@@ -46,7 +46,8 @@ pub(crate) fn plan(
     let mut pull_notes = Vec::new();
     let candidate = publications(client, &repo)?;
     for publication in candidate.releases {
-        if !publication.attachments.is_empty()
+        if client.bitbucket_cloud().is_some()
+            || !publication.attachments.is_empty()
             || candidate.verification.sign_tags
             || candidate
                 .verification
@@ -101,6 +102,15 @@ pub(crate) fn plan(
         pull_notes.push(pull_section(&config, name, &section));
         notes.entry(path).or_default().push(section);
         versions.insert(publication.name, stable.into());
+    }
+    if client.bitbucket_cloud().is_some() {
+        if let Some(plan) = preview {
+            for package in &candidate.packages {
+                package.preview_verification(&repo, plan);
+            }
+        } else {
+            super::registry::publish(&repo, &candidate.packages, false)?;
+        }
     }
     let edits = release_edits(
         repo.path(),
