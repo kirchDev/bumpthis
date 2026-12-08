@@ -21,8 +21,8 @@ placeholder_visible() {
 }
 
 wait_for_placeholder() {
-  local attempt
-  for ((attempt = 0; attempt < 80; attempt++)); do
+  local attempt attempts=${1:-80}
+  for ((attempt = 0; attempt < attempts; attempt++)); do
     [[ "$visible" != true ]] || return 0
     sleep "$delay"
     visible=$(placeholder_visible)
@@ -30,6 +30,23 @@ wait_for_placeholder() {
   if [[ "$visible" != true ]]; then
     echo "Timed out waiting for $package@0.0.0. Rerun this step when it is visible." >&2
     return 1
+  fi
+}
+
+# An interrupted run may have uploaded a version that is not visible yet. Publishing it again
+# fails, so look for it for one minute before passing on the error.
+after_publish() {
+  local status=$1
+  if [[ "$status" == 130 || "$status" == 143 ]]; then exit "$status"; fi
+  visible=$(placeholder_visible)
+  if [[ "$status" == 0 ]]; then
+    wait_for_placeholder
+  elif [[ "$visible" != true ]]; then
+    echo "Publishing $package failed. Checking for one minute whether an earlier upload appears." >&2
+    if ! wait_for_placeholder "$((60 / delay))" 2>/dev/null; then
+      echo "$package@0.0.0 is not in the registry. Resolve the error above, then rerun this step." >&2
+      exit "$status"
+    fi
   fi
 }
 
@@ -42,9 +59,7 @@ if [[ "$1" == cargo ]]; then
     if [[ "$visible" != true ]]; then
       status=0
       cargo publish --locked --registry crates-io --package "$package" || status=$?
-      visible=$(placeholder_visible)
-      if [[ "$status" != 0 && "$visible" != true ]]; then exit "$status"; fi
-      wait_for_placeholder
+      after_publish "$status"
     fi
     echo "Visible: $package@0.0.0"
   done
@@ -54,6 +69,8 @@ fi
 registry=https://registry.npmjs.org
 version_filter='.[0].versions | has("0.0.0")'
 delay=15
+owner=$(npm whoami --registry "$registry")
+echo "Signed in to npm as $owner"
 mkdir "$scratch/package"
 for package in @kirchdev/bumpthis-{linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x64} bumpthis; do
   url="$registry/${package//\//%2f}"
@@ -64,9 +81,7 @@ for package in @kirchdev/bumpthis-{linux-x64,linux-arm64,darwin-x64,darwin-arm64
         repository: {type: "git", url: "git+https://github.com/kirchDev/bumpthis.git"}}' > "$scratch/package/package.json"
       status=0
       npm publish "$scratch/package" --registry "$registry" --access public --ignore-scripts --tag bootstrap || status=$?
-      if [[ "$status" == 130 || "$status" == 143 ]]; then exit "$status"; fi
-      visible=$(placeholder_visible)
-      wait_for_placeholder
+      after_publish "$status"
     fi
     echo "Visible: $package@0.0.0"
   else
