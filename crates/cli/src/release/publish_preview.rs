@@ -3,14 +3,11 @@ use crate::{
     prediction::{BuildArgs, component_predictions},
     release_pr::{forge_error, plan::version_edits},
 };
-use bumpthis_config::{Registry, version_files};
+use bumpthis_config::version_files;
 use bumpthis_core::{BuildChannel, Diagnostic, ReleaseVersion, UtcDate};
 use bumpthis_forge::{PreviewCheckout, Tag};
 use bumpthis_git::TagFormat;
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Channel {
@@ -79,25 +76,15 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
                 TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
             tags.push(Tag::new(&format.tag(text)).map_err(forge_error)?);
         }
-        if let Some(&registry) = config.publish.get(name) {
-            let filename = match registry {
-                Registry::CratesIo => "Cargo.toml",
-                Registry::Npm => "package.json",
-            };
-            let manifest = version_files::release_manifests(root, head, &config, name)?
-                .into_iter()
-                .find(|file| Path::new(file).ends_with(filename))
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "Published component '{name}' requires a {filename} package."
-                    ))
-                })?;
-            pending.insert(name.clone(), (manifest, version.clone(), registry));
+        if let Some(target) = config.publish.get(name) {
+            let manifests = version_files::release_manifests(root, head, &config, name)?;
+            let manifest = registry::manifest(name, target, &manifests)?;
+            pending.insert(name.clone(), (manifest, version.clone(), target.clone()));
         }
         versions.insert(name.clone(), version);
     }
     let (sources, edits) = version_edits(root, head, &config, &versions, None, &published_npm)?;
-    let packages = registry::plan(root, head, &config, pending, &sources)?;
+    let packages = registry::plan(root, head, head, &config, pending, &sources)?;
     if !packages.is_empty() {
         checkout.prepare(&edits).map_err(forge_error)?;
     }

@@ -1,5 +1,6 @@
 mod crates_io;
 mod npm;
+mod plugin;
 mod preview;
 mod trusted;
 
@@ -15,6 +16,7 @@ use std::{
 };
 
 enum Destination {
+    Plugin(plugin::Program),
     CratesIo,
     Npm(Result<npm::Registry, &'static str>),
 }
@@ -36,11 +38,40 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
     )
 }
 
+pub(super) fn manifest(
+    component: &str,
+    registry: &Registry,
+    files: &[String],
+) -> Result<Option<String>, Diagnostic> {
+    let filename = match registry {
+        Registry::CratesIo => "Cargo.toml",
+        Registry::Npm => "package.json",
+        Registry::Plugin(_) => {
+            return Ok(files
+                .iter()
+                .find(|f| Path::new(f).ends_with("pyproject.toml"))
+                .or(files.first())
+                .cloned());
+        }
+    };
+    files
+        .iter()
+        .find(|f| Path::new(f).ends_with(filename))
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| {
+            invalid(format!(
+                "Published component '{component}' requires a {filename} package."
+            ))
+        })
+}
+
 pub(super) fn plan(
     root: &Path,
     commit: &str,
+    config_revision: &str,
     config: &Config,
-    mut pending: BTreeMap<String, (String, ReleaseVersion, Registry)>,
+    mut pending: BTreeMap<String, (Option<String>, ReleaseVersion, Registry)>,
     sources: &BTreeMap<String, String>,
 ) -> Result<Vec<Package>, Diagnostic> {
     if pending.is_empty() {
@@ -61,14 +92,38 @@ pub(super) fn plan(
             .cloned()
             .ok_or_else(|| invalid("Registry publication has a cycle among released packages."))?;
         let (manifest, version, registry) = pending.remove(&next).unwrap();
-        let source = sources.get(&manifest).ok_or_else(|| {
-            invalid(format!(
-                "Missing {manifest} for published component '{next}'."
-            ))
-        })?;
-        let name = package_name(&manifest, source)?;
-        let dir = Path::new(&manifest).parent().unwrap().to_owned();
+        let (name, source, dir) = if let Some(manifest) = manifest {
+            let source = sources.get(&manifest).ok_or_else(|| {
+                invalid(format!(
+                    "Missing {manifest} for published component '{next}'."
+                ))
+            })?;
+            (
+                package_name(&manifest, source)?,
+                source.as_str(),
+                Path::new(&manifest).parent().unwrap().to_owned(),
+            )
+        } else {
+            (
+                next.clone(),
+                "",
+                config
+                    .components
+                    .get(&next)
+                    .map(|c| c.path.clone())
+                    .unwrap_or_default(),
+            )
+        };
         let registry = match registry {
+            Registry::Plugin(target) => {
+                let id = target.strip_prefix("plugin:").expect("validated registry");
+                Destination::Plugin(plugin::Program::new(
+                    id,
+                    &config.plugins[id],
+                    root,
+                    config_revision,
+                ))
+            }
             Registry::CratesIo => Destination::CratesIo,
             Registry::Npm => Destination::Npm(npm::registry(
                 &name,
@@ -102,6 +157,8 @@ pub(super) fn plan(
 impl Package {
     pub(super) fn is_published(&self, repo: &IntegratedRelease) -> Result<bool, Diagnostic> {
         match &self.registry {
+            // One uploaded file is enough: the version is already visible.
+            Destination::Plugin(program) => Ok(!program.lookup(self)?.is_empty()),
             Destination::CratesIo => Ok(crates_io::lookup(self)?.is_some()),
             Destination::Npm(_) if self.oidc => npm::published_version(self),
             Destination::Npm(registry) => registry
@@ -139,13 +196,18 @@ impl Package {
         use crate::dry_run::State;
         let name = format!("{}@{}", self.name, self.version.as_str());
         plan.add(State::Planned, format!("Package {name}"));
-        if self.oidc {
+        if self.oidc && !matches!(self.registry, Destination::Plugin(_)) {
             if let Err(err) = self.preview_trusted(repo, plan, &name) {
                 plan.add(State::Blocked, err.message);
             }
             return;
         }
         let (state, detail) = match &self.registry {
+            Destination::Plugin(program) => match program.lookup(self) {
+                Ok(files) if files.is_empty() => (State::Planned, format!("publish with plugin {}", program.name)),
+                Ok(_) => (State::NotVerifiable, "compare published files after packaging".into()),
+                Err(err) => (State::Blocked, err.message),
+            },
             Destination::CratesIo => match crates_io::lookup(self) {
                 Ok(None) => (State::Planned, "publish to crates.io".into()),
                 Ok(Some(_)) => (
@@ -182,6 +244,7 @@ impl Package {
             self.version.as_str()
         );
         let present = match &self.registry {
+            Destination::Plugin(program) => program.lookup(self).map(|f| Some(!f.is_empty())),
             Destination::CratesIo => crates_io::lookup(self).map(|record| Some(record.is_some())),
             Destination::Npm(registry) => (|| {
                 npm::validate(self)?;
@@ -211,6 +274,7 @@ impl Package {
     ) -> Result<(), Diagnostic> {
         use crate::dry_run::State;
         let existing = match &self.registry {
+            Destination::Plugin(_) => unreachable!("built-in registry preflight"),
             Destination::CratesIo => crates_io::lookup(self)?.is_some(),
             Destination::Npm(registry) => {
                 npm::validate(self)?;
@@ -341,6 +405,7 @@ pub(super) fn publish_checkout(
     for pkg in packages {
         let dir = root.join(&pkg.dir);
         match &pkg.registry {
+            Destination::Plugin(program) => program.publish(pkg, &dir, create)?,
             Destination::CratesIo => crates_io::publish(pkg, &dir, &artifacts, create)?,
             Destination::Npm(registry) => npm::publish(
                 pkg,

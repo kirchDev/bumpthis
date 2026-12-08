@@ -2401,6 +2401,212 @@ echo again >> '{0}'
     }
 
     #[test]
+    fn pypi_preview_reconciles_wheel_and_sdist_at_local_index() {
+        let output = Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/pypi/release.py"
+            ))
+            .arg(env!("CARGO_BIN_EXE_bumpthis"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn pypi_build_validates_project_inputs_and_distributions() {
+        let output = Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/pypi/test_build.py"
+            ))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn plugin_settings(mapping: &str) -> String {
+        let interpreter = if cfg!(windows) { "python" } else { "python3" };
+        format!(
+            "publish = {{ {mapping} }}\nplugins.index = {{ kind='registry', interpreter='{interpreter}', path='index.py', sha256='a6fa670fdb37fac9f34d6c35fa38760db61b93432ce8468701e56e20f41883c2' }}"
+        )
+    }
+
+    #[test]
+    fn registry_plugin_dry_run_looks_up_then_release_publishes_dependencies_first() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            &plugin_settings("cli='plugin:index', lib='plugin:index'"),
+            |repo| {
+                fs::write(
+                    repo.0.join("index.py"),
+                    include_bytes!("fixtures/registry-plugin.py"),
+                )
+                .unwrap()
+            },
+        );
+        let calls = repo.0.join("registry-calls");
+        assert!(!calls.exists());
+        let preview = publish_with(&repo, &path, "17", &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert_eq!(
+            fs::read_to_string(&calls)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            ["lookup lib", "lookup cli"]
+        );
+        let release = publish(&repo, &path);
+        assert!(release.status.success(), "{release:?}");
+        let uploads: Vec<_> = fs::read_to_string(calls)
+            .unwrap()
+            .lines()
+            .filter(|s| s.starts_with("upload"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(uploads, ["upload lib", "upload cli"]);
+    }
+
+    #[test]
+    fn registry_upload_requires_a_valid_reply_even_when_bytes_arrived() {
+        for mode in ["unknown", "malformed", "crash", "reported"] {
+            let (repo, path, _) = merged_packages_with(
+                MergeMethod::Squash,
+                &plugin_settings("lib='plugin:index'"),
+                |repo| {
+                    fs::write(
+                        repo.0.join("index.py"),
+                        include_bytes!("fixtures/registry-plugin.py"),
+                    )
+                    .unwrap();
+                },
+            );
+            fs::write(repo.0.join("upload-mode"), mode).unwrap();
+            let out = publish(&repo, &path);
+            if mode != "reported" {
+                assert!(!out.status.success(), "{mode}: {out:?}");
+                assert!(
+                    String::from_utf8_lossy(&out.stderr).contains("Registry plugin 'index'"),
+                    "{out:?}"
+                );
+                let retry = publish(&repo, &path);
+                assert!(retry.status.success(), "{retry:?}");
+            } else {
+                assert!(out.status.success(), "{out:?}");
+            }
+            assert_eq!(
+                fs::read_to_string(repo.0.join("registry-calls"))
+                    .unwrap()
+                    .lines()
+                    .filter(|s| *s == "upload lib")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn bitbucket_preserves_pending_after_plugin_upload_and_target_rewrite() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("index.py"),
+            include_bytes!("fixtures/registry-plugin.py"),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                "{}\n[release-commands.after-publication]\nargv = ['git', 'rev-parse', '--verify', 'missing-ref']\n",
+                plugin_settings("'.'='plugin:index'")
+            ),
+        )
+        .unwrap();
+        repo.git(&["add", "index.py", "package.json", "bumpthis.toml"]);
+        repo.commit("chore: configure publication");
+        let run = || release_with(&repo, &path, &["--direct", "--forge", "bitbucket"]);
+        let first = run();
+        assert!(!first.status.success(), "{first:?}");
+        assert!(repo.0.join("widget.artifact").exists(), "{first:?}");
+
+        repo.git(&["reset", "--hard", "main^"]);
+        repo.git(&["tag", "-d", "v0.1.0"]);
+        let refs = repo.git(&["show-ref"]);
+        let retry = run();
+        assert!(!retry.status.success(), "{retry:?}");
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert!(
+            String::from_utf8_lossy(&retry.stderr).contains("a published package version exists"),
+            "{retry:?}"
+        );
+    }
+
+    #[test]
+    fn registry_checks_every_build_digest_before_any_upload() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            &plugin_settings("lib='plugin:index'"),
+            |repo| {
+                fs::write(
+                    repo.0.join("index.py"),
+                    include_bytes!("fixtures/registry-plugin.py"),
+                )
+                .unwrap();
+            },
+        );
+        fs::write(repo.0.join("stale-manifest"), "").unwrap();
+        let out = publish(&repo, &path);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            !repo.0.join("lib.artifact").exists(),
+            "uploaded before validating second file"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Registry plugin 'index'"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn direct_release_publishes_with_the_registry_plugin() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            plugin_settings("'.'='plugin:index'"),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("index.py"),
+            include_bytes!("fixtures/registry-plugin.py"),
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml", "index.py"]);
+        repo.commit("chore: configure registry");
+        let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        let calls = repo.0.join("registry-calls");
+        assert_eq!(fs::read_to_string(&calls).unwrap().trim(), "lookup widget");
+        let release = release_with(&repo, &path, &["--direct"]);
+        assert!(release.status.success(), "{release:?}");
+        assert_eq!(
+            fs::read(repo.0.join("widget.artifact")).unwrap(),
+            b"package"
+        );
+    }
+
+    #[test]
     fn dry_run_orders_publication_and_keeps_the_forge_and_registry_untouched() {
         let (repo, path, pull) = merged_packages(
             MergeMethod::Squash,
