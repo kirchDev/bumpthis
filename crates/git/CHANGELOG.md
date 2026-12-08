@@ -4,6 +4,12 @@
 
 - **git:** support Git versions before 2.44 ([7c933c2](https://github.com/kirchdev/bumpthis/commit/7c933c2113b6b09aeb56dd3869a29570be393426))
 
+# 0.4.0 (2026-12-08)
+
+## Bug fixes
+
+- **git:** support Git versions before 2.44 ([7c933c2](https://github.com/kirchdev/bumpthis/commit/7c933c2113b6b09aeb56dd3869a29570be393426))
+
 # 0.2.0 (2026-12-08)
 
 ## Features
