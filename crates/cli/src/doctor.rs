@@ -63,6 +63,15 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
     report
         .information
         .extend(preview.config.detection.iter().cloned());
+    if !preview.config.plugins.is_empty() {
+        let root = bumpthis_git::worktree_root(&args.path)?;
+        for (name, plugin) in &preview.config.plugins {
+            match plugin.verified_bytes(name, &root, None) {
+                Ok(_) => report.information.push(format!("Plugin {name} verified.")),
+                Err(error) => report.findings.push(error),
+            }
+        }
+    }
     let (format, component) = args.select(&preview.config, "doctor")?;
     let mut formats = preview
         .config

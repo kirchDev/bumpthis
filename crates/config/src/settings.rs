@@ -149,6 +149,7 @@ pub struct Config {
     pub draft: bool,
     pub major_tag: bool,
     pub signoff: Option<String>,
+    pub plugins: BTreeMap<String, crate::plugins::Plugin>,
     pub release_commands: ReleaseCommands,
     pub changeset_dir: String,
     pub comment_mention: String,
@@ -205,6 +206,7 @@ impl Default for Config {
             draft: false,
             major_tag: false,
             signoff: None,
+            plugins: BTreeMap::new(),
             release_commands: Default::default(),
             attachments: BTreeMap::new(),
             verification: Verification::default(),
@@ -335,6 +337,9 @@ pub(crate) struct Settings {
         ))
     )]
     pub(super) signoff: Option<String>,
+    /// Pinned registry programs and WebAssembly modules.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    plugins: BTreeMap<String, crate::plugins::Plugin>,
     #[serde(skip_serializing_if = "is_default")]
     /// Custom commands for release preparation and publication.
     release_commands: ReleaseCommands,
@@ -558,6 +563,7 @@ impl Settings {
             major_tag: config.major_tag,
             release_comments: config.release_comments,
             signoff: config.signoff.clone(),
+            plugins: config.plugins.clone(),
             release_commands: config.release_commands.clone(),
             changeset_dir: (config.changeset_dir != ".changeset")
                 .then(|| config.changeset_dir.clone()),
@@ -671,8 +677,12 @@ impl Settings {
                 ));
             }
         }
+        for (name, plugin) in &self.plugins {
+            plugin.validate(name)?;
+        }
         self.release_commands.validate()?;
         let mut config = Config {
+            plugins: self.plugins,
             release_commands: self.release_commands,
             signoff,
             draft: self.draft,
