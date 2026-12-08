@@ -1,4 +1,4 @@
-use super::{VerifiedRelease, invalid, publish};
+use super::{VerifiedRelease, invalid, preview, publish};
 use crate::dry_run::{Plan, State};
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{Branch, IntegratedRelease, ReleasePulls};
@@ -48,7 +48,28 @@ impl VerifiedRelease {
         client: &dyn ReleasePulls,
         plan: &mut Plan,
     ) -> Result<(), Diagnostic> {
-        super::preview::existing(client, self, plan)
+        preview::existing(client, self, plan, preview::Scope::AllSteps)
+    }
+
+    pub(crate) fn check_direct_publication(
+        &self,
+        client: &dyn ReleasePulls,
+    ) -> Result<(), Diagnostic> {
+        let mut plan = Plan::default();
+        preview::existing(
+            client,
+            self,
+            &mut plan,
+            preview::Scope::PublicationRequirements,
+        )?;
+        if let Some(reason) = plan.blocker() {
+            return Err(Diagnostic::new(
+                "release.preflight",
+                reason,
+                "Resolve the publication blocker and retry the direct release.",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn publish_direct(

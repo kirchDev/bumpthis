@@ -490,15 +490,7 @@ pub(crate) fn reconcile(
                 );
                 return release.preview_direct(client.as_ref(), plan);
             }
-            let mut preflight = crate::dry_run::Plan::default();
-            release.preview_direct(client.as_ref(), &mut preflight)?;
-            if let Some(reason) = preflight.blocker() {
-                return Err(Diagnostic::new(
-                    "release.preflight",
-                    reason,
-                    "Resolve the publication blocker and retry the direct release.",
-                ));
-            }
+            release.check_direct_publication(client.as_ref())?;
             require_no_pull(client.as_ref(), &base, &head)?;
             remote
                 .land_direct(&snapshot, &release.repo)

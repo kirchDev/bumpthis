@@ -152,6 +152,36 @@ mod lifecycle {
     }
 
     #[test]
+    fn direct_release_reports_missing_notification_settings_and_finishes_publication() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "[notifications]\nteam = 'slack'",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure release announcements");
+
+        let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(
+            String::from_utf8_lossy(&preview.stdout)
+                .contains("[blocked] Check notification settings for team"),
+            "{preview:?}"
+        );
+
+        let out = release_with(&repo, &path, &["--direct", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["data"]["notifications"]["team"], "failed");
+        assert_eq!(
+            repo.git(&["rev-parse", "v0.1.0^{}"]),
+            repo.git(&["rev-parse", "main"])
+        );
+        assert!(repo.0.join("release-v0.1.0").exists());
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/pending/*"]), "");
+    }
+
+    #[test]
     fn direct_release_recovers_the_older_plan_before_preparing_new_changes() {
         let (repo, path) = direct_fixture();
         fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'").unwrap();
@@ -789,6 +819,7 @@ changelog-template = """
             ])
             .args((!extra.contains(&"--dry-run")).then_some("--write"))
             .args(extra)
+            .env_remove("BUMPTHIS_NOTIFY_TEAM_URL")
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
             .env("GITLAB_TOKEN", "fixture")

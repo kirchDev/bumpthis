@@ -8,6 +8,12 @@ use bumpthis_core::Diagnostic;
 use bumpthis_forge::{Branch, IntegratedRelease, ReleasePulls};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    AllSteps,
+    PublicationRequirements,
+}
+
 pub(super) struct PublicRelease {
     pending: bool,
     missing_link: bool,
@@ -24,13 +30,14 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         args.resend,
         Some(plan),
     )?;
-    existing(client.as_ref(), &release, plan)
+    existing(client.as_ref(), &release, plan, Scope::AllSteps)
 }
 
 pub(super) fn existing(
     client: &dyn ReleasePulls,
     release: &VerifiedRelease,
     plan: &mut Plan,
+    scope: Scope,
 ) -> Result<(), Diagnostic> {
     let bitbucket = client.bitbucket_cloud().is_some();
     let resend = !release.resend.is_empty();
@@ -96,22 +103,24 @@ pub(super) fn existing(
             }
         }
     }
-    for (name, &service) in &release.notifications {
-        if resend && !release.resend.contains(name) {
-            continue;
-        }
-        if !notify {
-            plan.add(
-                State::Done,
-                format!("Skip automatic notification to {name}"),
-            );
-        } else if notifications::configured(name, service) {
-            plan.add(State::Planned, format!("Send notification to {name}"));
-        } else {
-            plan.add(
-                State::Blocked,
-                format!("Check notification settings for {name}"),
-            );
+    if scope == Scope::AllSteps {
+        for (name, &service) in &release.notifications {
+            if resend && !release.resend.contains(name) {
+                continue;
+            }
+            if !notify {
+                plan.add(
+                    State::Done,
+                    format!("Skip automatic notification to {name}"),
+                );
+            } else if notifications::configured(name, service) {
+                plan.add(State::Planned, format!("Send notification to {name}"));
+            } else {
+                plan.add(
+                    State::Blocked,
+                    format!("Check notification settings for {name}"),
+                );
+            }
         }
     }
     if !resend {
@@ -120,7 +129,7 @@ pub(super) fn existing(
                 package.preview(&release.repo, plan);
             }
         }
-        if release.should_comment(public_releases) {
+        if scope == Scope::AllSteps && release.should_comment(public_releases) {
             if let Some(tag) = missing_link {
                 plan.add(
                     State::Done,
