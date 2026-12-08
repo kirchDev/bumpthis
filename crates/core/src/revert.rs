@@ -26,6 +26,11 @@ pub enum HistoryEffect<Id> {
     Revert(RevertTarget<Id>),
     /// A revert that also carries its own release instruction for this component.
     RevertWithInstructions(RevertTarget<Id>),
+    /// Preserve the rollback in the graph and score its corrected release entry separately.
+    CorrectedRevert {
+        target: RevertTarget<Id>,
+        dropped: bool,
+    },
 }
 
 /// The original contribution and its current chain of successful reversals.
@@ -72,13 +77,16 @@ pub fn bump_history<Id: Ord + Clone>(
         .map(|(id, msg, effect)| ((id, msg), effect))
         .unzip();
     let mut report = bump(messages, stage, rules);
+    let mut corrected_entries = Vec::new();
     let mut chains = Vec::<Chain>::new();
     let mut positions = BTreeMap::<Id, Vec<Position>>::new();
     for (i, effect) in effects.into_iter().enumerate() {
         let c = &mut report.commits[i];
         let origin = match effect {
             HistoryEffect::Revert(_) => None,
-            HistoryEffect::RevertWithInstructions(_) => Some(Origin::RevertInstructions(i)),
+            HistoryEffect::RevertWithInstructions(_) | HistoryEffect::CorrectedRevert { .. } => {
+                Some(Origin::RevertInstructions(i))
+            }
             _ => Some(Origin::Change(i)),
         };
         // A rollback can both reverse an older contribution and introduce new
@@ -113,6 +121,15 @@ pub fn bump_history<Id: Ord + Clone>(
                 continue;
             }
             HistoryEffect::Revert(target) | HistoryEffect::RevertWithInstructions(target) => target,
+            HistoryEffect::CorrectedRevert { target, dropped } => {
+                let entry = if dropped {
+                    (Bump::None, Rule::OverrideOnly)
+                } else {
+                    (c.bump, c.rule)
+                };
+                corrected_entries.push((i, entry));
+                target
+            }
         };
 
         c.bump = Bump::None;
@@ -216,6 +233,14 @@ pub fn bump_history<Id: Ord + Clone>(
                 patch.cancelled_by = None;
             }
         }
+    }
+    for (index, entry) in corrected_entries {
+        let c = &mut report.commits[index];
+        (c.bump, c.rule) = if c.instructions_active {
+            entry
+        } else {
+            (Bump::None, Rule::Cancelled)
+        };
     }
     report.bump = report
         .commits

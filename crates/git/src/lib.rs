@@ -1,6 +1,7 @@
 //! Read release state from stable tags reachable from HEAD.
 
 mod command_config;
+mod corrections;
 mod edit;
 pub use edit::{has_edit_conflict, manifest_sources, stage_edits};
 mod files;
@@ -174,6 +175,7 @@ pub struct Commit {
 pub struct ReleaseState {
     component: Option<String>,
     footer_commits: BTreeSet<String>,
+    pub corrections: corrections::Corrections,
     pub pull_requests: PullRequests,
     /// Target commit and its UTC committer date, before filtering by component.
     pub target: Option<BuildTarget>,
@@ -718,10 +720,7 @@ pub fn read_release_state_in_line(
     format: &TagFormat,
     line: Option<&VersionLine>,
 ) -> Result<ReleaseState, Error> {
-    let mut state = read_range(path, format, line, &history(path)?, &tag_refs(path)?)?;
-    merges::classify(path, &mut state.commits)?;
-    paths::attribute_root_footers(path, &mut state, format.component.as_deref().unwrap_or("."))?;
-    Ok(state)
+    ComponentHistory::new(path, [])?.read_with_proposal(format, None, line, None)
 }
 
 fn read_range(
@@ -730,6 +729,7 @@ fn read_range(
     line: Option<&VersionLine>,
     history: &History,
     tags: &[u8],
+    proposal: Option<(&str, ProposedChange<'_>)>,
 ) -> Result<ReleaseState, Error> {
     let graph = &history.graph;
     let (tags, released) = checked_baseline(path, format, line, graph, tags)?;
@@ -744,7 +744,8 @@ fn read_range(
         &commits,
         history.target.as_ref().map(|head| head.id.as_str()),
     );
-    Ok(ReleaseState {
+    let mut state = ReleaseState {
+        corrections: Default::default(),
         component: format.component.clone(),
         footer_commits: BTreeSet::new(),
         pull_requests,
@@ -752,5 +753,10 @@ fn read_range(
         target: history.target.clone(),
         version_tags: tags.reachable,
         commits,
-    })
+    };
+    if let Some((message, change)) = proposal {
+        state.propose_change(path, message, change)?;
+    }
+    state.corrections = corrections::Corrections::resolve(&state, history, &released)?;
+    Ok(state)
 }
