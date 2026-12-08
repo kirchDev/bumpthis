@@ -17,6 +17,8 @@ pub struct ForcedVersion {
 
 #[derive(Default)]
 pub struct Overrides {
+    pub removed_change_files: BTreeSet<String>,
+    pub change_inputs: Vec<String>,
     pub evidence: Vec<String>,
     pub notes: Vec<String>,
     pub channel: Option<bumpthis_core::CandidateChannel>,
@@ -33,6 +35,7 @@ impl Overrides {
         config: &Config,
         component: Option<&Component>,
         current: &StableVersion,
+        files: &bumpthis_config::changesets::ChangeHistory,
     ) -> Result<Self, Diagnostic> {
         let mut result = Self::default();
         result
@@ -41,6 +44,47 @@ impl Overrides {
         result
             .evidence
             .extend(state.corrections.findings.iter().map(|d| d.message.clone()));
+        let name = component.map_or(".", |c| c.name.as_str());
+        result.change_inputs.extend(
+            files
+                .inputs
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|id| state.pull_requests.pending(id))
+                .cloned(),
+        );
+        result.removed_change_files.extend(
+            files
+                .removals
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|id| state.pull_requests.pending(id))
+                .cloned(),
+        );
+        let changes: Vec<_> = files
+            .files
+            .iter()
+            .filter_map(|file| {
+                let bump = file.components.get(name)?;
+                file.pending(name, state).then_some((file, *bump))
+            })
+            .collect();
+        let mut covered = BTreeSet::new();
+        for (file, _) in &changes {
+            let origin = file.origin(state);
+            covered.insert(origin);
+            let members = state.pull_requests.proven_members(origin).or_else(|| {
+                state
+                    .pull_requests
+                    .introducing_merge(origin)
+                    .and_then(|merge| state.pull_requests.proven_members(merge))
+            });
+            if let Some(members) = members {
+                covered.extend(members);
+            }
+        }
         let mut versions = BTreeSet::new();
         for (commit, decision) in state.commits.iter().zip(&report.commits) {
             if !decision.instructions_active
@@ -73,7 +117,7 @@ impl Overrides {
                 result.add_version(version, &commit.id, state)?;
                 versions.insert(value.to_owned());
             }
-            if commit.kind == CommitKind::OverrideOnly {
+            if commit.kind == CommitKind::OverrideOnly || covered.contains(commit.id.as_str()) {
                 continue;
             }
             let blocks = Blocks::parse(&commit.message);
@@ -144,6 +188,33 @@ impl Overrides {
         }
         if !result.replacements.is_empty() {
             result.apply_replacements(state, report);
+        }
+        if !changes.is_empty() {
+            for decision in &mut report.commits {
+                if covered.contains(decision.id.as_str()) {
+                    decision.bump = Bump::None;
+                    decision.rule = Rule::ReplacedByChangeset;
+                }
+            }
+            if let Some(rendered) = &mut result.rendered {
+                rendered
+                    .commits
+                    .retain(|d| !covered.contains(d.id.as_str()));
+            }
+            report.bump = report
+                .commits
+                .iter()
+                .map(|d| d.bump)
+                .max()
+                .unwrap_or_default();
+            for (file, bump) in changes {
+                report.bump = report.bump.max(bump);
+                result.evidence.push(format!(
+                    "{} sets {name} to {bump}: {}",
+                    file.path, file.text
+                ));
+                result.notes.push(file.text.clone());
+            }
         }
         Ok(result)
     }

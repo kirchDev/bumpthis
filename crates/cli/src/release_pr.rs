@@ -411,8 +411,13 @@ pub(crate) fn reconcile(
                     Default::default()
                 };
                 for (path, content) in &edits {
-                    let matches = matches!(files.get(path), Some(bumpthis_git::RootFile::Regular(bytes)) if *bytes == content.as_bytes());
-                    plan.edit(State::from_done(matches), path, content);
+                    if let Some(content) = content {
+                        let matches = matches!(files.get(path), Some(bumpthis_git::RootFile::Regular(bytes)) if *bytes == content.as_bytes());
+                        plan.edit(State::from_done(matches), path, content);
+                    } else {
+                        let removed = snapshot.previous.is_some() && !files.contains_key(path);
+                        plan.add(State::from_done(removed), format!("Remove {path}"));
+                    }
                 }
                 plan.add(
                     State::from_done(current),

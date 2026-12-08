@@ -257,6 +257,9 @@ if path == "/git/trees" and method == "POST":
         index("read-tree", payload["base_tree"])
         for entry in payload["tree"]:
             assert entry["type"] == "blob"
+            if "sha" in entry and entry["sha"] is None:
+                index("update-index", "--force-remove", "--", entry["path"])
+                continue
             blob = git("hash-object", "-w", "--stdin", data=entry["content"])
             index("update-index", "--add", "--cacheinfo", entry["mode"], blob, entry["path"])
         respond({"sha": index("write-tree")}, 201)

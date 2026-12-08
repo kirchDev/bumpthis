@@ -195,6 +195,7 @@ cat > /dev/null
 for url; do :; done
 case "$url" in
   */pulls/43) cat pull ;;
+  */git/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) cat blob ;;
   */files\?per_page=100\&page=1) cat first ;;
   */files\?per_page=100\&page=2) cat second ;;
   *) exit 1 ;;
@@ -217,8 +218,17 @@ printf '\n200:50'
     for (count, title, state, detail) in [
         (101, "fix: move endpoint", "success", "1.2.1"),
         (102, "fix: move endpoint", "success", "incomplete"),
-        (102, "bad title", "failure", "Conventional Commit"),
+        (102, "fix: handwritten", "success", "1.3.0"),
+        (102, "bad title", "failure", "1.3.0"),
     ] {
+        if title == "fix: handwritten" {
+            fs::write(
+                repo.0.join("blob"),
+                r#"{"encoding":"base64","content":"LS0tCmFwaTogbWlub3IKLS0tClVzZSB0aGUgQVBJLgo="}"#,
+            )
+            .unwrap();
+            fs::write(repo.0.join("second"),json!([{"filename":"ui/new","previous_filename":"api/old"},{"filename":".changeset/api.md","status":"added","sha":"a".repeat(40)}]).to_string()).unwrap();
+        }
         let pull = json!({"number":43,"state":"open","title":title,"base":{"sha":base,"ref":"dev"},"head":{"sha":"b".repeat(40)},"changed_files":count});
         fs::write(repo.0.join("pull"), pull.to_string()).unwrap();
         fs::write(

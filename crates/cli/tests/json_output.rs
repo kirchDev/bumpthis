@@ -14,6 +14,26 @@ fn schema() -> jsonschema::Validator {
 }
 
 #[test]
+fn created_changeset_validates_against_schema_v1() {
+    let repo = Repo::new();
+    let out = repo.run(
+        "changeset",
+        &[
+            "first",
+            "--component",
+            ".:patch",
+            "--text",
+            "hello",
+            "--json",
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["data"]["path"], ".changeset/first.md");
+    schema().validate(&doc).unwrap();
+}
+
+#[test]
 fn cli_output_validates_against_schema_v1() {
     let repo = Repo::new();
     fs::write(

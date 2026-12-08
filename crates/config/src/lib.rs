@@ -1,6 +1,7 @@
 //! Repository settings shared by previews and release writes.
 
 pub mod changelog;
+pub mod changesets;
 mod discovery;
 pub use discovery::npm_project_dir;
 mod foreign;

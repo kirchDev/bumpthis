@@ -38,6 +38,11 @@ pub(super) fn run(
         .select_integration_parent()
         .map_err(forge_error)?;
     let config = bumpthis_config::load_at_revision(root, release.repo.parent.as_str())?;
+    let change_files = bumpthis_config::changesets::read(
+        root,
+        &bumpthis_git::head_commit(root)?.expect("verified integration parent"),
+        &config,
+    )?;
     let line = config.branch_line(release.base.as_str())?;
     let mut history = (!config.components.is_empty())
         .then(|| component_history(root, &config))
@@ -74,6 +79,18 @@ pub(super) fn run(
                 read_release_state_in_line(root, &format, line)?
             }
         };
+        for file in &change_files.files {
+            if file.components.contains_key(name) && file.pending(name, &state) {
+                for id in [file.origin(&state), file.updated[name].as_str()] {
+                    if state.pull_requests.pending(id) {
+                        commits
+                            .entry(id.to_owned())
+                            .or_default()
+                            .insert(entry.clone());
+                    }
+                }
+            }
+        }
         let stage = StableVersion::parse(state.current_version())
             .expect("validated version")
             .stage();

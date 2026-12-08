@@ -138,7 +138,7 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         Err(finding)
             if matches!(
                 finding.code,
-                "release.invalid_override" | "release.invalid_correction"
+                "release.invalid_override" | "release.invalid_correction" | "changeset.invalid"
             ) =>
         {
             report.findings.push(finding);
