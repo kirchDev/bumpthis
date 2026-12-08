@@ -35,9 +35,17 @@ impl Overrides {
         current: &StableVersion,
     ) -> Result<Self, Diagnostic> {
         let mut result = Self::default();
+        result
+            .evidence
+            .extend(state.corrections.evidence.iter().cloned());
+        result
+            .evidence
+            .extend(state.corrections.findings.iter().map(|d| d.message.clone()));
         let mut versions = BTreeSet::new();
         for (commit, decision) in state.commits.iter().zip(&report.commits) {
-            if !decision.instructions_active {
+            if !decision.instructions_active
+                || bumpthis_core::overrides::trailer(&commit.message, "Bumpthis-Corrects").is_some()
+            {
                 continue;
             }
             if commit.message.contains("Bumpthis-Api-Checks: ")
