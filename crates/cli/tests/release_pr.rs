@@ -655,6 +655,14 @@ mod lifecycle {
     }
 
     fn merged_packages(method: MergeMethod, settings: &str) -> (Repo, std::ffi::OsString, Value) {
+        merged_packages_with(method, settings, |_| {})
+    }
+
+    fn merged_packages_with(
+        method: MergeMethod,
+        settings: &str,
+        configure: impl FnOnce(&Repo),
+    ) -> (Repo, std::ffi::OsString, Value) {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("bumpthis.toml"),
@@ -679,7 +687,7 @@ suite = ["cli", "lib"]
             if name == "cli" && !settings.is_empty() {
                 manifest["dependencies"] = json!({"lib":"0.0.0"});
             }
-            if settings.contains("npm") {
+            if settings.contains("npm") && !settings.contains("trusted-publishing") {
                 manifest["publishConfig"] = json!({"registry":"https://registry.invalid/"});
             }
             fs::write(repo.0.join(name).join("package.json"), manifest.to_string()).unwrap();
@@ -689,6 +697,7 @@ suite = ["cli", "lib"]
             fs::create_dir(repo.0.join("lib/src")).unwrap();
             fs::write(repo.0.join("lib/src/lib.rs"), "pub const VALUE: u8 = 44;\n").unwrap();
         }
+        configure(&repo);
         repo.git(&["add", "."]);
         repo.commit("chore: configure");
         fs::write(repo.0.join("lib/file"), "feature").unwrap();
@@ -1144,8 +1153,19 @@ suite = ["cli", "lib"]
         number: &str,
         extra: &[&str],
     ) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
-            .current_dir(&repo.0)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bumpthis"));
+        cmd.env_remove("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+        if repo.0.join("fixture-identity").exists() {
+            cmd.env("GITHUB_ACTIONS", "true")
+                .env(
+                    "ACTIONS_ID_TOKEN_REQUEST_URL",
+                    "https://actions.invalid/token?job=1",
+                )
+                .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture-identity")
+                .env("NODE_AUTH_TOKEN", "stored")
+                .env("CARGO_REGISTRY_TOKEN", "stored");
+        }
+        cmd.current_dir(&repo.0)
             .args([
                 "release",
                 "--write",
@@ -1766,6 +1786,123 @@ notifications = { team = "slack" }"#,
                 "lib\ncli\n"
             );
         }
+    }
+
+    #[test]
+    fn trusted_npm_checks_the_workspace_scoped_registry() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish = { lib = 'npm' }",
+            |repo| {
+                fs::write(
+                    repo.0.join("package.json"),
+                    r#"{"private":true,"workspaces":["lib"]}"#,
+                )
+                .unwrap();
+                fs::write(
+                    repo.0.join("lib/package.json"),
+                    r#"{"name":"@scope/lib","version":"0.0.0"}"#,
+                )
+                .unwrap();
+                fs::write(
+                    repo.0.join(".npmrc"),
+                    "@scope:registry=https://registry.invalid/\n",
+                )
+                .unwrap();
+            },
+        );
+        // Run local npm operations; a registry request would be a test failure.
+        executable(
+            &repo,
+            "npm",
+            r#"#!/bin/sh
+export npm_config_cache="$(dirname "$0")/../npm-cache"
+case "$1" in
+    prefix|config|pack) PATH=${PATH#*:} exec npm "$@" ;;
+    *) exit 99 ;;
+esac
+"#,
+        );
+        let out = publish(&repo, &path);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("requires https://registry.npmjs.org/"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn trusted_npm_publishes_with_the_workflow_identity() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish = { lib = 'npm' }",
+        );
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(repo.0.join("fixture-identity"), "").unwrap();
+        fs::write(repo.0.join("unreadable-package"), "").unwrap();
+        let unreadable = publish(&repo, &path);
+        let diagnostic = String::from_utf8_lossy(&unreadable.stderr);
+        assert!(
+            diagnostic.contains("first version")
+                && diagnostic.contains("private")
+                && diagnostic.contains("token"),
+            "{unreadable:?}"
+        );
+        assert!(!repo.0.join("uploads").exists());
+        fs::remove_file(repo.0.join("unreadable-package")).unwrap();
+        fs::write(repo.0.join("reject-identity"), "").unwrap();
+        let rejected = publish(&repo, &path);
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("id-token: write"),
+            "{rejected:?}"
+        );
+        assert!(!repo.0.join("uploads").exists());
+        fs::remove_file(repo.0.join("reject-identity")).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        fs::remove_file(repo.0.join("fixture-identity")).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        assert_eq!(fs::read_to_string(repo.0.join("uploads")).unwrap(), "lib\n");
+    }
+
+    #[test]
+    fn trusted_crates_io_requests_credentials_only_for_missing_versions() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            "trusted-publishing = true\npublish = { lib = 'crates-io' }",
+            |repo| {
+                let script = format!(
+                    r#"fn main() {{
+                    for key in ["BUMPTHIS_CRATES_IO_TOKEN", "CARGO_REGISTRY_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"] {{
+                        assert!(std::env::var_os(key).is_none());
+                    }}
+                    std::fs::write({:?}, "verified").unwrap();
+                }}"#,
+                    repo.0.join("verified-crate")
+                );
+                fs::write(repo.0.join("lib/build.rs"), script).unwrap();
+            },
+        );
+        executable(&repo, "cargo", include_str!("fixtures/registry-cargo.py"));
+        let missing = publish(&repo, &path);
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("id-token: write"),
+            "{missing:?}"
+        );
+        fs::write(repo.0.join("fixture-identity"), "").unwrap();
+        fs::write(repo.0.join("first-publication"), "").unwrap();
+        let first = publish(&repo, &path);
+        assert!(String::from_utf8_lossy(&first.stderr).contains("first version"));
+        assert!(!repo.0.join("token-requests").exists());
+        fs::remove_file(repo.0.join("first-publication")).unwrap();
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("revoke"));
+        fs::remove_file(repo.0.join("fixture-identity")).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        assert_eq!(
+            fs::read_to_string(repo.0.join("token-requests")).unwrap(),
+            "exchange\nrevoke\n"
+        );
     }
 
     #[test]
