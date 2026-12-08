@@ -58,7 +58,8 @@ def record_path(name, version):
 if args[0] == "pack":
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     verified = [json.loads(p.read_text())["merge_commit_sha"] for p in (root / "pull.json", root / "promotion.json") if p.exists()]
-    assert revision in verified
+    pending = subprocess.check_output(["git", "-C", root, "for-each-ref", "--format=%(objectname)", "refs/heads/bumpthis/pending/main"], text=True).splitlines()
+    assert revision in verified + pending
     data = Path("package.json").read_bytes()
     package = json.loads(data)
     filename = package["name"].lstrip("@").replace("/", "-") + "-" + package["version"] + ".tgz"

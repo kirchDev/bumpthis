@@ -8,6 +8,14 @@ use bumpthis_core::Diagnostic;
 use bumpthis_forge::{Branch, IntegratedRelease, ReleasePulls};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    AllSteps,
+    /// All steps for a release commit that the write creates, with an ID unknown until then.
+    NewCommit,
+    PublicationRequirements,
+}
+
 pub(super) struct PublicRelease {
     pending: bool,
     missing_link: bool,
@@ -24,6 +32,15 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         args.resend,
         Some(plan),
     )?;
+    existing(client.as_ref(), &release, plan, Scope::AllSteps)
+}
+
+pub(super) fn existing(
+    client: &dyn ReleasePulls,
+    release: &VerifiedRelease,
+    plan: &mut Plan,
+    scope: Scope,
+) -> Result<(), Diagnostic> {
     let bitbucket = client.bitbucket_cloud().is_some();
     let resend = !release.resend.is_empty();
     for target in &release.resend {
@@ -48,10 +65,16 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
     let mut notify = false;
     let mut public_releases = 0;
     let mut missing_link = None;
+    let target = if scope == Scope::NewCommit {
+        "the new release commit"
+    } else {
+        release.repo.commit.as_str()
+    };
     for item in &release.releases {
         let outcome = publication(
-            client.as_ref(),
+            client,
             &release.repo,
+            target,
             item,
             &release.verification,
             resend,
@@ -88,22 +111,24 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
             }
         }
     }
-    for (name, &service) in &release.notifications {
-        if resend && !release.resend.contains(name) {
-            continue;
-        }
-        if !notify {
-            plan.add(
-                State::Done,
-                format!("Skip automatic notification to {name}"),
-            );
-        } else if notifications::configured(name, service) {
-            plan.add(State::Planned, format!("Send notification to {name}"));
-        } else {
-            plan.add(
-                State::Blocked,
-                format!("Check notification settings for {name}"),
-            );
+    if scope != Scope::PublicationRequirements {
+        for (name, &service) in &release.notifications {
+            if resend && !release.resend.contains(name) {
+                continue;
+            }
+            if !notify {
+                plan.add(
+                    State::Done,
+                    format!("Skip automatic notification to {name}"),
+                );
+            } else if notifications::configured(name, service) {
+                plan.add(State::Planned, format!("Send notification to {name}"));
+            } else {
+                plan.add(
+                    State::Blocked,
+                    format!("Check notification settings for {name}"),
+                );
+            }
         }
     }
     if !resend {
@@ -112,20 +137,20 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
                 package.preview(&release.repo, plan);
             }
         }
-        if let Some(command) = release.publication_command(public_releases) {
+        if scope != Scope::PublicationRequirements
+            && let Some(command) = release.publication_command(public_releases)
+        {
             crate::release_commands::preview(plan, State::Planned, "After publication", command);
         }
-        if release.should_comment(public_releases) {
+        if scope != Scope::PublicationRequirements && release.should_comment(public_releases) {
             if let Some(tag) = missing_link {
                 plan.add(
                     State::Done,
                     format!("Skip release comments: Missing release link for {tag}."),
                 );
-            } else if let Err(err) = super::comments::run(
-                &release,
-                client.as_ref(),
-                super::comments::Mode::Preview(plan),
-            ) {
+            } else if let Err(err) =
+                super::comments::run(release, client, super::comments::Mode::Preview(plan))
+            {
                 plan.add(
                     State::NotVerifiable,
                     format!("Release comments: {}", err.message),
@@ -140,6 +165,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
 pub(super) fn publication(
     client: &dyn ReleasePulls,
     repo: &IntegratedRelease,
+    target: &str,
     item: &Publication,
     policy: &Verification,
     verify_only: bool,
@@ -165,7 +191,7 @@ pub(super) fn publication(
     };
     let readback = repo.path().join(".git/bumpthis-preview-attachment");
     let inspect_tag = |plan: &mut Plan| {
-        let tag_action = format!("Annotated tag {tag} at {}", repo.commit.as_str());
+        let tag_action = format!("Annotated tag {tag} at {target}");
         let tagged = if client.bitbucket_cloud().is_some() {
             repo.inspect_annotated_tag(&item.tag)
         } else {

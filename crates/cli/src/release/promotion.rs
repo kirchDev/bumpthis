@@ -57,6 +57,7 @@ pub(crate) fn plan(
                 super::preview::publication(
                     client,
                     &repo,
+                    repo.commit.as_str(),
                     &publication,
                     &candidate.verification,
                     true,

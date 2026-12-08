@@ -105,6 +105,422 @@ mod lifecycle {
         assert!(String::from_utf8_lossy(&again.stdout).contains("[done]"));
     }
 
+    fn direct_fixture() -> (Repo, std::ffi::OsString) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: first release");
+        repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        (repo, path)
+    }
+
+    #[test]
+    fn direct_release_lands_the_plan_and_publishes_once() {
+        let (repo, path) = direct_fixture();
+        let before = repo.git(&["show-ref"]);
+        let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert_eq!(repo.git(&["show-ref"]), before);
+        let result = release_with(&repo, &path, &["--direct", "--json"]);
+        assert!(result.status.success(), "{result:?}");
+        let commit = repo.git(&["rev-parse", "main"]);
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), commit);
+        assert!(
+            repo.git(&["show", "main:CHANGELOG.md"])
+                .contains("first release")
+        );
+        assert!(repo.git(&["show", "main:package.json"]).contains("0.1.0"));
+        let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(doc["data"]["commit"], commit);
+        let schema = serde_json::from_str(include_str!("../schema/output-v1.json")).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(validator.is_valid(&doc), "{doc}");
+        assert!(repo.0.join("release-v0.1.0").exists());
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/*"]), "");
+        let again = release_with(&repo, &path, &["--direct", "--json"]);
+        assert!(again.status.success(), "{again:?}");
+        let idle: Value = serde_json::from_slice(&again.stdout).unwrap();
+        assert!(validator.is_valid(&idle), "{idle}");
+        assert_eq!(idle["data"]["tags"], json!([]));
+        assert_eq!(repo.git(&["rev-parse", "main"]), commit);
+    }
+
+    #[test]
+    fn direct_dry_run_previews_change_file_and_recovery_branch_writes() {
+        let (repo, path) = direct_fixture();
+        let change = repo.0.join(".changeset/widget.md");
+        fs::create_dir(repo.0.join(".changeset")).unwrap();
+        let contents = "---\n'.': patch\n---\n\nWidget release.\n";
+        fs::write(&change, contents).unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), "draft = false\n").unwrap();
+        repo.git(&["add", ".changeset", "bumpthis.toml"]);
+        repo.commit("chore: describe widget release");
+
+        let before = repo.git(&["show-ref"]);
+        let preview = release_with(
+            &repo,
+            &path,
+            &["--direct", "--dry-run", "--github-actions-signing"],
+        );
+        assert!(preview.status.success(), "{preview:?}");
+        let report = String::from_utf8(preview.stdout).unwrap();
+        let cleanup = "[planned] Remove bumpthis/pending/main after successful publication";
+        let actions = [
+            "[planned] Remove .changeset/widget.md",
+            "[not verifiable] Final release commit ID",
+            "[planned] Push release commit to main and create bumpthis/pending/main atomically",
+            "[planned] Annotated tag",
+            "[planned] Forge release",
+            cleanup,
+        ];
+        let mut lines = report.lines();
+        for action in actions {
+            assert!(
+                lines.any(|line| line.starts_with(action)),
+                "{action}: {report}"
+            );
+        }
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert_eq!(fs::read_to_string(&change).unwrap(), contents);
+        assert!(!repo.0.join("writes").exists());
+
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        let interrupted = release_with(&repo, &path, &["--direct"]);
+        assert!(!interrupted.status.success());
+        let refs = repo.git(&["show-ref"]);
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        assert_eq!(
+            repo.git(&["rev-parse", "bumpthis/pending/main"]),
+            repo.git(&["rev-parse", "main"])
+        );
+        assert!(!change.exists());
+        let resumed = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(resumed.status.success(), "{resumed:?}");
+        let report = String::from_utf8(resumed.stdout).unwrap();
+        assert!(report.contains("Resume publication of the landed release commit"));
+        assert!(report.contains(cleanup));
+        assert!(!report.contains("Push release commit"));
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+    }
+
+    #[test]
+    fn direct_release_retries_only_the_publication_command() {
+        let (repo, path) = direct_fixture();
+        fs::write(repo.0.join("package.json"), r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#).unwrap();
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                r#"
+[publish]
+'.' = 'npm'
+[release-commands.before-commit]
+argv = ["sh", "generate.sh", "{0}"]
+paths = ["generated.txt"]
+[release-commands.after-publication]
+argv = ["sh", "after.sh", "{0}"]
+"#,
+                repo.0.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("generate.sh"),
+            r#"set -eu
+test ! -e "$1/generated-once"
+touch "$1/generated-once"
+cat CHANGELOG.md > generated.txt
+"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("after.sh"),
+            r#"set -eu
+cmp CHANGELOG.md generated.txt
+test -e "$1/release-v0.1.0"
+test -e "$1/npm-widget"
+git rev-parse HEAD >> "$1/after-attempts"
+test -e "$1/allow-after"
+"#,
+        )
+        .unwrap();
+        repo.git(&[
+            "add",
+            "package.json",
+            "bumpthis.toml",
+            "generate.sh",
+            "after.sh",
+        ]);
+        repo.commit("chore: configure release commands");
+
+        let preview = || {
+            let refs = repo.git(&["show-ref"]);
+            let writes = fs::read(repo.0.join("writes")).ok();
+            let out = release_with(&repo, &path, &["--direct", "--dry-run"]);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(repo.git(&["show-ref"]), refs);
+            assert_eq!(fs::read(repo.0.join("writes")).ok(), writes);
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let report = preview();
+        let mut lines = report.lines();
+        for action in [
+            "Before release commit",
+            "Generated file generated.txt",
+            "Push release commit",
+            "Package widget@",
+            "After publication",
+            "Remove bumpthis/pending/main",
+        ] {
+            assert!(
+                lines.any(|line| line.contains(action)),
+                "{action}: {report}"
+            );
+        }
+        // The generated file changes the commit, so its ID is unknown before the write.
+        assert!(report.contains("[not verifiable] Final release commit ID"));
+        assert!(report.contains("[planned] Annotated tag v0.1.0 at the new release commit\n"));
+        assert!(!repo.0.join("generated-once").exists());
+        assert!(!repo.0.join("after-attempts").exists());
+
+        let first = release_with(&repo, &path, &["--direct"]);
+        assert!(!first.status.success(), "{first:?}");
+        let commit = repo.git(&["rev-parse", "bumpthis/pending/main"]);
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), commit);
+        let attempts = repo.0.join("after-attempts");
+        assert_eq!(
+            fs::read_to_string(&attempts).unwrap(),
+            format!("{commit}\n")
+        );
+        repo.commit("feat: newer change");
+        let later = repo.git(&["rev-parse", "main"]);
+        let report = preview();
+        assert!(!report.contains("Before release commit"));
+        assert!(report.contains("After publication"));
+        assert!(report.contains(&format!("[done] Annotated tag v0.1.0 at {commit}")));
+        assert_eq!(
+            fs::read_to_string(&attempts).unwrap(),
+            format!("{commit}\n")
+        );
+
+        fs::write(repo.0.join("allow-after"), "").unwrap();
+        let retry = release_with(&repo, &path, &["--direct"]);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(
+            fs::read_to_string(attempts).unwrap(),
+            format!("{commit}\n{commit}\n")
+        );
+        assert_eq!(
+            fs::read_to_string(repo.0.join("uploads")).unwrap(),
+            "widget\n"
+        );
+        assert_eq!(repo.git(&["rev-parse", "main"]), later);
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/pending/*"]), "");
+    }
+
+    #[test]
+    fn direct_release_reports_missing_notification_settings_and_finishes_publication() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "[notifications]\nteam = 'slack'",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure release announcements");
+
+        let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(
+            String::from_utf8_lossy(&preview.stdout)
+                .contains("[blocked] Check notification settings for team"),
+            "{preview:?}"
+        );
+
+        let out = release_with(&repo, &path, &["--direct", "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["data"]["notifications"]["team"], "failed");
+        assert_eq!(
+            repo.git(&["rev-parse", "v0.1.0^{}"]),
+            repo.git(&["rev-parse", "main"])
+        );
+        assert!(repo.0.join("release-v0.1.0").exists());
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/pending/*"]), "");
+    }
+
+    #[test]
+    fn direct_release_recovers_the_older_plan_before_preparing_new_changes() {
+        let (repo, path) = direct_fixture();
+        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n'.' = 'npm'").unwrap();
+        fs::write(repo.0.join("package.json"), r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#).unwrap();
+        repo.git(&["add", "bumpthis.toml", "package.json"]);
+        repo.commit("chore: configure package publishing");
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        let first = release_with(&repo, &path, &["--direct"]);
+        assert!(!first.status.success());
+        let release_commit = repo.git(&["rev-parse", "bumpthis/pending/main"]);
+        assert_eq!(repo.git(&["rev-parse", "main"]), release_commit);
+        assert!(!repo.0.join("release-v0.1.0").exists());
+        repo.commit("feat: next release");
+        let later = repo.git(&["rev-parse", "main"]);
+        let managed = release(&repo, &path);
+        assert!(!managed.status.success(), "{managed:?}");
+        assert!(String::from_utf8_lossy(&managed.stderr).contains("pending direct release"));
+        fs::remove_file(repo.0.join("interrupt")).unwrap();
+        fs::write(repo.0.join("fail-widget"), "").unwrap();
+        let package_failure = release_with(&repo, &path, &["--direct"]);
+        assert!(!package_failure.status.success());
+        assert!(repo.0.join("release-v0.1.0").exists());
+        assert_eq!(
+            repo.git(&["rev-parse", "bumpthis/pending/main"]),
+            release_commit
+        );
+        fs::remove_file(repo.0.join("fail-widget")).unwrap();
+        let retry = release_with(&repo, &path, &["--direct"]);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(repo.git(&["rev-parse", "main"]), later);
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), release_commit);
+        assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("uploads")).unwrap(),
+            "widget\n"
+        );
+    }
+
+    #[test]
+    fn direct_publication_preflight_stops_before_updating_refs() {
+        for (forge, config, registry, reason) in [
+            ("gitlab", "draft = true", "", "DraftAssets"),
+            (
+                "github",
+                "[publish]\n'.' = 'npm'",
+                r#","publishConfig":{"registry":123}"#,
+                "Invalid npm publish registry",
+            ),
+        ] {
+            let (repo, path) = direct_fixture();
+            fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+            fs::write(
+                repo.0.join("package.json"),
+                format!(r#"{{"name":"widget","version":"0.0.0"{registry}}}"#),
+            )
+            .unwrap();
+            repo.git(&["add", "bumpthis.toml", "package.json"]);
+            repo.commit("chore: configure publication");
+            let refs = repo.git(&["show-ref"]);
+            let result = release_with(&repo, &path, &["--direct", "--forge", forge]);
+            assert!(!result.status.success());
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains(reason),
+                "{result:?}"
+            );
+            assert_eq!(repo.git(&["show-ref"]), refs);
+            assert!(!repo.0.join("release-v0.1.0").exists());
+        }
+    }
+
+    #[test]
+    fn direct_retry_uses_the_summary_in_the_landed_commit() {
+        let (repo, path) = direct_fixture();
+        let changelog = repo.run("changelog", &[]);
+        let canonical = String::from_utf8(changelog.stdout).unwrap();
+        let summary = "> **Generated summary:** First release of widget.";
+        let accepted = canonical.replacen('\n', &format!("\n\n{summary}\n"), 1);
+        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+        let flags = ["--direct", "--accept-summary", "accepted.md"];
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        let first = release_with(&repo, &path, &flags);
+        assert!(!first.status.success());
+        assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0", "{first:?}");
+        fs::remove_file(repo.0.join("accepted.md")).unwrap();
+        fs::remove_file(repo.0.join("interrupt")).unwrap();
+        let retry = release_with(&repo, &path, &flags);
+        assert!(retry.status.success(), "{retry:?}");
+        let record: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("release-v0.1.0")).unwrap()).unwrap();
+        assert!(record["body"].as_str().unwrap().contains(summary));
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/pending/*"]), "");
+    }
+
+    #[test]
+    fn direct_release_reports_a_protected_branch_before_creating_tags() {
+        let (repo, path) = direct_fixture();
+        repo.git(&["config", "receive.denyCurrentBranch", "refuse"]);
+        let before = repo.git(&["show-ref"]);
+        let result = release_with(&repo, &path, &["--direct"]);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("Target push rejected"),
+            "{result:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("release-v0.1.0").exists());
+    }
+
+    #[test]
+    fn direct_release_preserves_a_target_that_moves_at_push_time() {
+        let (repo, path) = direct_fixture();
+        fs::write(repo.0.join("racing-head"), repo.git(&["rev-parse", "main"])).unwrap();
+        let result = release_with(&repo, &path, &["--direct"]);
+        assert!(!result.status.success(), "{result:?}");
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%s", "main"]),
+            "feat: racing change"
+        );
+        assert_eq!(repo.git(&["tag", "--list"]), "");
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/pending/*"]), "");
+    }
+
+    #[test]
+    fn direct_release_rejects_candidate_promotion_and_verified_artifacts_before_push() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "verification = { artifacts = { '.' = ['widget.bin'] } }",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure verified artifacts");
+        let before = repo.git(&["show-ref"]);
+        for flags in [
+            &["--direct", "--prerelease", "rc"][..],
+            &["--direct", "--promote", "17"],
+            &["--direct"],
+        ] {
+            let result = release_with(&repo, &path, flags);
+            assert!(!result.status.success(), "{result:?}");
+            if flags.len() == 1 {
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains("verified artifacts"),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(repo.git(&["show-ref"]), before);
+        }
+    }
+
+    #[test]
+    fn direct_release_names_an_open_managed_pull() {
+        let (repo, path) = direct_fixture();
+        assert!(release(&repo, &path).status.success());
+        let before = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--direct"]);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("#17"),
+            "{out:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
     #[test]
     fn before_commit_command_reads_planned_files_and_dry_run_only_lists_it() {
         let repo = Repo::init(&["-b", "main"]);
@@ -292,6 +708,14 @@ release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
         );
         assert!(plan.contains("record-version"));
         assert!(!plan.contains("No release pending"));
+        let direct = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(direct.status.success(), "{direct:?}");
+        let report = String::from_utf8_lossy(&direct.stdout);
+        assert!(
+            report.contains("target and pending branch updates"),
+            "{report}"
+        );
+        assert!(!report.contains("pull request"), "{report}");
         assert!(!repo.0.join("bin/invoked").exists());
         assert_eq!(repo.git(&["show-ref"]), before);
     }
@@ -900,8 +1324,10 @@ changelog-template = """
             ])
             .args((!extra.contains(&"--dry-run")).then_some("--write"))
             .args(extra)
+            .env_remove("BUMPTHIS_NOTIFY_TEAM_URL")
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
+            .env("GITLAB_TOKEN", "fixture")
             .output()
             .unwrap()
     }

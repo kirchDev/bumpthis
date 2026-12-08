@@ -181,12 +181,27 @@ impl Plan {
                 }
             }
             if needs_checker {
-                plan.add(State::NotVerifiable, "File edits, managed branch and pull request depend on the checked release version");
+                let dependent = if instructions.direct {
+                    "File edits, target and pending branch updates, and publication depend on the checked release version"
+                } else {
+                    "File edits, managed branch and pull request depend on the checked release version"
+                };
+                plan.add(State::NotVerifiable, dependent);
                 if let Some(command) = &config.release_commands.before_commit {
                     crate::release_commands::preview(
                         plan,
                         State::NotVerifiable,
                         "Before release commit (if a release is pending)",
+                        command,
+                    );
+                }
+                if instructions.direct
+                    && let Some(command) = &config.release_commands.after_publication
+                {
+                    crate::release_commands::preview(
+                        plan,
+                        State::NotVerifiable,
+                        "After publication (if all releases become public)",
                         command,
                     );
                 }
