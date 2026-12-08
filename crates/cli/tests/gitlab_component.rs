@@ -131,10 +131,12 @@ fn component_runs_in_the_consumer_checkout_and_passes_predictions_downstream() {
     let example = yaml(include_str!("../../../examples/gitlab/.gitlab-ci.yml"));
     let include = &example["include"][0];
     let consumer = &example["show-prediction"];
-    assert!(
-        regex::Regex::new(r"/bumpthis@\d+\.\d+\.\d+$")
-            .unwrap()
-            .is_match(include["component"].as_str().unwrap())
+    let version = include["inputs"]["version"].as_str().unwrap();
+    assert_eq!(
+        include["remote"],
+        format!(
+            "https://raw.githubusercontent.com/kirchDev/bumpthis/bumpthis-v{version}/{TEMPLATE}"
+        )
     );
     assert_eq!(
         consumer["needs"],
@@ -147,24 +149,16 @@ fn component_runs_in_the_consumer_checkout_and_passes_predictions_downstream() {
         job["variables"]["BUMPTHIS_COMMAND"]["value"],
         "$[[ inputs.command ]]"
     );
-    let version = include["inputs"]["version"].as_str().unwrap();
-    for (image, expected) in [
-        (
-            inputs["image"]["default"].as_str().unwrap(),
-            "ghcr.io/kirchdev/bumpthis:1.2.3",
-        ),
-        (
-            "registry.example:5000/ci/bumpthis",
-            "registry.example:5000/ci/bumpthis:1.2.3",
-        ),
-    ] {
+    let default = inputs["image"]["default"].as_str().unwrap();
+    assert_eq!(default, "ghcr.io/kirchdev/bumpthis");
+    for image in [default, "registry.example:5000/ci/bumpthis"] {
         assert_eq!(
             job["image"]["name"]
                 .as_str()
                 .unwrap()
                 .replace("$[[ inputs.image ]]", image)
                 .replace("$[[ inputs.version ]]", version),
-            expected
+            format!("{image}:{version}")
         );
     }
     let repo = Repo::new();
