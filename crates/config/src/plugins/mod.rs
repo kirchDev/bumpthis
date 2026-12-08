@@ -1,5 +1,6 @@
 //! Verified plugin inputs shared by CLI commands and read-only previews.
 mod wasm;
+pub use wasm::WasmPlugin;
 
 use bumpthis_core::Diagnostic;
 use bumpthis_git::{RootFile, read_root_files};
@@ -216,11 +217,21 @@ impl Plugin {
         revision: Option<&str>,
         input: &serde_json::Value,
     ) -> Result<T, Diagnostic> {
+        self.load_wasm(name, root, revision)?.call(input)
+    }
+
+    /// Verify the pin and compile once before a series of independent calls.
+    pub fn load_wasm(
+        &self,
+        name: &str,
+        root: &Path,
+        revision: Option<&str>,
+    ) -> Result<WasmPlugin, Diagnostic> {
         if self.kind == PluginKind::Registry {
             return Err(error(name, "expected a WebAssembly plugin"));
         }
         let bytes = self.verified_bytes(name, root, revision)?;
-        wasm::run(&bytes, input).map_err(|e| error(name, e))
+        WasmPlugin::compile(name, &bytes)
     }
 }
 
@@ -256,7 +267,11 @@ mod tests {
                 .unwrap(),
             42
         );
+        let compiled = plugin.load_wasm("example", dir.path(), None).unwrap();
         fs::write(file, b"changed").unwrap();
+        for _ in 0..2 {
+            assert_eq!(compiled.call::<u32>(&json!({})).unwrap(), 42);
+        }
         assert!(
             plugin
                 .run_wasm::<u32>("example", dir.path(), None, &json!({}))
@@ -285,7 +300,8 @@ mod tests {
             ),
         ] {
             let bytes = wat::parse_str(src).unwrap();
-            let e = wasm::run::<Value>(&bytes, &json!({}))
+            let e = WasmPlugin::compile("example", &bytes)
+                .and_then(|module| module.call::<Value>(&json!({})))
                 .unwrap_err()
                 .to_string();
             assert!(e.to_lowercase().contains(reason), "{reason}: {e}");
