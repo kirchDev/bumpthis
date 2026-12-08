@@ -77,6 +77,10 @@ fn schema_and_loader_agree_on_configuration_structure() {
         ),
         (
             true,
+            json!({"plugins":{"index":{"kind":"registry","path":"index.py","sha256":"0".repeat(64),"env":["TWINE_PASSWORD"]}},"publish":{".":"plugin:index"}}),
+        ),
+        (
+            true,
             json!({"plugins":{"rules":{"kind":"commit-rules","url":"https://example.org/rules","sha256":"a".repeat(64)}}}),
         ),
         (
