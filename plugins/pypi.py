@@ -22,8 +22,8 @@ def python_version(version):
         raise ValueError("unsupported public version")
     if not suffix:
         return base
-    if match := re.fullmatch(r"(alpha|beta|rc)\.([0-9]+)", suffix):
-        pre = {"alpha": "a", "beta": "b", "rc": "rc"}[match[1]]
+    if match := re.fullmatch(r"(a|alpha|b|beta|c|rc|pre|preview)\.([0-9]+)", suffix.lower()):
+        pre = {"alpha": "a", "a": "a", "beta": "b", "b": "b"}.get(match[1], "rc")
         return f"{base}{pre}{match[2]}"
     if match := re.fullmatch(r"snapshot\.g([0-9a-f]{40}|[0-9a-f]{64})", suffix):
         return f"{base}.dev1{int('1' + match[1], 16)}"
@@ -71,7 +71,8 @@ def set_version(path, original, converted):
             spec = requirement.partition(";")[0]
             if "@" in spec:
                 continue
-            match = re.search(r"(?:==|~=)\s*(\d+\.\d+\.\d+-(?:snapshot|nightly|alpha|beta|rc)\.[A-Za-z0-9.]+)(?=\s*[,)]|\s*$)", spec)
+            preview = r"(?:snapshot\.g(?:[0-9a-f]{40}|[0-9a-f]{64})|nightly\.[0-9]{8}\.[1-9][0-9]*)"
+            match = re.search(rf"(?<!=)(?:==|~=)\s*([0-9]+\.[0-9]+\.[0-9]+-{preview})(?=\s*[,)]|\s*$)", spec)
             if match:
                 before = match[1]
                 after = python_version(before)
@@ -99,7 +100,15 @@ def build(request, version):
     dest = Path(request["artifacts"])
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp) / "project"
-        shutil.copytree(request["project"], project, ignore=shutil.ignore_patterns(".git"))
+        source = Path(request["project"]).resolve()
+
+        def check_entries(directory, names):
+            for name in names:
+                if name != ".git" and not (Path(directory) / name).resolve().is_relative_to(source):
+                    raise ValueError("link points outside the release source")
+            return {".git"}
+
+        shutil.copytree(source, project, ignore=check_entries)
         set_version(project / "pyproject.toml", request["version"], version)
         env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "PYTHONPATH", "TMPDIR", "TEMP", "TMP")
                if k in os.environ}
@@ -110,7 +119,9 @@ def build(request, version):
     wheel, = dest.glob("*.whl")
     sdist, = dest.glob("*.tar.gz")
     name = re.sub(r"[-_.]+", "_", request["name"]).lower()
-    if not (wheel.name.lower().startswith(f"{name}-{version}-") and
+    tag = r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*"
+    fields = re.fullmatch(rf"([A-Za-z0-9_.]+)-([^-]+)-(?:[0-9][A-Za-z0-9_.]*-)?{tag}-{tag}-{tag}", wheel.stem)
+    if not (fields and re.sub(r"[_.]+", "_", fields[1]).lower() == name and fields[2] == version and
             sdist.name.lower() == f"{name}-{version}.tar.gz"):
         raise ValueError("unexpected distribution identity")
     normalize_sdist(sdist)
@@ -133,9 +144,9 @@ def main():
         case "build":
             output = build(request, version)
         case "upload":
-            subprocess.run([sys.executable, "-B", "-m", "twine", "upload",
-                            "--non-interactive", request["file"]], stdout=sys.stderr, check=True)
-            output = None
+            result = subprocess.run([sys.executable, "-B", "-m", "twine", "upload",
+                            "--non-interactive", request["file"]], stdout=sys.stderr)
+            output = None if result.returncode == 0 else "failed"
         case _:
             raise ValueError("unknown action")
     json.dump({"protocol": 1, "output": output}, sys.stdout)

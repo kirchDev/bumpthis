@@ -81,8 +81,14 @@ env = ["BUMPTHIS_PYPI_INDEX", "PYTHONPATH", "FAKE_INDEX", "SYSTEMROOT", "TMPDIR"
     nightly = run(root, CLI, "publish-preview", "nightly", "--date", "2026-03-08", env=env)
     assert nightly.returncode == 0, nightly.stderr
     assert (index / "example-0.1.0.dev22026030800000001.tar.gz").exists()
+    for channel, normalized in [("preview", "rc"), ("a", "a"), ("b", "b"), ("pre", "rc"), ("c", "rc")]:
+        result = run(root, sys.executable, str(PLUGIN), input=json.dumps({
+            "protocol": 1, "input": {"action": "lookup", "name": "example", "version": f"1.2.0-{channel}.1"}
+        }), env=env)
+        assert result.returncode == 0, result.stderr
+        assert looked_up[-1] == f"/pypi/example/1.2.0{normalized}1/json"
     unsupported = run(root, sys.executable, str(PLUGIN), input=json.dumps({
-        "protocol": 1, "input": {"action": "lookup", "name": "example", "version": "0.1.0-preview.1"}
+        "protocol": 1, "input": {"action": "lookup", "name": "example", "version": "0.1.0-canary.1"}
     }), env=env)
     assert unsupported.returncode and "unsupported public version" in unsupported.stderr
     server.shutdown()

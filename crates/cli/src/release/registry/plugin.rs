@@ -154,6 +154,17 @@ impl Program {
         if expected.is_empty() {
             return Err(self.error("build returned no files"));
         }
+        for (name, hash) in &expected {
+            let file = artifacts.path().join(name);
+            if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
+                return Err(self.error("build manifest must name staged regular files"));
+            }
+            let actual = bumpthis_forge::artifact_sha256(&file)
+                .map_err(|_| self.error("cannot hash staged file"))?;
+            if actual != *hash {
+                return Err(self.error("staged file differs from build checksum"));
+            }
+        }
         let checked_lookup = || {
             let stored = self.lookup(pkg)?;
             if expected
@@ -174,11 +185,18 @@ impl Program {
             if !create {
                 return Err(self.error("published file missing"));
             }
-            let result =
-                self.call::<()>(pkg, "upload", json!({"file":artifacts.path().join(name)}));
+            let reply: Value =
+                self.call(pkg, "upload", json!({"file":artifacts.path().join(name)}))?;
+            let failed = match &reply {
+                Value::Null => false,
+                Value::String(status) if status == "failed" => true,
+                _ => return Err(self.error("invalid upload response")),
+            };
             stored = checked_lookup()?;
             if !stored.contains_key(name) {
-                result?;
+                if failed {
+                    return Err(self.error("upload failed"));
+                }
                 return Err(self.error("uploaded file missing"));
             }
         }
