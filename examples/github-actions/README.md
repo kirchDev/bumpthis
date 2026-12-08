@@ -18,7 +18,9 @@ To run the same action on Forgejo, Gitea, or Codeberg, or to select an HTTPS rel
 
 ## Preview a pull request before merging
 
-Copy [the PR workflow](../../.github/workflows/pr-preview.yml) into your repository’s `.github/workflows/` directory. After a CLI release containing `pr-preview` is published, set the repository Actions variable `BUMPTHIS_CLI_VERSION` to its exact tag. The workflow starts calculating previews once this variable is set.
+Copy [the PR workflow](../../.github/workflows/pr-preview.yml) into your repository’s `.github/workflows/` directory. `BUMPTHIS_CLI_VERSION` at the top of the file pins the CLI release. Choose one that supports every key in your configuration.
+
+GitHub blocks `pull_request_target` in public repositories by default, and the run ends in `startup_failure` without any job. Under **Settings → Actions → Policies**, add an active policy that targets `.github/workflows/pr-preview.yml` and allows the `pull_request_target` event.
 
 Opening, reopening, synchronizing or editing a PR refreshes one bot-owned comment and the `bumpthis / PR title` commit status on its current head. The forecast adds one hypothetical squash commit with the current title to the base revision. Changed paths select the components, including both sides of renames. The next version includes changes already pending on the base. The title bump describes the proposed change.
 

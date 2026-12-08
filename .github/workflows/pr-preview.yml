@@ -1,10 +1,15 @@
 name: Pull request preview
 
 on:
+  # Public repositories need an Actions policy that allows this event for this file.
   pull_request_target:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 permissions: {}
+
+env:
+  # Must support every key in bumpthis.toml. Raise it with the Action pins below.
+  BUMPTHIS_CLI_VERSION: bumpthis-v0.3.0
 
 concurrency:
   group: bumpthis-pr-preview-${{ github.event.pull_request.number }}
@@ -12,8 +17,6 @@ concurrency:
 
 jobs:
   calculate:
-    # Configured after a CLI release containing the pr-preview command is available.
-    if: vars.BUMPTHIS_CLI_VERSION != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,9 +33,9 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@b2bd2c33dea34d9da5552ff34efb3dede3400c83
+        uses: kirchDev/bumpthis@11be04630c6f75f692323f75283b672b44eea1ec # bumpthis-v0.3.0
         with:
-          version: ${{ vars.BUMPTHIS_CLI_VERSION }}
+          version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
 
       - id: calculate
@@ -51,9 +54,9 @@ jobs:
       statuses: write
     steps:
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@b2bd2c33dea34d9da5552ff34efb3dede3400c83
+        uses: kirchDev/bumpthis@11be04630c6f75f692323f75283b672b44eea1ec # bumpthis-v0.3.0
         with:
-          version: ${{ vars.BUMPTHIS_CLI_VERSION }}
+          version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
 
       - name: Deliver the current preview
