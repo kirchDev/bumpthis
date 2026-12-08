@@ -92,6 +92,7 @@ impl CommitRules {
     }
 
     pub fn classify(&self, message: &str) -> Result<Classification, Diagnostic> {
+        let message = message.trim_end_matches(['\r', '\n']);
         let result = self
             .module()?
             .call(&serde_json::json!({"message":message}))?;

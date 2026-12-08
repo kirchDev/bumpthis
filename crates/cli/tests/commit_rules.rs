@@ -123,3 +123,34 @@ fn change_file_replaces_the_translated_entry() {
         "{markdown}"
     );
 }
+
+#[test]
+fn exact_multiline_rule_matches_proposals_and_git_history() {
+    let repo = example();
+    fixture::configure_with(
+        &repo,
+        include_str!("support/exact-message.wat"),
+        "6f20b52687b5da920e0a677c37d5ad9ec035b0e61e6589ef02316a976edef515",
+    );
+    repo.git(&["add", "."]);
+    repo.commit("chore: select exact rule");
+    let message = "SEARCH+ enable\n\nbody";
+    assert_eq!(data(&repo, "lint", &[message])["bump"], "minor");
+    repo.commit(message);
+    assert_eq!(data(&repo, "next", &[])["nextVersion"], "1.1.0");
+}
+
+#[test]
+fn lint_scores_the_explicit_replacement_of_a_translated_message() {
+    let repo = example();
+    let message = "SEARCH+ enable\n\nBEGIN_COMMIT_OVERRIDE\nfix: repair\nEND_COMMIT_OVERRIDE";
+    assert_eq!(data(&repo, "lint", &[message])["bump"], "patch");
+}
+
+#[test]
+fn doctor_accepts_a_message_ignored_by_the_configured_rule() {
+    let repo = example();
+    repo.commit("SYNC: metadata");
+    let report = data(&repo, "doctor", &[]);
+    assert_eq!(report["findings"], serde_json::json!([]));
+}

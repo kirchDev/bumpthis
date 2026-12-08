@@ -411,6 +411,20 @@ pub(crate) fn change_files(
         .map(Option::unwrap_or_default)
 }
 
+pub fn score_range(
+    state: &ReleaseState,
+    config: &Config,
+    component: Option<&Component>,
+    current: &StableVersion,
+    files: &bumpthis_config::changesets::ChangeHistory,
+) -> Result<(BumpReport<String>, overrides::Overrides), Diagnostic> {
+    let mut report =
+        crate::commit_rules::score(state, current.stage(), config.rules_for(component), config)?;
+    let overrides =
+        overrides::Overrides::apply(state, &mut report, config, component, current, files)?;
+    Ok((report, overrides))
+}
+
 impl Prediction {
     fn check_api_minimum(
         &mut self,
@@ -451,14 +465,7 @@ impl Prediction {
         let current = baseline.clone().unwrap_or_else(|| {
             StableVersion::parse(state.current_version()).expect("validated release version")
         });
-        let mut report = crate::commit_rules::score(
-            &state,
-            current.stage(),
-            config.rules_for(component),
-            config,
-        )?;
-        let overrides =
-            overrides::Overrides::apply(&state, &mut report, config, component, &current, files)?;
+        let (report, overrides) = score_range(&state, config, component, &current, files)?;
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !forced.version.precedence(highest).is_gt()
         {

@@ -1,3 +1,5 @@
+#[path = "support/commit_rules.rs"]
+mod commit_rules;
 #[path = "support/forge.rs"]
 mod forge;
 mod support;
@@ -3021,6 +3023,51 @@ notifications = { team = "slack" }"#,
             "confirmed issue missed: {out:?}"
         );
         assert!(String::from_utf8_lossy(&out.stderr).contains("#24"));
+    }
+
+    #[test]
+    fn release_comments_follow_an_override_on_a_plugin_ignored_message() {
+        let repo = Repo::init(&["-b", "main"]);
+        super::commit_rules::configure(&repo);
+        let path = repo.0.join("bumpthis.toml");
+        let plugin = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("release-comments = true\n{plugin}")).unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("SYNC metadata\n\nBEGIN_COMMIT_OVERRIDE\nfeat: handwritten addition\nEND_COMMIT_OVERRIDE");
+        let carrier = repo.git(&["rev-parse", "HEAD"]);
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        merge_prepared(&repo, MergeMethod::Squash);
+        fs::write(
+            repo.0.join("mock-comments"),
+            json!({carrier:23}).to_string(),
+        )
+        .unwrap();
+        let preview = publish_with(&repo, &path, "17", &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        let plan = String::from_utf8(preview.stdout).unwrap();
+        for target in ["pull request #23", "issue #42"] {
+            assert!(
+                plan.contains(&format!("Release comment on {target}")),
+                "{plan}"
+            );
+        }
+        let publication = publish(&repo, &path);
+        assert!(publication.status.success(), "{publication:?}");
+        for n in [23, 42] {
+            assert!(
+                repo.0.join(format!("comments-{n}")).exists(),
+                "missing #{n}"
+            );
+        }
     }
 
     #[test]

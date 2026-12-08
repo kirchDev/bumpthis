@@ -1,8 +1,36 @@
-use bumpthis_config::{Config, commit_rules::Classification};
+use bumpthis_config::{
+    Config,
+    commit_rules::{Classification, CommitRules},
+};
 use bumpthis_core::{
-    BumpReport, BumpRules, Diagnostic, NonConventional, Rule, VersionStage, bump_history, parse,
+    BumpReport, BumpRules, Commit, Diagnostic, NonConventional, Rule, VersionStage, bump_history,
+    parse,
 };
 use bumpthis_git::{CommitKind, ReleaseState};
+
+pub struct ClassifiedMessage {
+    pub parsed: Result<Commit, NonConventional>,
+    pub translated: bool,
+}
+
+pub fn classify(
+    message: &str,
+    plugin: Option<&CommitRules>,
+) -> Result<ClassifiedMessage, Diagnostic> {
+    let classification = match plugin {
+        Some(plugin) => plugin.classify(message)?,
+        None => Classification::Pass,
+    };
+    let translated = !matches!(classification, Classification::Pass);
+    let parsed = match classification {
+        Classification::Pass => parse(message),
+        Classification::Ignore => Err(NonConventional {
+            message: message.into(),
+        }),
+        Classification::Classified(commit) => Ok(commit),
+    };
+    Ok(ClassifiedMessage { parsed, translated })
+}
 
 pub fn score(
     state: &ReleaseState,
@@ -16,7 +44,7 @@ pub fn score(
     let mut history = Vec::with_capacity(state.commits.len());
     let mut translated = Vec::new();
     for (index, commit) in state.commits.iter().enumerate() {
-        let classification = if state.corrections.corrected.contains(&commit.id)
+        let selected = if state.corrections.corrected.contains(&commit.id)
             || matches!(
                 commit.kind,
                 CommitKind::OverrideOnly
@@ -24,23 +52,17 @@ pub fn score(
                         resolution_change: false
                     }
             ) {
-            Classification::Pass
+            None
         } else {
-            plugin.classify(&commit.message)?
+            Some(plugin)
         };
-        let parsed = match classification {
-            Classification::Pass => parse(&commit.message),
-            Classification::Ignore => {
-                translated.push(index);
-                Err(NonConventional {
-                    message: commit.message.clone(),
-                })
-            }
-            Classification::Classified(parsed) => {
-                translated.push(index);
-                Ok(parsed)
-            }
-        };
+        let ClassifiedMessage {
+            parsed,
+            translated: attributed,
+        } = classify(&commit.message, selected)?;
+        if attributed {
+            translated.push(index);
+        }
         let effect = state.history_effect(commit, parsed.is_ok());
         history.push((commit.id.clone(), parsed, effect));
     }
@@ -53,4 +75,22 @@ pub fn score(
         }
     }
     Ok(report)
+}
+
+pub fn replacement_entries(
+    lines: &[String],
+    id: &str,
+    stage: VersionStage,
+    rules: &BumpRules,
+) -> Result<BumpReport<String>, Diagnostic> {
+    let mut entries = Vec::new();
+    for line in lines {
+        let commit = parse(line).map_err(|_| Diagnostic::new(
+            "release.invalid_override",
+            format!("Invalid commit override line '{line}'."),
+            "Put one Conventional Commit header per line between BEGIN_COMMIT_OVERRIDE and END_COMMIT_OVERRIDE.",
+        ))?;
+        entries.push((id.to_owned(), Ok(commit)));
+    }
+    Ok(bumpthis_core::bump(entries, stage, rules))
 }

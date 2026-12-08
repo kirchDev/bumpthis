@@ -94,29 +94,46 @@ pub fn checked_message(
     config: &bumpthis_config::Config,
     message: &str,
 ) -> Result<(Option<bumpthis_core::Commit>, Option<Diagnostic>), Diagnostic> {
-    use bumpthis_config::commit_rules::Classification;
-    if let Some(plugin) = config.commit_rules()? {
-        match plugin.classify(message)? {
-            Classification::Pass => {}
-            Classification::Ignore => return Ok((None, None)),
-            Classification::Classified(commit) => {
-                let scope = commit
-                    .scope
-                    .as_ref()
-                    .map(|s| format!("({s})"))
-                    .unwrap_or_default();
-                let marker = if commit.breaking { "!" } else { "" };
-                let warning = bumpthis_core::type_warning(
-                    &commit.kind,
-                    &format!("{scope}{marker}: {}", commit.description),
-                );
-                return Ok((Some(commit), warning));
-            }
-        }
+    let classified = crate::commit_rules::classify(message, config.commit_rules()?)?;
+    let warning = classification_warning(
+        message,
+        classified.parsed.as_ref().ok(),
+        classified.translated,
+    )
+    .map_err(lint_finding)?;
+    Ok((classified.parsed.ok(), warning))
+}
+
+pub fn classification_warning(
+    message: &str,
+    commit: Option<&bumpthis_core::Commit>,
+    translated: bool,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    let Some(commit) = commit else {
+        return if translated {
+            Ok(None)
+        } else {
+            lint_message(message).map(|(_, warning)| warning)
+        };
+    };
+    if translated {
+        let scope = commit
+            .scope
+            .as_ref()
+            .map(|s| format!("({s})"))
+            .unwrap_or_default();
+        let marker = if commit.breaking { "!" } else { "" };
+        Ok(bumpthis_core::type_warning(
+            &commit.kind,
+            &format!("{scope}{marker}: {}", commit.description),
+        ))
+    } else {
+        let header = message.lines().next().unwrap_or_default();
+        Ok(bumpthis_core::type_warning(
+            &commit.kind,
+            &header[commit.kind.len()..],
+        ))
     }
-    lint_message(message)
-        .map(|(commit, warning)| (Some(commit), warning))
-        .map_err(lint_finding)
 }
 
 fn lint_finding(error: Diagnostic) -> Diagnostic {
@@ -184,13 +201,22 @@ fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic>
         eprintln!("{notice}");
     }
     let rules = config.rules_for(component);
+    let replacements = bumpthis_core::overrides::Blocks::parse(message).replacements;
     let classify = |stage| {
-        commit
+        if let Some(lines) = &replacements {
+            return crate::commit_rules::replacement_entries(lines, "", stage, rules)
+                .map(|report| report.bump)
+                .map_err(lint_finding);
+        }
+        Ok(commit
             .as_ref()
-            .map_or(Bump::None, |c| rules.classify(c, stage).0)
+            .map_or(Bump::None, |c| rules.classify(c, stage).0))
     };
-    let bump = classify(stage.unwrap_or(VersionStage::OneAndAbove));
-    let early = stage.is_none().then(|| classify(VersionStage::BelowOne));
+    let bump = classify(stage.unwrap_or(VersionStage::OneAndAbove))?;
+    let early = stage
+        .is_none()
+        .then(|| classify(VersionStage::BelowOne))
+        .transpose()?;
     Ok(LintReport::Valid {
         warning,
         bump,
