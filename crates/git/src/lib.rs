@@ -65,7 +65,9 @@ fn local_git() -> Command {
     }
     command
         .env("GIT_ALLOW_PROTOCOL", "")
-        .args(["--no-replace-objects", "--no-lazy-fetch"]);
+        // Git before 2.44 rejects the matching option but ignores the variable.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .arg("--no-replace-objects");
     command
 }
 
@@ -247,8 +249,13 @@ pub fn head_commit(path: &Path) -> Result<Option<String>, Error> {
     let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
     if head.output.status.code() == Some(1) {
         let reference = output_text(git(path, &["symbolic-ref", "--quiet", "HEAD"])?)?;
-        let exists = git(path, &["show-ref", "--exists", reference.trim_end()])?;
-        if exists.output.status.code() == Some(2) {
+        let reference = reference.trim_end();
+        // Git before 2.43 has no `show-ref --exists`. This lists a reference even
+        // if its commit is missing, and only warns about an unreadable one.
+        let listed = git(path, &["for-each-ref", "--format=%(refname)", reference])?;
+        let unreadable = !listed.output.stderr.is_empty();
+        let names = output_text(listed)?;
+        if !unreadable && names.lines().all(|name| name != reference) {
             return Ok(None);
         }
         return Err(invalid_object(

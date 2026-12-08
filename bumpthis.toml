@@ -41,5 +41,7 @@ path = "crates/playground"
 bumpthis = [
   "bumpthis-x86_64-unknown-linux-musl.tar.gz",
   "bumpthis-aarch64-unknown-linux-musl.tar.gz",
+  "bumpthis-x86_64-apple-darwin.tar.gz",
+  "bumpthis-aarch64-apple-darwin.tar.gz",
   "SHA256SUMS"
 ]

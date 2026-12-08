@@ -35,7 +35,7 @@ bumpthis next      # 1.4.0 (minor)
 bumpthis explain   # which commit triggers which bump, and by which rule
 ```
 
-See [Installation](docs/1.getting-started/1.installation.md) for the Linux binaries, the container image and the agent skills.
+See [Installation](docs/1.getting-started/1.installation.md) for the release binaries, the container image and the agent skills.
 
 <details>
 <summary>All read-only commands</summary>
