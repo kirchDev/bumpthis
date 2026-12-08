@@ -99,7 +99,7 @@ pub(super) fn run(
             }
         };
         if let Some(number) = pull
-            && number != release.number
+            && Some(number) != release.number
             && Some(number) != release.repo.promotion
         {
             pulls.entry(number).or_default().extend(entries);

@@ -105,6 +105,140 @@ mod lifecycle {
         assert!(String::from_utf8_lossy(&again.stdout).contains("[done]"));
     }
 
+    fn direct_fixture() -> (Repo, std::ffi::OsString) {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json"]);
+        repo.commit("feat: first release");
+        repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        (repo, path)
+    }
+
+    #[test]
+    fn direct_release_lands_the_plan_and_publishes_once() {
+        let (repo, path) = direct_fixture();
+        let before = repo.git(&["show-ref"]);
+        let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert_eq!(repo.git(&["show-ref"]), before);
+        let result = release_with(&repo, &path, &["--direct", "--json"]);
+        assert!(result.status.success(), "{result:?}");
+        let commit = repo.git(&["rev-parse", "main"]);
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), commit);
+        assert!(
+            repo.git(&["show", "main:CHANGELOG.md"])
+                .contains("first release")
+        );
+        assert!(repo.git(&["show", "main:package.json"]).contains("0.1.0"));
+        let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(doc["data"]["commit"], commit);
+        assert!(repo.0.join("release-v0.1.0").exists());
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/*"]), "");
+        let again = release_with(&repo, &path, &["--direct"]);
+        assert!(again.status.success(), "{again:?}");
+        assert_eq!(repo.git(&["rev-parse", "main"]), commit);
+    }
+
+    #[test]
+    fn direct_release_recovers_the_older_plan_before_preparing_new_changes() {
+        let (repo, path) = direct_fixture();
+        fs::write(repo.0.join("interrupt"), "").unwrap();
+        let first = release_with(&repo, &path, &["--direct"]);
+        assert!(!first.status.success());
+        let release_commit = repo.git(&["rev-parse", "bumpthis/pending/main"]);
+        assert_eq!(repo.git(&["rev-parse", "main"]), release_commit);
+        assert!(!repo.0.join("release-v0.1.0").exists());
+        repo.commit("feat: next release");
+        let later = repo.git(&["rev-parse", "main"]);
+        let managed = release(&repo, &path);
+        assert!(!managed.status.success(), "{managed:?}");
+        assert!(String::from_utf8_lossy(&managed.stderr).contains("pending direct release"));
+        fs::remove_file(repo.0.join("interrupt")).unwrap();
+        let retry = release_with(&repo, &path, &["--direct"]);
+        assert!(retry.status.success(), "{retry:?}");
+        assert_eq!(repo.git(&["rev-parse", "main"]), later);
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), release_commit);
+        assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0");
+        assert!(repo.0.join("release-v0.1.0").exists());
+    }
+
+    #[test]
+    fn direct_release_reports_a_protected_branch_before_creating_tags() {
+        let (repo, path) = direct_fixture();
+        repo.git(&["config", "receive.denyCurrentBranch", "refuse"]);
+        let before = repo.git(&["show-ref"]);
+        let result = release_with(&repo, &path, &["--direct"]);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("Target push rejected"),
+            "{result:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("release-v0.1.0").exists());
+    }
+
+    #[test]
+    fn direct_release_preserves_a_target_that_moves_at_push_time() {
+        let (repo, path) = direct_fixture();
+        fs::write(repo.0.join("racing-head"), repo.git(&["rev-parse", "main"])).unwrap();
+        let result = release_with(&repo, &path, &["--direct"]);
+        assert!(!result.status.success(), "{result:?}");
+        assert_eq!(
+            repo.git(&["log", "-1", "--format=%s", "main"]),
+            "feat: racing change"
+        );
+        assert_eq!(repo.git(&["tag", "--list"]), "");
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/pending/*"]), "");
+    }
+
+    #[test]
+    fn direct_release_rejects_candidate_promotion_and_verified_artifacts_before_push() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "verification = { artifacts = { '.' = ['widget.bin'] } }",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure verified artifacts");
+        let before = repo.git(&["show-ref"]);
+        for flags in [
+            &["--direct", "--prerelease", "rc"][..],
+            &["--direct", "--promote", "17"],
+            &["--direct"],
+        ] {
+            let result = release_with(&repo, &path, flags);
+            assert!(!result.status.success(), "{result:?}");
+            if flags.len() == 1 {
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains("verified artifacts"),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(repo.git(&["show-ref"]), before);
+        }
+    }
+
+    #[test]
+    fn direct_release_names_an_open_managed_pull() {
+        let (repo, path) = direct_fixture();
+        assert!(release(&repo, &path).status.success());
+        let before = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--direct"]);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("#17"),
+            "{out:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
     #[test]
     fn custom_notes_survive_preparation_and_publication() {
         let repo = Repo::init(&["-b", "main"]);

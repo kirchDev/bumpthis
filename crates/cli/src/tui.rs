@@ -126,6 +126,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         None,
         Some(review_pull),
         None,
+        false,
     )
 }
 

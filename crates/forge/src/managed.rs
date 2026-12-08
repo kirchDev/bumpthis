@@ -7,8 +7,10 @@ use std::{
     io::Write,
     path::Path,
     process::{Command, Output, Stdio},
+    sync::Arc,
 };
 
+mod direct;
 mod signed;
 mod tag;
 
@@ -62,6 +64,7 @@ impl<'a> GitRemote<'a> {
             &self.url,
             &branch_ref(base),
             &branch_ref(head),
+            &direct::pending_ref(base),
             "refs/tags/*",
         ]))?;
         out.lines()
@@ -74,6 +77,23 @@ impl<'a> GitRemote<'a> {
 
     /// A competing change during the fetch invalidates this attempt.
     pub fn capture(&self, base: &Branch, head: &Branch) -> Result<Option<ReleaseSnapshot>, Error> {
+        self.capture_refs(base, head, true)
+    }
+
+    pub fn capture_direct(
+        &self,
+        base: &Branch,
+        head: &Branch,
+    ) -> Result<Option<ReleaseSnapshot>, Error> {
+        self.capture_refs(base, head, false)
+    }
+
+    fn capture_refs(
+        &self,
+        base: &Branch,
+        head: &Branch,
+        managed: bool,
+    ) -> Result<Option<ReleaseSnapshot>, Error> {
         if head.as_str() != format!("bumpthis/release/{}", base.as_str())
             || base.as_str().starts_with("bumpthis/release/")
         {
@@ -81,11 +101,16 @@ impl<'a> GitRemote<'a> {
         }
         let dir = ScratchRepository::create()?;
         let refs = self.refs(&dir.0, base, head)?;
+        if managed && refs.contains_key(&direct::pending_ref(base)) {
+            return Err(Error::Invalid(
+                "Finish the pending direct release with --direct before preparing a release pull request.",
+            ));
+        }
         let target = refs
             .get(&branch_ref(base))
             .ok_or(Error::Invalid("Target branch does not exist"))?
             .clone();
-        let previous = refs.get(&branch_ref(head)).cloned();
+        let previous = refs.get(&branch_ref(head)).filter(|_| managed).cloned();
         let format = if target.as_str().len() == 64 {
             "--object-format=sha256"
         } else {
@@ -112,7 +137,7 @@ impl<'a> GitRemote<'a> {
 
         let mut snapshot = ReleaseSnapshot {
             instructions: Instructions::default(),
-            dir,
+            dir: Arc::new(dir),
             target,
             previous,
             refs,
@@ -168,6 +193,7 @@ fn checked(cmd: &mut Command) -> Result<String, Error> {
 
 #[derive(Default, Debug, Clone)]
 pub struct Instructions {
+    pub direct: bool,
     pub version: Option<bumpthis_core::StableVersion>,
     pub notes: Option<String>,
     pub channel: Option<bumpthis_core::CandidateChannel>,
@@ -177,6 +203,7 @@ impl Instructions {
     fn from_message(message: &str) -> Self {
         use bumpthis_core::overrides::{Blocks, trailer};
         Self {
+            direct: trailer(message, "Bumpthis-Direct") == Some("true"),
             version: trailer(message, "Release-As").and_then(bumpthis_core::StableVersion::parse),
             notes: Blocks::parse(message).notes.into_iter().next(),
             channel: trailer(message, "Bumpthis-Prerelease").and_then(|v| v.parse().ok()),
@@ -198,6 +225,9 @@ fn managed_message(
         ));
     }
     message.push_str(&format!("\n\nBumpthis-Tree: {tree}"));
+    if instructions.direct {
+        message.push_str("\nBumpthis-Direct: true");
+    }
     if let Some(version) = &instructions.version {
         message.push_str(&format!("\nRelease-As: {version}"));
     }
@@ -272,7 +302,7 @@ fn managed_parent(
 }
 
 pub struct IntegratedRelease {
-    dir: ScratchRepository,
+    dir: Arc<ScratchRepository>,
     pub parent: ObjectId,
     pub commit: ObjectId,
     /// Original candidate PR explicitly selected by the managed promotion.
@@ -333,9 +363,19 @@ impl GitRemote<'_> {
         base: &Branch,
         pull: &crate::MergedPull,
     ) -> Result<IntegratedRelease, Error> {
+        self.integrated(base, &pull.head, &pull.integrated, false)
+    }
+
+    fn integrated(
+        &self,
+        base: &Branch,
+        head: &ObjectId,
+        revision: &ObjectId,
+        direct: bool,
+    ) -> Result<IntegratedRelease, Error> {
         let dir = ScratchRepository::create()?;
         let root = &dir.0;
-        let format = if pull.integrated.as_str().len() == 64 {
+        let format = if revision.as_str().len() == 64 {
             "--object-format=sha256"
         } else {
             "--object-format=sha1"
@@ -347,10 +387,13 @@ impl GitRemote<'_> {
             "--no-recurse-submodules",
             &self.url,
             &format!("{}:refs/heads/target", branch_ref(base)),
-            pull.head.as_str(),
+            head.as_str(),
         ]))?;
-        let (parent, promotion, _) = managed_parent(self, root, base, &pull.head)?;
-        let integrated = pull.integrated.as_str();
+        let (parent, promotion, instructions) = managed_parent(self, root, base, head)?;
+        if instructions.direct != direct {
+            return Err(Error::Invalid("Unexpected release commit kind"));
+        }
+        let integrated = revision.as_str();
         let prior = format!("{integrated}^1");
         // The integration must be on the target's first-parent line, even if its tip advanced.
         let history = checked(git(root).args([
@@ -380,16 +423,16 @@ impl GitRemote<'_> {
                 to,
             ]))
         };
-        let expected = changes(parent.as_str(), pull.head.as_str())?;
+        let expected = changes(parent.as_str(), head.as_str())?;
         if expected.is_empty() || changes(&prior, integrated)? != expected {
             return Err(Error::Invalid(
                 "Integrated changes differ from the managed release commit",
             ));
         }
         Ok(IntegratedRelease {
-            dir,
+            dir: Arc::new(dir),
             parent,
-            commit: pull.integrated.clone(),
+            commit: revision.clone(),
             promotion,
         })
     }
@@ -397,7 +440,7 @@ impl GitRemote<'_> {
 
 pub struct ReleaseSnapshot {
     pub instructions: Instructions,
-    dir: ScratchRepository,
+    dir: Arc<ScratchRepository>,
     pub target: ObjectId,
     pub previous: Option<ObjectId>,
     refs: BTreeMap<String, ObjectId>,
@@ -442,6 +485,16 @@ impl ReleaseSnapshot {
         edits: &BTreeMap<String, String>,
         promotion: Option<u64>,
     ) -> Result<ObjectId, Error> {
+        self.prepare_local(edits, promotion, None, &Instructions::default())
+    }
+
+    pub fn prepare_local(
+        &self,
+        edits: &BTreeMap<String, String>,
+        promotion: Option<u64>,
+        signoff: Option<&str>,
+        instructions: &Instructions,
+    ) -> Result<ObjectId, Error> {
         let tree = edited_tree(self.path(), &self.target, edits)?;
         managed_commit(
             self.path(),
@@ -449,8 +502,8 @@ impl ReleaseSnapshot {
             tree.as_str(),
             self.target.as_str(),
             promotion,
-            None,
-            &Instructions::default(),
+            signoff,
+            instructions,
         )
     }
 

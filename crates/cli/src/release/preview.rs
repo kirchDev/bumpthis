@@ -24,6 +24,14 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         args.resend,
         Some(plan),
     )?;
+    existing(client.as_ref(), release, plan)
+}
+
+pub(super) fn existing(
+    client: &dyn ReleasePulls,
+    release: VerifiedRelease,
+    plan: &mut Plan,
+) -> Result<(), Diagnostic> {
     let resend = !release.resend.is_empty();
     for target in &release.resend {
         if !release.notifications.contains_key(target) {
@@ -49,7 +57,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
     let mut missing_link = None;
     for item in &release.releases {
         let outcome = publication(
-            client.as_ref(),
+            client,
             &release.repo,
             item,
             &release.verification,
@@ -106,11 +114,9 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
                     State::Done,
                     format!("Skip release comments: Missing release link for {tag}."),
                 );
-            } else if let Err(err) = super::comments::run(
-                &release,
-                client.as_ref(),
-                super::comments::Mode::Preview(plan),
-            ) {
+            } else if let Err(err) =
+                super::comments::run(&release, client, super::comments::Mode::Preview(plan))
+            {
                 plan.add(
                     State::NotVerifiable,
                     format!("Release comments: {}", err.message),

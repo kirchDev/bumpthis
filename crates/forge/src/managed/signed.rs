@@ -122,18 +122,10 @@ impl GitRemote<'_> {
         }
         let dir = snapshot.path();
         let parent = snapshot.target.as_str();
-        let tree = edited_tree(dir, &snapshot.target, edits)?;
         let Some((api, signer)) = self.signing else {
-            return super::managed_commit(
-                dir,
-                &snapshot.base,
-                tree.as_str(),
-                parent,
-                promotion,
-                signoff,
-                instructions,
-            );
+            return snapshot.prepare_local(edits, promotion, signoff, instructions);
         };
+        let tree = edited_tree(dir, &snapshot.target, edits)?;
         let message = managed_message(
             &snapshot.base,
             tree.as_str(),

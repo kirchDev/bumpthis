@@ -1,4 +1,5 @@
 mod comments;
+pub(crate) mod direct;
 mod notifications;
 mod preview;
 pub(crate) use preview::preview;
@@ -403,7 +404,16 @@ pub fn run(
         args.resend,
         None,
     )?;
-    let (notifications, urls) = release.publish_forge(client.as_ref())?;
+    publish(client.as_ref(), &release, json, runner)
+}
+
+fn publish(
+    client: &dyn ReleasePulls,
+    release: &VerifiedRelease,
+    json: bool,
+    runner: Option<crate::ci_output::Provider>,
+) -> Result<(), Diagnostic> {
+    let (notifications, urls) = release.publish_forge(client)?;
     if !json {
         notifications.print();
     }
@@ -413,7 +423,14 @@ pub fn run(
                 notifications.print();
             }
         })?;
-        release.comment(client.as_ref(), &urls);
+        release.comment(client, &urls);
+    }
+    if release.number.is_none() {
+        client
+            .git_remote()
+            .map_err(forge_error)?
+            .finish_direct(&release.base, &release.repo)
+            .map_err(forge_error)?;
     }
     let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
     let commit = release.repo.commit.as_str();
@@ -423,7 +440,7 @@ pub fn run(
         })).collect();
         let document = crate::output::success_document(
             "release",
-            serde_json::json!({"number":args.pr,"commit":commit,"tags":tags,"releases":releases,"notifications":notifications}),
+            serde_json::json!({"number":release.number,"commit":commit,"tags":tags,"releases":releases,"notifications":notifications}),
         );
         if let Some(provider) = runner {
             provider.release_result(&document)?;
@@ -437,7 +454,7 @@ pub fn run(
 
 pub(crate) struct VerifiedRelease {
     release_comments: bool,
-    number: u64,
+    number: Option<u64>,
     base: Branch,
     verification: bumpthis_config::Verification,
     pub notifications: notifications::Targets,
@@ -473,6 +490,26 @@ impl VerifiedRelease {
             .map_err(forge_error)?
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
+        let release = Self::from_commit(client, base, repo, pull.head, Some(number), resend)?;
+        promotion::verify(
+            client,
+            base,
+            &release.repo,
+            promote,
+            &release.releases[0].section.date,
+            preview,
+        )?;
+        Ok(release)
+    }
+
+    fn from_commit(
+        client: &dyn ReleasePulls,
+        base: &Branch,
+        repo: IntegratedRelease,
+        head: ObjectId,
+        number: Option<u64>,
+        resend: Vec<String>,
+    ) -> Result<Self, Diagnostic> {
         let Publications {
             release_comments,
             verification,
@@ -480,20 +517,12 @@ impl VerifiedRelease {
             packages,
             notifications,
         } = publications(client, &repo)?;
-        promotion::verify(
-            client,
-            base,
-            &repo,
-            promote,
-            &releases[0].section.date,
-            preview,
-        )?;
         Ok(Self {
             release_comments,
             number,
             base: base.clone(),
             repo,
-            head: pull.head,
+            head,
             verification,
             notifications,
             resend,

@@ -21,6 +21,9 @@ pub(crate) enum Provider {
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Commit to the target branch and publish the stable release in this run.
+    #[arg(long, conflicts_with_all = ["promote", "prerelease"])]
+    direct: bool,
     /// Allow changes to the managed branch and its pull request.
     #[arg(long)]
     write: bool,
@@ -209,6 +212,21 @@ fn read_current_pull(
     }
 }
 
+fn require_no_pull(
+    client: &dyn ReleasePulls,
+    base: &Branch,
+    head: &Branch,
+) -> Result<(), Diagnostic> {
+    if let Some(pr) = client.open_pull(head, base).map_err(forge_error)? {
+        return Err(Diagnostic::new(
+            "release.open_pull",
+            format!("Release pull request #{} is open.", pr.number),
+            "Close or merge it before running a direct release.",
+        ));
+    }
+    Ok(())
+}
+
 pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     if !args.write {
         return Err(Diagnostic::new(
@@ -217,7 +235,15 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Pass --write to manage the release pull request.",
         ));
     }
-    reconcile(args.connection, args.plan, json, args.promote, None, None)
+    reconcile(
+        args.connection,
+        args.plan,
+        json,
+        args.promote,
+        None,
+        None,
+        args.direct,
+    )
 }
 
 pub(crate) fn preview(args: Args, plan: &mut crate::dry_run::Plan) -> Result<(), Diagnostic> {
@@ -228,6 +254,7 @@ pub(crate) fn preview(args: Args, plan: &mut crate::dry_run::Plan) -> Result<(),
         args.promote,
         None,
         Some(plan),
+        args.direct,
     )
 }
 
@@ -241,25 +268,40 @@ pub(crate) fn reconcile(
     promote: Option<u64>,
     confirm: Option<ConfirmPull>,
     mut preview: Option<&mut crate::dry_run::Plan>,
+    direct: bool,
 ) -> Result<(), Diagnostic> {
     let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
     let base = Branch::new(&connection.target).map_err(forge_error)?;
-    if base.as_str().starts_with("bumpthis/release/") {
+    if ["bumpthis/release/", "bumpthis/pending/"]
+        .iter()
+        .any(|prefix| base.as_str().starts_with(prefix))
+    {
         return Err(forge_error(Error::Invalid(
             "Choose a target outside the managed branch namespace",
         )));
     }
     let head = Branch::new(&format!("bumpthis/release/{}", base.as_str())).map_err(forge_error)?;
     let client = connection.client().map_err(forge_error)?;
-    crate::dry_run::Plan::capabilities(
-        client.as_ref(),
+    let required = if direct {
+        if matches!(connection.forge, Provider::Bitbucket) {
+            return Err(forge_error(Error::Invalid(
+                "Direct release needs a target branch on a forge with native releases",
+            )));
+        }
+        &[
+            Capability::ManagedBranch,
+            Capability::PullRequestMetadata,
+            Capability::ReleaseLookup,
+            Capability::ReleaseCreate,
+        ][..]
+    } else {
         &[
             Capability::ManagedBranch,
             Capability::ManagedPullRequest,
             Capability::PullRequestMetadata,
-        ],
-        preview.as_deref_mut(),
-    )?;
+        ][..]
+    };
+    crate::dry_run::Plan::capabilities(client.as_ref(), required, preview.as_deref_mut())?;
     let remote = client.git_remote().map_err(forge_error)?;
     let date = match args.date {
         Some(date) => date,
@@ -267,7 +309,18 @@ pub(crate) fn reconcile(
     };
     let title = format!("chore: release {}", base.as_str());
     for _ in 0..4 {
-        let Some(snapshot) = remote.capture(&base, &head).map_err(forge_error)? else {
+        let snapshot = if direct {
+            remote.capture_direct(&base, &head)
+        } else {
+            remote.capture(&base, &head)
+        }
+        .map_err(forge_error)?;
+        let Some(snapshot) = snapshot else {
+            if direct {
+                return Err(forge_error(Error::Invalid(
+                    "Release refs moved. Rerun to calculate a new plan.",
+                )));
+            }
             continue;
         };
         if let Some(plan) = preview.as_deref_mut() {
@@ -280,8 +333,17 @@ pub(crate) fn reconcile(
                 || snapshot.current(&remote, expected),
             )
         };
-        let PullObservation::Current(pull) = observe(snapshot.previous.as_ref())? else {
-            continue;
+        let pull = if direct {
+            require_no_pull(client.as_ref(), &base, &head)?;
+            if let Some(repo) = remote.pending_direct(&snapshot).map_err(forge_error)? {
+                return crate::release::direct::resume(client.as_ref(), &base, repo, json, preview);
+            }
+            None
+        } else {
+            let PullObservation::Current(pull) = observe(snapshot.previous.as_ref())? else {
+                continue;
+            };
+            pull
         };
         if let Some(pr) = &pull
             && (pr.title != title || !bumpthis_forge::is_managed_body(&pr.body, &base))
@@ -291,7 +353,7 @@ pub(crate) fn reconcile(
             )));
         }
         let config = bumpthis_config::load_at_revision(snapshot.path(), snapshot.target.as_str())?;
-        let commands = match (&pull, promote) {
+        let mut commands = match (&pull, promote) {
             (Some(pr), None) => commands::Commands::read(
                 &client.discussion(pr.number).map_err(forge_error)?,
                 &config,
@@ -299,6 +361,7 @@ pub(crate) fn reconcile(
             )?,
             _ => commands::Commands::default(),
         };
+        commands.instructions.direct = direct;
         let ((edits, notes), signoff) = if let Some(number) = promote {
             let promotion = crate::release::promotion::plan(
                 client.as_ref(),
@@ -339,6 +402,50 @@ pub(crate) fn reconcile(
                 signoff,
             )
         };
+        if direct {
+            if edits.is_empty() {
+                if let Some(plan) = preview {
+                    plan.add(crate::dry_run::State::Done, "No release pending");
+                } else if json {
+                    crate::output::success(
+                        "release",
+                        serde_json::json!({"state":"idle","tags":[]}),
+                    );
+                } else {
+                    println!("No release pending.");
+                }
+                return Ok(());
+            }
+            let commit = if let Some(plan) = preview.as_deref_mut() {
+                for (path, content) in &edits {
+                    plan.edit(crate::dry_run::State::Planned, path, content);
+                }
+                snapshot.prepare_local(&edits, None, signoff.as_deref(), &commands.instructions)
+            } else {
+                remote.prepare_with_instructions(
+                    &snapshot,
+                    &edits,
+                    None,
+                    signoff.as_deref(),
+                    &commands.instructions,
+                )
+            }
+            .map_err(forge_error)?;
+            let repo = snapshot.direct_plan(commit).map_err(forge_error)?;
+            let release = crate::release::direct::load(client.as_ref(), &base, repo)?;
+            if let Some(plan) = preview {
+                plan.add(
+                    crate::dry_run::State::Planned,
+                    format!("Push release commit to {}", base.as_str()),
+                );
+                return release.preview_direct(client.as_ref(), plan);
+            }
+            require_no_pull(client.as_ref(), &base, &head)?;
+            remote
+                .land_direct(&snapshot, &release.repo)
+                .map_err(forge_error)?;
+            return release.publish_direct(client.as_ref(), json);
+        }
         if let Some(plan) = preview {
             use crate::dry_run::State;
             if edits.is_empty() {
