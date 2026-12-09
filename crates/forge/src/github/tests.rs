@@ -393,6 +393,15 @@ fn waits_for_the_annotated_tag_before_staging_a_github_draft() {
             json!({}),
         ),
         missing_tag(),
+        // The ref can appear before the tag object it points to.
+        tag_ref("tag", object),
+        Exchange(
+            "GET",
+            "/git/tags/2222222222222222222222222222222222222222",
+            None,
+            404,
+            json!({}),
+        ),
         tag_ref("tag", object),
         Exchange(
             "GET",

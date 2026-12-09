@@ -98,9 +98,14 @@ pub(super) fn create_and_verify_tag(
     tag: &Tag,
     target: &ObjectId,
 ) -> Result<(), Error> {
+    // GitHub can show the ref before the tag object it points to.
+    let visible = || match forge.tag_at(tag, target) {
+        Err(Error::Http(404)) => Ok(false),
+        result => result,
+    };
     let created = forge.create_annotated_tag(tag, target);
     // A concurrent publisher may have created the tag even if our write failed.
-    if forge.tag_at(tag, target)? {
+    if visible()? {
         return Ok(());
     }
     created?;
@@ -109,7 +114,7 @@ pub(super) fn create_and_verify_tag(
         if !cfg!(test) {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
-        if forge.tag_at(tag, target)? {
+        if visible()? {
             return Ok(());
         }
     }
