@@ -36,54 +36,21 @@ With the locked Cargo dependencies cached, run `cargo test --locked --offline -p
 
 Run `pnpm check:distribution` to pack the six crates, install the CLI from those files, and exercise the npm launcher with local tarballs. The check makes no registry writes.
 
-### One-time registry setup
+### Registry access
 
-An owner runs the setup from the repository root in an interactive Bash terminal with `curl` and `jq` installed. Repeat any step to resume after an interruption. The distribution change can merge into `dev` before setup. Wait to merge its managed release PR on `main` until all twelve packages exist and their trusted publishers are configured. Check that the first registry release includes the CLI and its five internal crates. A `0.0.0` placeholder cannot satisfy a dependency on an internal crate version already released on GitHub.
+All six crates and six npm packages exist and trust `release.yml` in `kirchDev/bumpthis` with the environment `release`. The workflow publishes without a stored registry token.
 
-#### crates.io
+A new crate or npm platform package needs the same setup by an owner before its first release:
 
-Use a checkout of `dev` with the distribution change and all six Cargo versions still at `0.0.0`. Sign in to crates.io with an owner credential and publish the placeholders in dependency order.
-
-```bash
-cargo login
-bash scripts/setup-registries.sh cargo
-```
-
-The script skips versions already in the public index and waits for each new entry. crates.io allows an initial burst of five new crate names and refills one slot every ten minutes. If Cargo reports HTTP 429, wait until the retry time printed by Cargo, then rerun the same command. [crates.io rate limits](https://crates.io/docs/rate-limits)
-
-In each crate's **Settings → Trusted Publishing**, check for a matching **GitHub Actions** publisher and add it if it is missing. [crates.io trusted publishing](https://crates.io/docs/trusted-publishing)
-
-| Field             | Value         |
-| ----------------- | ------------- |
-| Repository owner  | `kirchDev`    |
-| Repository name   | `bumpthis`    |
-| Workflow filename | `release.yml` |
-| Environment       | `release`     |
-
-#### npm
-
-Use npm **11.15.0 or later** for `npm trust` and sign in with an owner account that has 2FA enabled. Expect browser 2FA prompts when signing in, publishing and configuring trust. [npm trust CLI](https://docs.npmjs.com/cli/v11/commands/npm-trust/)
+1. Publish a `0.0.0` placeholder under the new name.
+2. For a crate, add the **GitHub Actions** publisher under **Settings → Trusted Publishing** with the values above. [crates.io trusted publishing](https://crates.io/docs/trusted-publishing)
+3. For an npm package, run this command with npm **11.15.0 or later** in an interactive terminal. [npm trust CLI](https://docs.npmjs.com/cli/v11/commands/npm-trust/)
 
 ```bash
-npm --version
-# If your npm is older than 11.15.0:
-npm install -g 'npm@^11.15.0'
-npm login --registry https://registry.npmjs.org
+npm trust github <package> --repo kirchDev/bumpthis --file release.yml --environment release --allow-publish
 ```
 
-Publish the placeholders. The script skips versions already visible and waits for each new one to appear in the public registry. npm may assign `latest` to the `0.0.0` placeholder alongside `bootstrap`. A bare install can receive this placeholder without an executable until the first stable release.
-
-```bash
-bash scripts/setup-registries.sh npm
-```
-
-When the first workflow publish is ready to run within two days, configure the trusted publishers. The script waits for public package records, skips matching configurations and prompts you to confirm each new one.
-
-```bash
-bash scripts/setup-registries.sh npm-trust
-```
-
-The first successful publish binds each trusted publisher to the repository. If a configuration expires, find its ID with `npm trust list <package>`, revoke it with `npm trust revoke --id <id> <package>` if it is still listed, and repeat the trust step. [npm trusted publisher expiry](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
+An npm trusted publisher expires unless the workflow publishes the package within two days. If it expires, find its ID with `npm trust list <package>`, revoke it with `npm trust revoke --id <id> <package>` if it is still listed, and add it again. [npm trusted publisher expiry](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
 
 ### Cut a release
 
