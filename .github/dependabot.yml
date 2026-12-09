@@ -46,6 +46,27 @@ updates:
           - 'minor'
           - 'patch'
 
+  - package-ecosystem: 'npm'
+    commit-message:
+      prefix: 'chore(deps)'
+      prefix-development: 'chore(deps)'
+    directory: '/apps/www'
+    target-branch: 'dev'
+    schedule:
+      interval: 'weekly'
+    cooldown:
+      default-days: 3
+    labels:
+      - 'dependencies'
+      - 'stack: javascript'
+    groups:
+      www-minor-patch:
+        patterns:
+          - '*'
+        update-types:
+          - 'minor'
+          - 'patch'
+
   - package-ecosystem: 'github-actions'
     commit-message:
       prefix: 'chore(deps)'
@@ -102,6 +123,18 @@ updates:
     labels:
       - 'dependencies'
       - 'stack: rust'
+
+  - package-ecosystem: 'npm'
+    directory: '/apps/www'
+    schedule:
+      interval: 'weekly'
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: 'chore(deps)'
+      prefix-development: 'chore(deps)'
+    labels:
+      - 'dependencies'
+      - 'stack: javascript'
 
   - package-ecosystem: 'github-actions'
     directory: '/'
