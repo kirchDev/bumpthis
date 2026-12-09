@@ -47,8 +47,12 @@ export default function prerenderAnchors() {
           } catch {
             // A literal percent sign can be part of an HTML id.
           }
-          // A playground share URL carries JSON in the fragment.
-          if (destination === '/playground' && id.startsWith('{')) continue;
+          // A playground share URL uses a compressed or legacy JSON fragment.
+          if (
+            destination === '/playground' &&
+            (id.startsWith('v2.') || id.startsWith('{'))
+          )
+            continue;
           if (!page.anchors.has(id)) {
             errors.push(
               `${path} links to ${href}, but ${destination} has no matching anchor.`

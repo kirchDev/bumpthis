@@ -1,10 +1,12 @@
 //! One prediction per WASI instance. The browser supplies memory-backed stdio.
 use bumpthis_core::{
-    BumpRules, HistoryEffect, RevertTarget, StableVersion, VersionStage, bump_history,
+    BuildChannel, BumpRules, HistoryEffect, ReleaseVersion, RevertTarget, StableVersion, UtcDate,
+    VersionScheme, VersionStage, bump_history, candidate_version,
     changelog::render_grouped_changelog,
-    parse,
+    highest_candidate, parse,
     pull_request::{pull_request_trailer, squash_suffix},
     revert_markers::{is_object_id, revert_markers},
+    snapshot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,6 +19,17 @@ struct Input {
     breaking_as_minor: bool,
     feature_as_patch: bool,
     commits: Vec<Entry>,
+    #[serde(default)]
+    version_scheme: VersionScheme,
+    #[serde(default)]
+    prerelease: String,
+    #[serde(default)]
+    date: String,
+    #[serde(default)]
+    target_id: String,
+    #[serde(default)]
+    version_tags: String,
+    candidate_changed: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +63,9 @@ fn pull_requests(commits: &[Entry]) -> Vec<Option<(u64, Option<&str>)>> {
 }
 
 fn predict(input: Input) -> Result<Value, String> {
+    if input.commits.len() > 500 {
+        return Err("A playground input can contain at most 500 commits. Use a narrower range (<tag>..HEAD).".into());
+    }
     let tag = input.base_tag.trim();
     let baseline = if tag.is_empty() {
         None
@@ -99,7 +115,10 @@ fn predict(input: Input) -> Result<Value, String> {
         &StableVersion::parse("0.1.0").unwrap(),
         report.bump,
     );
-    let next = version.as_ref().map(StableVersion::as_str);
+    let version = version
+        .map(|base| selected_version(&input, baseline.as_ref(), base))
+        .transpose()?;
+    let next = version.as_deref();
     let pulls = pull_requests(&input.commits);
     let notes = render_grouped_changelog(next, &report, |i| pulls[*i]);
     let commits: Vec<_> = report
@@ -110,6 +129,88 @@ fn predict(input: Input) -> Result<Value, String> {
     Ok(
         json!({"nextVersion": next, "bump": report.bump.to_string(), "commits": commits, "markdown": notes.markdown}),
     )
+}
+
+fn full_object_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && is_object_id(id)
+}
+
+fn selected_version(
+    input: &Input,
+    baseline: Option<&StableVersion>,
+    mut base: StableVersion,
+) -> Result<String, String> {
+    let mut tags = Vec::new();
+    for line in input
+        .version_tags
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let mut fields = line.split_whitespace();
+        let tag = fields.next().unwrap();
+        let version = tag.strip_prefix('v').unwrap_or(tag);
+        let id = fields.next().unwrap_or_default();
+        if (ReleaseVersion::parse(version).is_none()
+            && ReleaseVersion::parse_preview(version).is_none())
+            || (!id.is_empty() && !full_object_id(id))
+            || fields.next().is_some()
+        {
+            return Err(format!(
+                "Enter a version and an optional full Git object ID for each tag. Invalid tag: {line}"
+            ));
+        }
+        tags.push((version.to_owned(), id.to_ascii_lowercase()));
+    }
+    let utc_date = || {
+        input.date.trim().parse::<UtcDate>().map_err(|_| {
+            "Enter a valid UTC date in YYYY-MM-DD format for CalVer or nightly builds.".to_owned()
+        })
+    };
+    if input.version_scheme == VersionScheme::CalVer {
+        base = utc_date()?.next_calver(
+            baseline
+                .iter()
+                .map(|version| version.as_str())
+                .chain(tags.iter().map(|(version, _)| version.as_str())),
+        );
+    }
+    let channel = input.prerelease.trim();
+    if channel.is_empty() {
+        return Ok(base.to_string());
+    }
+    let target = match input.target_id.trim() {
+        "" => input
+            .commits
+            .last()
+            .and_then(|entry| entry.id.as_deref())
+            .filter(|id| full_object_id(id)),
+        id if full_object_id(id) => Some(id),
+        _ => {
+            return Err("Enter a full 40- or 64-digit Git object ID for the target commit.".into());
+        }
+    }
+    .map(str::to_ascii_lowercase);
+    Ok(match channel.parse::<BuildChannel>()? {
+        BuildChannel::Candidate(channel) => {
+            let previous = highest_candidate(&base, &channel, &tags).map(|(counter, id)| {
+                (
+                    counter,
+                    input.candidate_changed.unwrap_or(true) && target.as_deref() != Some(id),
+                )
+            });
+            candidate_version(&base, &channel, previous)
+        }
+        BuildChannel::Nightly => {
+            utc_date()?.nightly(&base, target.as_deref().unwrap_or("-"), &tags)
+        }
+        BuildChannel::Snapshot => snapshot(
+            &base,
+            target.as_deref().ok_or(
+                "Enter the full Git object ID of the target commit to predict a snapshot.",
+            )?,
+        ),
+    })
 }
 
 fn main() {

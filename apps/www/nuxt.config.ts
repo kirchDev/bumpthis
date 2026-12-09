@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { defineNuxtConfig } from 'nuxt/config';
+import { predict } from '../../dist/playground/predict.js';
+import { playgroundExample } from './playground-example';
 import prerenderAnchors from './prerender-anchors';
 import remarkDocLinks from './remark-doc-links';
 
@@ -43,6 +45,11 @@ const routes = ['/llms.txt', '/llms-full.txt', '/rss.xml'];
 // The crawler does not open the version switcher.
 if (source === 'releases') routes.push('/main');
 
+const playgroundEngine = await WebAssembly.compile(
+  readFileSync(new URL('../../dist/playground/bumpthis.wasm', import.meta.url))
+);
+const playgroundPreview = predict(playgroundEngine, playgroundExample);
+
 // Duxt reads app.config at build time and Nuxt also bundles it for the client.
 process.env.DOCS_RELEASE_TAG = tag;
 process.env.DOCS_CLI_VERSION = version;
@@ -67,6 +74,7 @@ export default defineNuxtConfig({
   },
   vite: {
     define: {
+      __PLAYGROUND_STARTING_PREVIEW__: JSON.stringify(playgroundPreview),
       'process.env.DOCS_SOURCE': JSON.stringify(source),
       'process.env.DOCS_RELEASE_TAG': JSON.stringify(tag),
       'process.env.DOCS_CLI_VERSION': JSON.stringify(version)

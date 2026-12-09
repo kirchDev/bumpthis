@@ -36,8 +36,8 @@ export default defineAppConfig({
     sourceOptions: { showRepo: false },
     navigation: [
       { label: 'Docs', icon: 'lucide:book-open-text' },
-      { label: 'Playground', to: '/playground', icon: 'lucide:play' },
-      { label: 'Releases', to: '/releases', icon: 'lucide:tag' }
+      { label: 'Releases', to: '/releases', icon: 'lucide:tag' },
+      { label: 'Playground', to: '/playground', icon: 'lucide:play' }
     ],
     sections: [
       {
