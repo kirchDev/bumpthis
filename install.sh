@@ -4,8 +4,7 @@ set -eu
 
 repo=kirchDev/bumpthis
 origin="https://github.com/${repo}"
-workflow="${repo}/.github/workflows/release.yml"
-identity="https://github.com/${workflow}@refs/heads/main"
+identity="${origin}/.github/workflows/release.yml@refs/heads/main"
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -87,14 +86,9 @@ main() {
     die 'sha256sum or shasum is required.'
   fi
 
-  if [ "$skip_signature" = true ]; then
-    verifier=none
-  elif command -v cosign >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-    verifier=cosign
-  elif command -v gh >/dev/null 2>&1 && gh attestation verify --help >/dev/null 2>&1; then
-    verifier=gh
-  else
-    die 'install cosign and jq or a GitHub CLI with attestation support. Use --skip-signature to check SHA-256 alone.'
+  if [ "$skip_signature" = false ] &&
+    { ! command -v cosign >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; }; then
+    die 'install cosign and jq to verify release provenance. Use --skip-signature to check SHA-256 alone.'
   fi
 
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/bumpthis.XXXXXX")
@@ -125,32 +119,24 @@ main() {
   digest=${digest%% *}
   [ "$expected" = "$digest" ] || die "SHA-256 mismatch for $archive."
 
-  case "$verifier" in
-    cosign)
-      statement="$tmp/$archive.intoto.json"
-      bundle="$tmp/$archive.sigstore.json"
-      if ! fetch "$release/$archive.intoto.json" "$statement" ||
-        ! fetch "$release/$archive.sigstore.json" "$bundle"; then
-        die "could not download Sigstore provenance for $archive."
-      fi
-      cosign verify-blob --bundle "$bundle" --certificate-identity "$identity" \
-        --certificate-oidc-issuer https://token.actions.githubusercontent.com "$statement" ||
-        die "could not verify the provenance signature for $archive."
-      jq -e --arg tag "$tag" --arg archive "$archive" --arg digest "$digest" '
-        .predicateType == "https://slsa.dev/provenance/v1"
-        and .predicate.buildDefinition.externalParameters.tag == $tag
-        and any(.subject[]; .name == $archive and .digest.sha256 == $digest)
-      ' "$statement" >/dev/null || die "signed provenance does not match $tag and $archive."
-      ;;
-    gh)
-      commit=$(gh api "repos/$repo/commits/$tag" --jq .sha) || die "could not look up the commit for $tag."
-      printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "could not read the commit for $tag."
-      gh attestation verify "$tmp/$archive" --repo "$repo" --signer-workflow "$workflow" \
-        --source-digest "$commit" --deny-self-hosted-runners ||
-        die "GitHub attestation verification failed. Try cosign and jq for releases with Sigstore bundles."
-      ;;
-    none) printf 'warning: only SHA-256 was checked (--skip-signature).\n' >&2 ;;
-  esac
+  if [ "$skip_signature" = true ]; then
+    printf 'warning: only SHA-256 was checked (--skip-signature).\n' >&2
+  else
+    statement="$tmp/$archive.intoto.json"
+    bundle="$tmp/$archive.sigstore.json"
+    if ! fetch "$release/$archive.intoto.json" "$statement" ||
+      ! fetch "$release/$archive.sigstore.json" "$bundle"; then
+      die "could not download Sigstore provenance for $archive."
+    fi
+    cosign verify-blob --bundle "$bundle" --certificate-identity "$identity" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com "$statement" ||
+      die "could not verify the provenance signature for $archive."
+    jq -e --arg tag "$tag" --arg archive "$archive" --arg digest "$digest" '
+      .predicateType == "https://slsa.dev/provenance/v1"
+      and .predicate.buildDefinition.externalParameters.tag == $tag
+      and any(.subject[]; .name == $archive and .digest.sha256 == $digest)
+    ' "$statement" >/dev/null || die "signed provenance does not match $tag and $archive."
+  fi
 
   case "$dir" in /*) ;; *) dir="$PWD/$dir" ;; esac
   (umask 022; mkdir -p "$dir") || die "could not create $dir."
