@@ -1,0 +1,117 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Site
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'docs/**'
+      - 'apps/www/**'
+      - '.github/workflows/site.yml'
+  workflow_call:
+    secrets:
+      BWS_ACCESS_TOKEN:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pages show when they were last changed, read from the history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/www/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        working-directory: apps/www
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate the pages
+        working-directory: apps/www
+        env:
+          DOCS_SOURCE: ${{ github.event_name == 'pull_request' && 'checkout' || 'releases' }}
+        run: |
+          pnpm generate || {
+            if [ -f .output/link-checker-report.json ]; then
+              jq -r '.[] | .route as $page | .reports[] | select(.error | length > 0) | "\($page) -> \(.link): \([.error[].message] | join(", "))"' .output/link-checker-report.json
+            fi
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: site
+          path: apps/www/.output/public
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # A job of its own, so that no build step runs where the token is.
+  publish:
+    name: Publish
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://bumpthis.dev
+    concurrency:
+      group: site-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/www/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install dependencies
+        working-directory: apps/www
+        run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: apps/www/.output/public
+
+      - name: Read the Cloudflare token
+        id: token
+        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+        with:
+          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          cloud_region: eu
+          set_env: false
+          secrets: |
+            ${{ vars.CLOUDFLARE_API_TOKEN_BWS_ID }} > CLOUDFLARE_API_TOKEN
+
+      - name: Upload to Cloudflare
+        working-directory: apps/www
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.token.outputs.CLOUDFLARE_API_TOKEN }}
+        run: pnpm run deploy

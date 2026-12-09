@@ -202,3 +202,12 @@ jobs:
     uses: ./.github/workflows/publish-cli-image.yml
     with:
       cli-tag: ${{ needs.publish.outputs.cli-tag }}
+
+  site:
+    needs: publish
+    if: needs.publish.outputs.cli-tag != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/site.yml
+    secrets:
+      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}

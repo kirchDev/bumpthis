@@ -5,8 +5,6 @@ status: accepted
 date: 2026-12-08
 ---
 
-# ADR-0004 — Run offline plugins in WebAssembly
-
 ## Context
 
 Version-file and commit-rule extensions must work in offline previews, including MCP. A registry extension needs packaging tools, credentials and network access to check existing releases and publish missing files.

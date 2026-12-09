@@ -1,0 +1,16 @@
+:root {
+  --primary: #047857;
+  --primary-foreground: #fff;
+  --ring: #10b981;
+}
+
+.dark {
+  --primary: #10b981;
+  --primary-foreground: #052e25;
+  --ring: #10b981;
+}
+
+section:has(> #duxt-demo) > :not(h2) {
+  max-width: 48rem;
+  margin-inline: auto;
+}

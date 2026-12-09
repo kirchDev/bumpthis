@@ -5,8 +5,6 @@ status: accepted
 date: 2026-12-07
 ---
 
-# ADR-0003 — Release bumpthis with its own Action
-
 ## Context
 
 Repositories in this organisation call shared workflow bodies from `kirchDev/workflows` instead of carrying their own. bumpthis is itself a release tool and ships a GitHub Action. Publishing it through another release pipeline would leave its own release path unused by the project that maintains it.
