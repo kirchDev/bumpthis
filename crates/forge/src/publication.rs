@@ -93,6 +93,36 @@ pub(super) trait Publisher: Forge {
     fn create_annotated_tag(&self, tag: &Tag, target: &ObjectId) -> Result<(), Error>;
 }
 
+pub(super) fn create_and_verify_tag(
+    forge: &dyn Publisher,
+    tag: &Tag,
+    target: &ObjectId,
+) -> Result<(), Error> {
+    // GitHub can show the ref before the tag object it points to.
+    let visible = || match forge.tag_at(tag, target) {
+        Err(Error::Http(404)) => Ok(false),
+        result => result,
+    };
+    let created = forge.create_annotated_tag(tag, target);
+    // A concurrent publisher may have created the tag even if our write failed.
+    if visible()? {
+        return Ok(());
+    }
+    created?;
+
+    for delay_ms in [250, 500, 1000, 2000] {
+        if !cfg!(test) {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        if visible()? {
+            return Ok(());
+        }
+    }
+    Err(Error::Invalid(
+        "Created tag is still missing after retrying. Rerun the release.",
+    ))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PublicationMode {
     Publish,
@@ -156,12 +186,7 @@ pub(super) fn publish_with<F: Publisher>(
         if mode != PublicationMode::Publish {
             return Err(Error::Invalid("Release tag is missing"));
         }
-        let created = forge.create_annotated_tag(tag, target);
-        if !forge.tag_at(tag, target)? {
-            return Err(created
-                .err()
-                .unwrap_or(Error::Invalid("Created tag is missing")));
-        }
+        create_and_verify_tag(forge, tag, target)?;
     }
     if let Some(record) = existing {
         return Ok(ConfirmedRelease {

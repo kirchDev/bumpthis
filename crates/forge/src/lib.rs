@@ -121,7 +121,7 @@ impl fmt::Display for Error {
                 actual,
             } => write!(
                 f,
-                "Release tag {} points to {}, expected {}",
+                "Release tag {} points to {}, expected {}. Resolve the tag conflict, then rerun the release.",
                 tag.as_str(),
                 actual.as_str(),
                 expected.as_str()

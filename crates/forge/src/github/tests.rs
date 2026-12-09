@@ -355,6 +355,78 @@ fn tag_ref(kind: &str, sha: &str) -> Exchange {
 }
 
 #[test]
+fn waits_for_the_annotated_tag_before_staging_a_github_draft() {
+    use crate::{PublicationMode, ReleasePulls, ReleaseText};
+
+    let tag = Tag::new("Tools/v1.0+build").unwrap();
+    let target = ObjectId::new(SHA).unwrap();
+    let object = "2222222222222222222222222222222222222222";
+    let missing_tag = || {
+        Exchange(
+            "GET",
+            "/git/ref/tags/Tools/v1.0%2Bbuild",
+            None,
+            404,
+            json!({}),
+        )
+    };
+    let release_list = || Exchange("GET", "/releases?per_page=100&page=1", None, 200, json!([]));
+    let draft = json!({"tag_name":tag.as_str(),"target_commitish":SHA,"name":"Tools","body":"notes","prerelease":false,"draft":true});
+    let mut created = draft.clone();
+    created["id"] = json!(42);
+    let hub = server(vec![
+        permissions(true),
+        release_list(),
+        missing_tag(),
+        Exchange(
+            "POST",
+            "/git/tags",
+            Some(json!({"tag":tag.as_str(),"message":tag.as_str(),"object":SHA,"type":"commit"})),
+            201,
+            json!({"sha":object}),
+        ),
+        Exchange(
+            "POST",
+            "/git/refs",
+            Some(json!({"ref":"refs/tags/Tools/v1.0+build","sha":object})),
+            201,
+            json!({}),
+        ),
+        missing_tag(),
+        // The ref can appear before the tag object it points to.
+        tag_ref("tag", object),
+        Exchange(
+            "GET",
+            "/git/tags/2222222222222222222222222222222222222222",
+            None,
+            404,
+            json!({}),
+        ),
+        tag_ref("tag", object),
+        Exchange(
+            "GET",
+            "/git/tags/2222222222222222222222222222222222222222",
+            None,
+            200,
+            json!({"object":{"type":"commit","sha":SHA}}),
+        ),
+        Exchange("POST", "/releases", Some(draft), 201, created),
+        release_list(),
+    ]);
+    let text = ReleaseText {
+        title: "Tools",
+        body: "notes",
+        latest: None,
+    };
+    let release = hub
+        .drafts()
+        .unwrap()
+        .stage(&tag, &target, text, false, PublicationMode::Publish)
+        .unwrap();
+    assert!(release.draft);
+}
+
+#[test]
 fn rejects_a_release_on_another_commit_even_when_only_the_tag_exists() {
     const OTHER: &str = "1111111111111111111111111111111111111111";
     const TAG_OBJECT: &str = "2222222222222222222222222222222222222222";
