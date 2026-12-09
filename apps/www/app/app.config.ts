@@ -15,10 +15,7 @@ export default defineAppConfig({
         repo,
         path: 'docs',
         content: released,
-        refs: [
-          { tag, default: true },
-          ...(released ? [{ branch: 'main', status: 'upcoming' as const }] : [])
-        ],
+        refs: [{ tag, label: version, default: true }],
         generated: [
           {
             type: 'changelog',
@@ -28,17 +25,13 @@ export default defineAppConfig({
           }
         ]
       },
-      ...(!released
-        ? [
-            {
-              path: 'docs',
-              version: 'main',
-              default: true,
-              status: 'upcoming' as const,
-              origin: { repo, ref: 'dev', path: 'docs' }
-            }
-          ]
-        : [])
+      {
+        path: 'docs',
+        version: 'main',
+        default: !released,
+        status: 'upcoming',
+        origin: { repo, ref: released ? 'main' : 'dev', path: 'docs' }
+      }
     ],
     sourceOptions: { showRepo: false },
     navigation: [
@@ -68,14 +61,22 @@ export default defineAppConfig({
       }
     ],
     feed: { path: '/releases', title: 'bumpthis releases' },
+    sidebar: { pageIcons: false },
     decisionLog: { section: 'contributing' },
     landing: {
       headline: 'Know what you’re releasing',
       description:
         'bumpthis reads Conventional Commits to predict the next version, explain the bump and publish your release.',
       command: {
+        sync: 'install',
         choices: [
-          { label: 'npm', command: 'npm install -g bumpthis' },
+          {
+            label: 'Install script',
+            icon: 'lucide:square-terminal',
+            os: ['linux', 'macos'],
+            command: `curl -fsSL https://raw.githubusercontent.com/${repo}/main/install.sh | sh`
+          },
+          { label: 'npm', os: ['windows'], command: 'npm install -g bumpthis' },
           { label: 'Cargo', command: 'cargo install --locked bumpthis' },
           {
             label: 'Container image',
@@ -96,12 +97,45 @@ export default defineAppConfig({
           icon: 'lucide:arrow-right'
         },
         {
-          label: 'View releases',
-          to: '/releases',
-          icon: 'lucide:tag',
+          label: 'Compare tools',
+          to: `${released ? '/main' : ''}/getting-started/comparison`,
+          icon: 'lucide:scale',
           variant: 'outline'
         }
       ],
+      stats: [
+        { value: '5', label: 'install methods', icon: 'lucide:download' },
+        { value: '6', label: 'CI platforms', icon: 'lucide:workflow' },
+        {
+          value: '0',
+          label: 'tokens for local predictions',
+          icon: 'lucide:key-round'
+        }
+      ],
+      demo: {
+        height: '22rem',
+        tabs: [
+          {
+            label: 'Terminal',
+            terminal: [
+              { prompt: '~/search-app $' },
+              { command: 'bumpthis next' },
+              { output: '1.4.0 (minor)' },
+              { command: 'bumpthis explain' },
+              {
+                output: [
+                  '54ead8e  fix: keep saved filters  patch (type mapping)',
+                  '7914f12  feat: export search results  minor (type mapping)',
+                  '54ead8e  strategy: unknown (none)',
+                  '7914f12  strategy: unknown (none)',
+                  'Deciding commit: 7914f12  feat: export search results',
+                  '1.4.0 (minor)'
+                ].join('\n')
+              }
+            ]
+          }
+        ]
+      },
       features: [
         {
           title: 'Explain the next version',
@@ -119,6 +153,29 @@ export default defineAppConfig({
           description:
             'Version components independently or share a version across a family.',
           icon: 'lucide:boxes'
+        },
+        {
+          title: 'Predict releases offline',
+          description:
+            'Read commits and release tags from your local Git checkout.',
+          icon: 'lucide:wifi-off'
+        },
+        {
+          title: 'Preview release notes',
+          description:
+            'Review the changelog for the next release before tagging it.',
+          icon: 'lucide:file-text'
+        },
+        {
+          title: 'Find out why a release is quiet',
+          description: 'Use doctor to see why no version bump is pending.',
+          icon: 'lucide:stethoscope'
+        },
+        {
+          title: 'Check Rust API changes',
+          description:
+            'Raise the planned bump when a public API change requires it.',
+          icon: 'lucide:shield-check'
         },
         {
           title: 'Connect an agent',

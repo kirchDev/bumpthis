@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { defineNuxtConfig } from 'nuxt/config';
 import prerenderAnchors from './prerender-anchors';
 import remarkDocLinks from './remark-doc-links';
@@ -22,6 +23,22 @@ if (!version)
   throw new Error(`No package version in the CLI manifest at ${tag}`);
 
 const source = process.env.DOCS_SOURCE === 'releases' ? 'releases' : 'checkout';
+const icons = new Set<string>();
+for (const folder of [
+  '../../docs/',
+  './app/',
+  './node_modules/@kirchdev/duxt/app/'
+]) {
+  const base = new URL(folder, import.meta.url);
+  for (const file of readdirSync(base, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.(md|ya?ml|ts|vue)$/.test(file)) continue;
+    for (const [icon] of readFileSync(new URL(file, base), 'utf8').matchAll(
+      /\b(?:lucide|simple-icons|vscode-icons):[a-z0-9-]+/g
+    )) {
+      icons.add(icon);
+    }
+  }
+}
 const routes = ['/llms.txt', '/llms-full.txt', '/rss.xml'];
 // The crawler does not open the version switcher.
 if (source === 'releases') routes.push('/main');
@@ -33,6 +50,13 @@ process.env.DOCS_CLI_VERSION = version;
 export default defineNuxtConfig({
   extends: ['@kirchdev/duxt'],
   compatibilityDate: '2026-09-02',
+  css: ['~/assets/css/site.css'],
+  icon: { provider: 'none', clientBundle: { icons: [...icons] } },
+  app: {
+    head: {
+      link: [{ rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }]
+    }
+  },
   i18n: { baseUrl: 'https://bumpthis.dev' },
   content: {
     build: {
