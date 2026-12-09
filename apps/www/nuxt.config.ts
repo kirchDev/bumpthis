@@ -73,8 +73,16 @@ export default defineNuxtConfig({
     }
   },
   linkChecker: { failOnError: true, report: { json: true } },
+  routeRules: {
+    '/playground': { prerender: true },
+    // Duxt also requests a Markdown version. The playground is a Vue route.
+    '/playground.md': { prerender: false }
+  },
   nitro: {
     compatibilityDate: '2026-09-02',
+    publicAssets: [
+      { dir: '../../dist/playground', baseURL: '/playground-assets' }
+    ],
     hooks: prerenderAnchors(),
     prerender: {
       concurrency: 4,

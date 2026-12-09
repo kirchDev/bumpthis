@@ -4,8 +4,8 @@
   "description": "Documentation for bumpthis, rendered with duxt.",
   "type": "module",
   "scripts": {
-    "dev": "nuxt dev",
-    "generate": "nuxt generate",
+    "dev": "pnpm --dir ../.. build:playground && nuxt dev",
+    "generate": "pnpm --dir ../.. build:playground && nuxt generate",
     "preview": "wrangler dev",
     "deploy": "wrangler deploy"
   },
