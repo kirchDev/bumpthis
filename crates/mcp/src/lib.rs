@@ -202,14 +202,47 @@ pub struct BuildRequest {
 
 /// Register next_version with calendar and pre-release build options.
 pub fn next_build_tool(run: &dyn Fn(BuildRequest) -> Result<Value, Value>) -> Tool<'_> {
-    let mut definition = next_definition(true);
+    build_tool(next_definition(true), "next", run)
+}
+
+/// Register release diagnostics with the same build options as next_version.
+pub fn doctor_build_tool(run: &dyn Fn(BuildRequest) -> Result<Value, Value>) -> Tool<'_> {
+    build_tool(
+        repository_tool_definition(
+            "doctor",
+            "Diagnose release issues in a local repository and suggest fixes.",
+            true,
+        ),
+        "doctor",
+        run,
+    )
+}
+
+/// Register the release explanation with calendar and pre-release build options.
+pub fn explain_build_tool(run: &dyn Fn(BuildRequest) -> Result<Value, Value>) -> Tool<'_> {
+    build_tool(
+        repository_tool_definition(
+            "explain_bump",
+            "Explain the next release version and the commits that decide it.",
+            true,
+        ),
+        "explain",
+        run,
+    )
+}
+
+fn build_tool<'a>(
+    mut definition: Value,
+    command: &'static str,
+    run: &'a dyn Fn(BuildRequest) -> Result<Value, Value>,
+) -> Tool<'a> {
     let properties = &mut definition["inputSchema"]["properties"];
     properties["prerelease"] = json!({"type":"string","description":"Candidate channel such as rc or beta, or nightly or snapshot."});
     properties["date"] =
         json!({"type":"string","description":"Explicit UTC date in YYYY-MM-DD format."});
     Tool {
         definition,
-        command: "next",
+        command,
         run: Handler::Build(run),
     }
 }

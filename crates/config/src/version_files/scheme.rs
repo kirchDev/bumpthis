@@ -1,4 +1,4 @@
-use super::{drift::inferred_owner, graph::manifest_paths};
+use super::graph::manifest_paths;
 use crate::{Config, Updater, VersionFile};
 use bumpthis_core::{Diagnostic, VersionScheme};
 use std::{collections::BTreeSet, path::Path};
@@ -38,10 +38,7 @@ fn validate(
 }
 
 pub(super) fn file_scheme(config: &Config, file: &VersionFile) -> VersionScheme {
-    let name = file
-        .component
-        .as_deref()
-        .or_else(|| inferred_owner(config, Path::new(&file.path)));
+    let name = crate::version_targets::file_owner(config, file);
     name.and_then(|name| config.components.get(name))
         .map_or(config.version_scheme, |component| component.version_scheme)
 }

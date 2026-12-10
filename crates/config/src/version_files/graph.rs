@@ -52,13 +52,7 @@ pub fn package_manifests(
 ) -> Result<Vec<String>, Diagnostic> {
     let manifests = discover_package_manifests(root, revision, directory_path)?;
     if manifests.is_empty() {
-        return Err(invalid(
-            &directory_path.to_string_lossy(),
-            format!(
-                "No tracked package manifest at component root '{}'.",
-                directory_path.display()
-            ),
-        ));
+        return Err(missing_manifest(directory_path));
     }
     Ok(manifests)
 }
@@ -78,46 +72,79 @@ pub fn release_manifests(
         .components
         .get(name)
         .map_or(config.version_scheme, |c| c.version_scheme);
-    let owned = |path: &str, explicit: Option<&str>| {
-        explicit
-            .or_else(|| super::drift::inferred_owner(config, Path::new(path)))
-            .or_else(|| config.components.is_empty().then_some("."))
-            == Some(name)
-    };
-    if scheme == VersionScheme::Sequential
-        || super::markers::configured_files(config, root, revision)?
-            .iter()
-            .any(|(path, selectors)| {
-                selectors
-                    .iter()
-                    .any(|f| owned(path, f.component.as_deref()))
-            })
-    {
-        discover_package_manifests(root, revision, dir)
-    } else {
-        package_manifests(root, revision, dir)
+    let explicit = config
+        .version_targets
+        .get(name)
+        .is_some_and(|targets| targets.values().any(|target| target.enabled));
+    let owned = super::markers::configured_files(config, root, revision)?
+        .values()
+        .flatten()
+        .any(|file| crate::version_targets::file_owner(config, file) == Some(name));
+    let mut manifests = discover_package_manifests(root, revision, dir)?;
+    if manifests.is_empty() && !explicit && !owned && scheme != VersionScheme::Sequential {
+        return Err(missing_manifest(dir));
     }
+    if config.components.values().filter(|c| c.path == dir).count() > 1 {
+        manifests.retain(|path| {
+            crate::version_targets::manifest_owner(config, path).is_none_or(|owner| owner == name)
+        });
+    }
+    Ok(manifests)
 }
 
 pub(super) fn manifest_paths(dir: &Path) -> [String; MANIFESTS.len()] {
     MANIFESTS.map(|filename| directory(&dir.join(filename)))
 }
 
+fn missing_manifest(dir: &Path) -> Diagnostic {
+    invalid(
+        &dir.to_string_lossy(),
+        format!(
+            "No tracked package manifest at component root '{}'.",
+            dir.display()
+        ),
+    )
+}
+
 fn discover_package_manifests(
     root: &Path,
     revision: &str,
-    directory_path: &Path,
+    dir: &Path,
 ) -> Result<Vec<String>, Diagnostic> {
-    let paths = manifest_paths(directory_path);
-    let files =
-        bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?;
+    package_manifests_at(root, revision, dir, true)
+}
+
+pub(crate) fn detected_package_manifests(
+    root: &Path,
+    revision: &str,
+    dir: &Path,
+) -> Result<Vec<String>, Diagnostic> {
+    package_manifests_at(root, revision, dir, false)
+}
+
+fn package_manifests_at(
+    root: &Path,
+    revision: &str,
+    dir: &Path,
+    strict: bool,
+) -> Result<Vec<String>, Diagnostic> {
+    let paths = manifest_paths(dir);
     let mut manifests = Vec::new();
-    for (path, file) in files {
+    for (path, file) in
+        bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?
+    {
         let filename = path.rsplit('/').next().unwrap();
-        let doc = Document::parse(filename, file_text(&path, &file)?)
-            .map_err(|why| invalid(&path, why))?;
-        if doc.version_field().1 && doc.name().map_err(|why| invalid(&path, why))?.is_some() {
-            manifests.push(path);
+        let package = || {
+            let doc = Document::parse(filename, file_text(&path, &file)?)
+                .map_err(|why| invalid(&path, why))?;
+            Ok::<_, Diagnostic>(
+                doc.version_field().1 && doc.name().map_err(|why| invalid(&path, why))?.is_some(),
+            )
+        };
+        match package() {
+            Ok(true) => manifests.push(path),
+            Err(error) if strict => return Err(error),
+            _ => {}
         }
     }
     Ok(manifests)

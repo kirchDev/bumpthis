@@ -625,7 +625,7 @@ fn calendar_preview_suffixes_preserve_a_pattern_without_counters() {
     let repo = Repo::new();
     fs::write(
         repo.0.join("bumpthis.toml"),
-        "version-scheme = 'calver'\ncalver-pattern = 'YY.0M'\n",
+        "version-scheme = 'calver'\ncalver-pattern = 'YY.0M'\n[version-targets.'.'.oci]\n",
     )
     .unwrap();
     repo.git(&["add", "."]);
@@ -638,13 +638,18 @@ fn calendar_preview_suffixes_preserve_a_pattern_without_counters() {
         ("nightly", "26.04-nightly.20260401.5".to_owned()),
         ("snapshot", format!("26.04-snapshot.g{head}")),
     ] {
-        let out = repo.run(
-            "next",
-            &["--json", "--date", "2026-04-01", "--prerelease", channel],
-        );
-        assert!(out.status.success(), "{out:?}");
-        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(doc["data"]["nextVersion"], version);
+        for command in ["next", "explain"] {
+            let out = repo.run(
+                command,
+                &["--json", "--date", "2026-04-01", "--prerelease", channel],
+            );
+            assert!(out.status.success(), "{out:?}");
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["data"]["nextVersion"], version);
+            if command == "explain" {
+                assert_eq!(doc["data"]["versionTargets"][0]["version"], version);
+            }
+        }
     }
 }
 

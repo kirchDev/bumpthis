@@ -56,3 +56,5 @@ bumpthis-core = "crates-io"
 bumpthis-forge = "crates-io"
 bumpthis-git = "crates-io"
 bumpthis-mcp = "crates-io"
+
+[version-targets.bumpthis.oci]

@@ -34,6 +34,9 @@ pub use calver::CalVerPattern;
 mod scheme;
 pub use scheme::{Prerelease, ReleaseContext, ReleaseScheme, ReleaseVersionError, VersionScheme};
 
+mod version_targets;
+pub use version_targets::{ChannelMapping, TargetVersion, VersionTarget, next_build_number};
+
 mod version;
 pub use version::{StableVersion, VersionLine};
 

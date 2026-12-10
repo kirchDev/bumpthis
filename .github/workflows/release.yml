@@ -114,6 +114,7 @@ jobs:
     outputs:
       cli-tag: ${{ steps.cli.outputs.cli-tag }}
       cli-version: ${{ steps.cli.outputs.cli-version }}
+      cli-oci-tag: ${{ steps.cli.outputs.cli-oci-tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,7 +168,11 @@ jobs:
       - id: cli
         env:
           RESULT: ${{ steps.publish.outputs.result }}
-        run: jq -r '.data.releases[] | select(.component == "bumpthis") | "cli-tag=\(.tag)", "cli-version=\(.version)"' <<< "$RESULT" >> "$GITHUB_OUTPUT"
+        run: |
+          jq -r '(.data.releases[] | select(.component == "bumpthis") |
+            "cli-tag=\(.tag)", "cli-version=\(.version)"),
+            (.data.versionTargets[]? | select(.component == "bumpthis" and .target == "oci") |
+            "cli-oci-tag=\(.version)")' <<< "$RESULT" >> "$GITHUB_OUTPUT"
 
   npm:
     name: Publish to npm
@@ -203,13 +208,14 @@ jobs:
 
   image:
     needs: publish
-    if: needs.publish.outputs.cli-tag != ''
+    if: needs.publish.outputs.cli-oci-tag != ''
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/publish-cli-image.yml
     with:
       cli-tag: ${{ needs.publish.outputs.cli-tag }}
+      oci-tag: ${{ needs.publish.outputs.cli-oci-tag }}
 
   homebrew:
     name: Update the Homebrew formula

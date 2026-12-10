@@ -67,6 +67,9 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
                 .as_deref()
                 .unwrap_or("no pending release");
             println!("{}: {version} (proposed bump: {})", row.name, row.bump);
+            for target in &row.version_targets {
+                println!("{}", target.summary());
+            }
         }
     }
     Ok(())
@@ -79,6 +82,8 @@ pub(crate) struct ComponentImpact {
     before_next_version: Option<String>,
     pub after_next_version: Option<String>,
     pub bump: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub version_targets: Vec<bumpthis_core::TargetVersion>,
 }
 
 struct Forecast {
@@ -347,6 +352,8 @@ pub(crate) fn preview_changes(
         }
     }
     let mut rows = Vec::new();
+    let root = bumpthis_git::worktree_root(&args.path)?;
+    let head = bumpthis_git::head_commit(&root)?;
     for (name, forecast) in forecasts {
         let impact = forecast.impact;
         let scheme = version_scheme(config, config.components.get(name)).implementation();
@@ -364,7 +371,28 @@ pub(crate) fn preview_changes(
                 }
             }
         }
+        let version_targets = match (&head, &impact.after) {
+            (Some(head), Some(version)) => bumpthis_config::version_targets::assess(
+                &root,
+                head,
+                config,
+                name,
+                &version.clone().into(),
+                true,
+            )?,
+            _ => Vec::new(),
+        };
+        let version_targets = version_targets
+            .into_iter()
+            .filter(|target| {
+                target.blocker.is_some()
+                    || target.suggestion.is_some()
+                    || !target.build_numbers.is_empty()
+                    || target.version.as_deref() != Some(&target.main_version)
+            })
+            .collect();
         rows.push(ComponentImpact {
+            version_targets,
             name: name.to_owned(),
             before_next_version: impact.before.map(|v| scheme.version_text(&v).to_owned()),
             after_next_version: impact.after.map(|v| scheme.version_text(&v).to_owned()),
