@@ -83,9 +83,7 @@ pub fn predict_with_config(
     )?;
     if command != "explain" {
         prediction
-            .state
-            .ignored_tags
-            .iter()
+            .ignored_tag_warnings()
             .for_each(crate::lint::print_warning);
     }
     if let Some(notice) = preview.notice() {
@@ -504,13 +502,13 @@ impl Prediction {
             .as_ref()
             .unwrap_or_else(|| state.current_stable_version());
         let (report, overrides) = score_range(&state, config, component, current, files)?;
-        if scheme == VersionScheme::Sequential
-            && let Some(channel) = build
-                .prerelease
-                .clone()
-                .or_else(|| overrides.channel.clone().map(BuildChannel::Candidate))
-        {
-            implementation.validate_prerelease(&channel, None)?;
+        if matches!(scheme, VersionScheme::FourPart | VersionScheme::Sequential) {
+            if let Some(channel) = &build.prerelease {
+                implementation.validate_prerelease(channel, None)?;
+            } else if let Some(channel) = &overrides.channel {
+                implementation
+                    .validate_prerelease(&BuildChannel::Candidate(channel.clone()), None)?;
+            }
         }
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !implementation.compare(&forced.version, highest).is_gt()
@@ -525,6 +523,7 @@ impl Prediction {
             ));
         }
         let (version, bump) = if let Some(forced) = &overrides.forced {
+            implementation.validate_release_as(&forced.version, baseline.as_ref())?;
             (
                 Some(forced.version.clone()),
                 implementation.bump_to(current, &forced.version),
@@ -691,10 +690,17 @@ impl Prediction {
         if !self.overrides.evidence.is_empty() {
             summary["overrides"] = serde_json::json!(self.overrides.evidence);
         }
-        if !self.state.ignored_tags.is_empty() {
+        if self.ignored_tag_warnings().next().is_some() {
             summary["ignoredTags"] = serde_json::json!(self.state.ignored_tags);
         }
         summary
+    }
+
+    pub(crate) fn ignored_tag_warnings(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.state
+            .ignored_tags
+            .iter()
+            .filter(|_| self.scheme != VersionScheme::FourPart)
     }
 
     pub fn print_summary(&self) {

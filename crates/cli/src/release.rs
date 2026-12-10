@@ -100,7 +100,8 @@ fn section_header<'a>(
     if !names.iter().any(|n| n == name) {
         return None;
     }
-    let version = ReleaseVersion::parse(version)?;
+    let scheme = crate::repository::version_scheme(config, config.components.get(name));
+    let version = ReleaseVersion::parse_for_scheme(version, scheme.implementation())?;
     let date = bumpthis_config::changelog::read_date(date, config.changelog_date_format(name))?;
     date.parse::<UtcDate>().ok()?;
     Some((name, version, date))
@@ -315,7 +316,11 @@ fn publications(
                 let other_format =
                     TagFormat::for_component(Some(other), Some(&settings.tag_template))?;
                 if let Some(text) = other_format.version_text(&alias)
-                    && (ReleaseVersion::parse(text).is_some()
+                    && (ReleaseVersion::parse_for_scheme(
+                        text,
+                        settings.version_scheme.implementation(),
+                    )
+                    .is_some()
                         || (settings.major_tag
                             && !text.is_empty()
                             && text.bytes().all(|b| b.is_ascii_digit())))

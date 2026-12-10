@@ -447,11 +447,11 @@ pub(crate) struct Settings {
     #[cfg_attr(test, schemars(with = "Vec<String>"))]
     version_drift_exclude: BTreeSet<String>,
     /// Explicit stable version for the next release.
-    #[cfg_attr(test, schemars(regex(pattern = schema::RELEASE_AS)))]
+    #[cfg_attr(test, schemars(regex(pattern = schema::configured_version_pattern(schema::RELEASE_AS))))]
     #[serde(skip_serializing_if = "Option::is_none")]
     release_as: Option<String>,
     /// Stable version used for the first qualifying release.
-    #[cfg_attr(test, schemars(regex(pattern = schema::INITIAL_VERSION)))]
+    #[cfg_attr(test, schemars(regex(pattern = schema::configured_version_pattern(schema::INITIAL_VERSION))))]
     initial_version: Option<String>,
     /// Release tag template containing exactly one {version} placeholder.
     #[cfg_attr(test, schemars(regex(pattern = r"^[^{}]*\{version\}[^{}]*$")))]
@@ -485,11 +485,11 @@ pub(super) struct ComponentSettings {
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
     /// Stable version used for the first qualifying release.
-    #[cfg_attr(test, schemars(regex(pattern = schema::INITIAL_VERSION)))]
+    #[cfg_attr(test, schemars(regex(pattern = schema::configured_version_pattern(schema::INITIAL_VERSION))))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) initial_version: Option<String>,
     /// Explicit stable version for the next release.
-    #[cfg_attr(test, schemars(regex(pattern = schema::RELEASE_AS)))]
+    #[cfg_attr(test, schemars(regex(pattern = schema::configured_version_pattern(schema::RELEASE_AS))))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) release_as: Option<String>,
     /// Version numbering scheme for releases.

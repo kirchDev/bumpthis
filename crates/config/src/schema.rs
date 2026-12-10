@@ -6,6 +6,14 @@ pub(super) const STABLE_VERSION: &str =
 pub(super) const INITIAL_VERSION: &str = r"^(?:(?:0|[1-9][0-9]*)(?:(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}\s*)$";
 pub(super) const RELEASE_AS: &str = r"^(?:(?:0|[1-9][0-9]*)(?:(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\s*)$";
 
+const FOUR_PART_VERSION: &str = r"^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}$";
+
+pub(super) fn configured_version_pattern(pattern: &str) -> String {
+    let existing = pattern.trim_matches(['^', '$']);
+    let four_part = FOUR_PART_VERSION.trim_matches(['^', '$']);
+    format!(r"^(?:{existing}|{four_part})$")
+}
+
 pub(super) fn maintenance_range_pattern() -> String {
     let version = STABLE_VERSION.trim_matches(['^', '$']);
     format!(r"^\s*\[\s*{version}\s*,\s*{version}\s*\)\s*$")
@@ -38,6 +46,11 @@ fn document() -> Value {
     };
     let integer_pattern = "^(0|[1-9][0-9]*)$";
     let integer_versions = version_fields(json!({"pattern": integer_pattern}));
+    let four_part = json!({
+        "required": ["version-scheme"],
+        "properties": {"version-scheme": {"const": "four-part"}}
+    });
+    let four_part_fields = version_fields(json!({"pattern": FOUR_PART_VERSION}));
     let dotted_versions =
         version_fields(json!({"not": {"type": "string", "pattern": integer_pattern}}));
     let with_inherited = |mut fields: Value| {
@@ -50,13 +63,16 @@ fn document() -> Value {
     let component = &mut schema["definitions"]["ComponentSettings"];
     component["if"] = pep440.clone();
     component["then"] = without_build.clone();
-    component["allOf"] = json!([{
-        "if": {
-            "required": ["version-scheme"],
-            "properties": {"version-scheme": {"type": "string"}}
+    component["allOf"] = json!([
+        {
+            "if": {
+                "required": ["version-scheme"],
+                "properties": {"version-scheme": {"type": "string"}}
+            },
+            "then": {"if": sequential, "then": integer_versions, "else": dotted_versions}
         },
-        "then": {"if": sequential, "then": integer_versions, "else": dotted_versions}
-    }]);
+        {"if": four_part, "then": four_part_fields}
+    ]);
     schema["allOf"] = json!([
         {
             "if": pep440,
@@ -83,6 +99,10 @@ fn document() -> Value {
             "if": sequential,
             "then": with_inherited(integer_versions),
             "else": with_inherited(dotted_versions)
+        },
+        {
+            "if": four_part,
+            "then": with_inherited(four_part_fields)
         }
     ]);
     schema
@@ -209,6 +229,14 @@ fn schema_and_loader_agree_on_configuration_structure() {
         (
             true,
             json!({"version-scheme": "pep440", "release-as": "1.0.0.post1"}),
+        ),
+        (
+            true,
+            json!({"version-scheme": "four-part", "initial-version": "1.0.0.1", "components": {"api": {"release-as": "1.0.1.2"}}}),
+        ),
+        (
+            false,
+            json!({"version-scheme": "four-part", "components": {"api": {"initial-version": "1.0.0"}}}),
         ),
         (
             true,
