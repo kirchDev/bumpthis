@@ -183,6 +183,7 @@ pub struct Config {
     pub api_minimum: bool,
     pub version_scheme: VersionScheme,
     pub version_files: Vec<VersionFile>,
+    pub version_targets: crate::version_targets::SettingsByComponent,
     pub version_drift_exclude: BTreeSet<String>,
     pub version_markers: BTreeMap<String, Vec<String>>,
     pub release_as: Option<StableVersion>,
@@ -232,6 +233,7 @@ impl Default for Config {
             api_minimum: false,
             version_scheme: VersionScheme::default(),
             version_files: Vec::new(),
+            version_targets: BTreeMap::new(),
             version_drift_exclude: BTreeSet::new(),
             version_markers: BTreeMap::new(),
             release_as: None,
@@ -442,6 +444,9 @@ pub(crate) struct Settings {
     /// Files and selectors to update with the release version.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) version_files: Vec<VersionFile>,
+    /// Platform versions and channel mappings for named components or ".".
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    version_targets: crate::version_targets::SettingsByComponent,
     /// Repository-relative paths to omit from version drift reports.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     #[cfg_attr(test, schemars(with = "Vec<String>"))]
@@ -581,6 +586,7 @@ impl Settings {
             version_families: config.version_families.clone(),
             latest_release: config.latest_release.clone(),
             version_files: config.version_files.clone(),
+            version_targets: config.version_targets.clone(),
             changelog: config.changelog.clone(),
             api_minimum: config.api_minimum,
             version_scheme: config.version_scheme,
@@ -710,6 +716,7 @@ impl Settings {
             version_drift_exclude: self.version_drift_exclude,
             version_markers: self.version_markers,
             version_files: self.version_files,
+            version_targets: self.version_targets,
             include_empty_commits: self.include_empty_commits,
             bump_dependents: self.bump_dependents,
             include_dev_dependencies: self.include_dev_dependencies,
@@ -865,6 +872,7 @@ impl Settings {
                 },
             );
         }
+        crate::version_targets::validate(&config)?;
         if config.api_minimum
             && (!config.components.is_empty() || config.version_scheme == VersionScheme::CalVer)
             || config

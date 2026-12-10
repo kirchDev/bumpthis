@@ -136,7 +136,7 @@ impl Plan {
         date: &str,
         channel: Option<&CandidateChannel>,
         commands: &super::commands::Commands,
-        preview: Option<&mut crate::dry_run::Plan>,
+        mut preview: Option<&mut crate::dry_run::Plan>,
     ) -> Result<Option<Self>, Diagnostic> {
         let root = snapshot.path();
         let target = snapshot.target.as_str();
@@ -170,7 +170,7 @@ impl Plan {
                 prediction,
             )?;
         }
-        if let Some(plan) = preview {
+        if let Some(plan) = preview.as_deref_mut() {
             use crate::dry_run::State;
             let mut needs_checker = false;
             for (name, prediction) in &predictions {
@@ -279,6 +279,28 @@ impl Plan {
         for name in published {
             predictions.remove(&name);
         }
+        let mut blockers = Vec::new();
+        for (name, prediction) in &mut predictions {
+            prediction.version_targets =
+                crate::version_targets::assess_prediction(root, &config, name, prediction)?;
+            blockers.extend(
+                prediction
+                    .version_targets
+                    .iter()
+                    .filter_map(|target| target.blocker.clone()),
+            );
+        }
+        if let Some(preview) = preview {
+            for prediction in predictions.values() {
+                preview.version_targets(&prediction.version_targets);
+            }
+            if !blockers.is_empty() {
+                return Ok(None);
+            }
+        }
+        if let Some(blocker) = blockers.into_iter().next() {
+            return Err(blocker);
+        }
         Ok(Some(Self {
             config,
             predictions,
@@ -352,7 +374,11 @@ pub(super) fn edits(
         if let Some(api) = &prediction.api_evidence {
             section.push_str(&format!("\n{api}\n"));
         }
-        pull_notes.push(pull_section(&config, &name, &section));
+        let mut pull = pull_section(&config, &name, &section);
+        for target in &prediction.version_targets {
+            pull.push_str(&format!("\n- {}\n", target.summary()));
+        }
+        pull_notes.push(pull);
         notes.entry(path).or_default().push(section);
     }
     let edits = release_edits(root, target, &config, &versions, notes, Some(owners))?;
@@ -600,25 +626,35 @@ pub(crate) fn version_edits(
     owners: Option<&[String]>,
     published_npm: &BTreeMap<std::path::PathBuf, ReleaseVersion>,
 ) -> Result<(Files, Files), Diagnostic> {
-    let mut versions = BTreeMap::new();
-    for (name, version) in component_versions {
-        for manifest in version_files::release_manifests(root, target, config, name)? {
-            versions.insert(manifest, version.clone());
-        }
-    }
     if component_versions.is_empty() {
         return Ok((BTreeMap::new(), BTreeMap::new()));
     }
-    let formats = versions
+    let targets =
+        crate::version_targets::assess_all(root, target, config, component_versions, true)?;
+    bumpthis_config::version_targets::require_valid(&targets)?;
+    let mut manifests = crate::version_targets::ManifestVersions::default();
+    for (name, version) in component_versions {
+        let details = targets
+            .iter()
+            .filter(|v| v.component == *name)
+            .cloned()
+            .collect::<Vec<_>>();
+        for manifest in version_files::release_manifests(root, target, config, name)? {
+            manifests.insert(manifest, version, &details)?;
+        }
+    }
+    let formats = manifests
+        .versions
         .keys()
         .filter_map(|path| path.rsplit('/').next())
         .collect();
     let mut sources = manifest_sources(root, target, &formats)?;
-    let mut edits = version_files::plan_versions_with_published_npm(
+    let mut edits = version_files::plan_target_versions(
         &sources,
-        &versions,
+        &manifests.versions,
         owners,
         published_npm,
+        &manifests.python,
     )?;
     version_files::plan_release_version_files(
         root,
@@ -629,6 +665,6 @@ pub(crate) fn version_edits(
         &mut sources,
         &mut edits,
     )?;
-    version_files::plan_lockfiles(root, target, &versions, &mut sources, &mut edits)?;
+    version_files::plan_lockfiles(root, target, &manifests.versions, &mut sources, &mut edits)?;
     Ok((sources, edits))
 }

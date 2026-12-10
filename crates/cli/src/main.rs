@@ -25,6 +25,7 @@ mod repository;
 mod summary;
 mod tui;
 mod update_versions;
+mod version_targets;
 
 use bumpthis_core::{Diagnostic, Location};
 use clap::{
@@ -89,7 +90,7 @@ enum Command {
     /// Check a PR title or commit message and report its prospective bump.
     Lint(lint::Args),
     /// Diagnose release tags, history, configuration and unreleased commits.
-    Doctor(repository::RepositoryArgs),
+    Doctor(prediction::ForecastArgs),
 }
 
 fn failure(command: &str, diagnostic: Diagnostic, json: bool) -> ExitCode {
@@ -259,20 +260,10 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
             std::io::stdout().lock(),
             &[
                 bumpthis_mcp::next_build_tool(&|request| next::document(request.into())),
-                bumpthis_mcp::explain_tool(&|path| {
-                    explain::document(
-                        repository::RepositoryArgs {
-                            config_source: None,
-                            path,
-                            component: None,
-                            maintenance: repository::LineArgs::default(),
-                        }
-                        .into(),
-                    )
-                }),
+                bumpthis_mcp::explain_build_tool(&|request| explain::document(request.into())),
                 bumpthis_mcp::lint_tool(&|request, title| lint::document(request.into(), title)),
                 bumpthis_mcp::impact_tool(&impact::document),
-                bumpthis_mcp::doctor_tool(&|request| doctor::document(request.into())),
+                bumpthis_mcp::doctor_build_tool(&|request| doctor::document(request.into())),
                 bumpthis_mcp::list_components_tool(&components::document),
                 bumpthis_mcp::preview_changelog_tool(&|request| {
                     changelog::document(request.into())

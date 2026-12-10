@@ -277,7 +277,7 @@ fn fields(updater: Updater, source: &str, builds_only: bool) -> Result<Fields> {
 }
 
 /// Read the same paths across local release tags once per tagged commit.
-pub(super) fn tagged_builds<'a>(
+pub(crate) fn tagged_builds<'a>(
     root: &Path,
     head: &str,
     files: impl Iterator<Item = &'a VersionFile>,
@@ -353,34 +353,66 @@ fn build_number(updater: Updater, value: &str) -> Result<u64> {
     value.parse().map_err(|_| invalid())
 }
 
-fn next_build(mode: &str, version: &str, previous: u64) -> Result<u64> {
-    match mode {
-        "increment" => previous
-            .checked_add(1)
-            .ok_or("Build number overflow.".into()),
-        "semver" => {
-            let core = version.split(['+', '-']).next().unwrap();
-            let mut numbers = core.split('.');
-            let mut part = |name, max| {
-                numbers
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .filter(|n| *n <= max)
-                    .ok_or_else(|| {
-                        format!("SemVer {name} must be in 0..={max} for the build number.")
-                    })
-            };
-            let number =
-                part("major", 2099)? * 1_000_000 + part("minor", 999)? * 1000 + part("patch", 999)?;
-            if number <= previous {
-                return Err(format!(
-                    "Derived build number {number} must exceed existing build number {previous}. Use increment mode to advance the counter."
-                ));
-            }
-            Ok(number)
-        }
-        _ => Err(format!("Unknown build number strategy '{mode}'.")),
+pub(crate) fn planned_build(
+    updater: Updater,
+    source: &str,
+    version: &str,
+    mode: Option<&str>,
+    tagged_build: u64,
+    force: bool,
+) -> Result<Option<u64>> {
+    let fields = fields(updater, source, false)?;
+    let (observed, next) = build_edit(
+        updater,
+        source,
+        &fields,
+        version,
+        mode,
+        (Some(tagged_build), force),
+    )?;
+    Ok(next.or(observed))
+}
+
+fn build_edit(
+    updater: Updater,
+    source: &str,
+    fields: &Fields,
+    version: &str,
+    mode: Option<&str>,
+    history: (Option<u64>, bool),
+) -> Result<(Option<u64>, Option<u64>)> {
+    let (tagged_build, force) = history;
+    if fields.builds.is_empty() {
+        return if mode.is_some() {
+            Err(format!("{updater:?} has no build number strategy."))
+        } else {
+            Ok((None, None))
+        };
     }
+    let mode = mode.unwrap_or("increment");
+    if !matches!(mode, "increment" | "semver") {
+        return Err(format!("Unknown build number strategy '{mode}'."));
+    }
+    let previous = fields.builds.iter().try_fold(0, |max, r| {
+        build_number(updater, &source[r.clone()]).map(|n| n.max(max))
+    })?;
+    let changed = force
+        || fields
+            .versions
+            .iter()
+            .any(|r| &source[r.clone()] != version);
+    let next = tagged_build
+        .filter(|_| changed)
+        .map(|tagged| {
+            bumpthis_core::next_build_number(
+                mode,
+                version,
+                previous.max(tagged),
+                updater == Updater::Android,
+            )
+        })
+        .transpose()?;
+    Ok((Some(previous), next))
 }
 
 pub(super) fn replacements(
@@ -389,43 +421,25 @@ pub(super) fn replacements(
     version: &str,
     mode: Option<&str>,
     tagged_build: Option<u64>,
+    force: bool,
 ) -> Result<Vec<(Range<usize>, String)>> {
     let fields = fields(updater, source, false)?;
-    if mode.is_some() && fields.builds.is_empty() {
-        return Err(format!("{updater:?} has no build number strategy."));
-    }
-    let mode = mode.unwrap_or("increment");
-    if !matches!(mode, "increment" | "semver") {
-        return Err(format!("Unknown build number strategy '{mode}'."));
-    }
-    let changed = fields
-        .versions
-        .iter()
-        .any(|r| &source[r.clone()] != version);
+    let (_, build) = build_edit(
+        updater,
+        source,
+        &fields,
+        version,
+        mode,
+        (tagged_build, force),
+    )?;
     let mut edits: Vec<_> = fields
         .versions
         .into_iter()
         .map(|r| (r, version.to_owned()))
         .collect();
-    let previous = fields.builds.iter().try_fold(0, |max, r| {
-        build_number(updater, &source[r.clone()]).map(|n| n.max(max))
-    })?;
-    if let Some(tagged_build) = tagged_build
-        && !fields.builds.is_empty()
-        && changed
-    {
-        let build = next_build(mode, version, previous.max(tagged_build))?;
-        if updater == Updater::Android && build > 2_100_000_000 {
-            return Err("Android versionCode exceeds 2100000000.".into());
-        }
-        edits.extend(fields.builds.into_iter().map(|r| (r, build.to_string())));
-    } else {
-        edits.extend(
-            fields
-                .builds
-                .into_iter()
-                .map(|r| (r.clone(), source[r].into())),
-        );
-    }
+    edits.extend(fields.builds.into_iter().map(|r| {
+        let value = build.map_or_else(|| source[r.clone()].to_owned(), |n| n.to_string());
+        (r, value)
+    }));
     Ok(edits)
 }

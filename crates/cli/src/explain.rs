@@ -65,6 +65,9 @@ fn json_data(prediction: &Prediction) -> Value {
     if !prediction.detection.is_empty() {
         data["detection"] = json!(prediction.detection);
     }
+    if !prediction.version_targets.is_empty() {
+        data["versionTargets"] = json!(prediction.version_targets);
+    }
     data["commits"] = Value::Array(commits);
     data["decidingCommit"] = json!(deciding_commit(prediction).map(|commit| &commit.id));
     data
@@ -133,5 +136,8 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
         println!("{reason}");
     }
     prediction.print_summary();
+    for target in &prediction.version_targets {
+        println!("{}", target.summary());
+    }
     Ok(())
 }

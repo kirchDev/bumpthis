@@ -47,7 +47,7 @@ def lookup(name, version):
 def set_version(path, original, converted):
     text = path.read_text(encoding="utf-8")
     document = tomllib.loads(text)
-    if document["project"]["version"] != original:
+    if document["project"]["version"] not in (original, converted):
         raise ValueError("project version differs from release")
 
     def replace_token(text, before, after):
@@ -61,7 +61,7 @@ def set_version(path, original, converted):
                 continue
         raise ValueError("expected a literal version in project metadata")
 
-    if original != converted:
+    if document["project"]["version"] != converted:
         document["project"]["version"] = converted
         text = replace_token(text, original, converted)
     project = document["project"]
@@ -137,7 +137,9 @@ def main():
     if message["protocol"] != 1:
         raise ValueError("unsupported protocol")
     request = message["input"]
-    version = python_version(request["version"])
+    version = request.get("targetVersion")
+    if version is None:
+        version = python_version(request["version"])
     match request["action"]:
         case "lookup":
             output = lookup(request["name"], version)

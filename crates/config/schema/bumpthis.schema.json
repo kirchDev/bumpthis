@@ -11,6 +11,10 @@
       "enum": ["by-component"],
       "type": "string"
     },
+    "ChannelMapping": {
+      "enum": ["base", "alpha", "beta", "rc"],
+      "type": "string"
+    },
     "ComponentSettings": {
       "additionalProperties": false,
       "properties": {
@@ -336,6 +340,23 @@
         }
       },
       "required": ["type"],
+      "type": "object"
+    },
+    "Settings": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "mapping": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ChannelMapping"
+          },
+          "default": {},
+          "type": "object"
+        }
+      },
       "type": "object"
     },
     "Updater": {
@@ -770,6 +791,34 @@
         }
       ],
       "description": "Version numbering scheme for releases."
+    },
+    "version-targets": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "android": {
+            "$ref": "#/definitions/Settings"
+          },
+          "apple": {
+            "$ref": "#/definitions/Settings"
+          },
+          "crates-io": {
+            "$ref": "#/definitions/Settings"
+          },
+          "npm": {
+            "$ref": "#/definitions/Settings"
+          },
+          "oci": {
+            "$ref": "#/definitions/Settings"
+          },
+          "pypi": {
+            "$ref": "#/definitions/Settings"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Platform versions and channel mappings for named components or \".\".",
+      "type": "object"
     }
   },
   "title": "Settings",

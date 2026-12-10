@@ -179,7 +179,7 @@ fn deploy_rejects_shared_image_tag_anchors() {
 }
 
 #[test]
-fn deploy_rejects_build_metadata_in_image_tags() {
+fn deploy_renders_build_metadata_in_image_tags() {
     for (updater, source) in [
         ("kustomize", "images: [{name: team/api, newTag: '1.2.3'}]"),
         (
@@ -187,7 +187,16 @@ fn deploy_rejects_build_metadata_in_image_tags() {
             "services: {api: {image: 'team/api:1.2.3'}}",
         ),
     ] {
-        assert_image_refused(updater, source, "2.0.0+build.7", "not a valid image tag");
+        let config = format!(
+            "version-files = [{{path='deploy.yaml', updater='{updater}', key='team/api'}}]"
+        );
+        let repo = repository(&[("bumpthis.toml", &config), ("deploy.yaml", source)]);
+        let result = repo.run("update-versions", &["deploy.yaml=2.0.0+build.7"]);
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            repo.git(&["show", ":deploy.yaml"])
+                .contains("2.0.0_build.7")
+        );
     }
 }
 

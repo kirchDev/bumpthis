@@ -1,4 +1,4 @@
-use bumpthis_core::Diagnostic;
+use bumpthis_core::{Diagnostic, ReleaseVersion};
 use bumpthis_git::{StableVersion, head_commit, manifest_sources, stage_edits, worktree_root};
 use std::{
     collections::BTreeMap,
@@ -41,10 +41,10 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             "Commit the manifests before updating their versions.",
         )
     })?;
+    let config = bumpthis_config::load_at_revision(&root, &head)?;
     let mut group_plan = None;
     let (mut versions, markers) = match args.group {
         Some(group) => {
-            let config = bumpthis_config::load_at_revision(&root, &head)?;
             let components = group_versions(&root, &config, &group, &args.maintenance, args.date)?;
             let mut versions = BTreeMap::new();
             for (name, version) in &components {
@@ -54,7 +54,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
                     versions.insert(path, version.clone());
                 }
             }
-            group_plan = Some((config, components));
+            group_plan = Some(components);
             (versions, BTreeMap::new())
         }
         None => (
@@ -66,9 +66,32 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             )?,
         ),
     };
-    let marked = versions
+    let marked: BTreeMap<_, _> = versions
         .extract_if(.., |path, _| markers.contains_key(path))
         .collect();
+    let mut details = if let Some(components) = &group_plan {
+        let releases = components
+            .iter()
+            .map(|(name, version)| (name.clone(), version.clone().into()))
+            .collect();
+        crate::version_targets::assess_all(&root, &head, &config, &releases, true)?
+    } else {
+        marked
+            .iter()
+            .flat_map(|(path, version)| {
+                let release = ReleaseVersion::from(version.clone());
+                markers[path]
+                    .iter()
+                    .filter_map(|file| {
+                        bumpthis_config::version_targets::assess_file(
+                            &root, &head, &config, file, &release,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    bumpthis_config::version_targets::require_valid(&details)?;
     if args.component.is_some()
         && let Some(path) = versions.keys().next()
     {
@@ -83,8 +106,32 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         .filter_map(|path| path.rsplit('/').next())
         .collect();
     let mut sources = manifest_sources(&root, &head, &formats)?;
-    let mut edits =
-        bumpthis_config::version_files::plan(&sources, &versions, &args.workspace_owner)?;
+    let mut manifests = crate::version_targets::ManifestVersions::default();
+    for (path, version) in &versions {
+        let owner = bumpthis_config::version_targets::manifest_owner(&config, path);
+        let target = bumpthis_config::version_targets::manifest_target(path);
+        let row = owner.zip(target).and_then(|(owner, target)| {
+            bumpthis_config::version_targets::render_one(
+                &config,
+                owner,
+                target,
+                &version.clone().into(),
+            )
+        });
+        let rows = row.as_slice();
+        bumpthis_config::version_targets::require_valid(rows)?;
+        if group_plan.is_none() {
+            details.extend_from_slice(rows);
+        }
+        manifests.insert(path.clone(), &version.clone().into(), rows)?;
+    }
+    let mut edits = bumpthis_config::version_files::plan_target_versions(
+        &sources,
+        &manifests.versions,
+        Some(&args.workspace_owner),
+        &BTreeMap::new(),
+        &manifests.python,
+    )?;
     bumpthis_config::version_files::plan_version_files(
         &root,
         &head,
@@ -93,7 +140,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         &mut sources,
         &mut edits,
     )?;
-    if let Some((config, versions)) = group_plan {
+    if let Some(versions) = group_plan {
         bumpthis_config::version_files::plan_component_version_files(
             &root,
             &head,
@@ -106,7 +153,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     bumpthis_config::version_files::plan_lockfiles(
         &root,
         &head,
-        &versions,
+        &manifests.versions,
         &mut sources,
         &mut edits,
     )?;
@@ -117,8 +164,15 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     }
     let files: Vec<_> = edits.keys().collect();
     if json {
-        crate::output::success("update-versions", serde_json::json!({"files":files}));
+        let mut data = serde_json::json!({"files": files});
+        if !details.is_empty() {
+            data["versionTargets"] = serde_json::json!(details);
+        }
+        crate::output::success("update-versions", data);
     } else {
+        for target in &details {
+            println!("{}", target.summary());
+        }
         let action = if args.dry_run {
             "Would stage"
         } else {

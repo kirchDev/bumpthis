@@ -93,6 +93,14 @@ pub fn predict_with_config(
             .map(crate::changelog::LinkBase::from_remote);
     }
     prediction.check_line(line.as_ref())?;
+    if command == "explain" {
+        prediction.version_targets = crate::version_targets::assess_prediction(
+            &args.path,
+            &preview.config,
+            component.map_or(".", |c| c.name.as_str()),
+            &prediction,
+        )?;
+    }
     Ok((prediction, preview.config))
 }
 
@@ -319,6 +327,7 @@ pub struct Prediction {
     /// Components this one depends on that release with it, with their next versions.
     pub updated_dependencies: Vec<(String, String)>,
     pub detection: Vec<String>,
+    pub version_targets: Vec<bumpthis_core::TargetVersion>,
     pub state: ReleaseState,
     /// The version the bump applies to: the component's last release, or the
     /// highest release in its version family.
@@ -553,6 +562,7 @@ impl Prediction {
             dependency_paths: Vec::new(),
             updated_dependencies: Vec::new(),
             detection: Vec::new(),
+            version_targets: Vec::new(),
             state,
             baseline,
             bump,

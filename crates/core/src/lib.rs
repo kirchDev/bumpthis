@@ -31,6 +31,8 @@ pub use calendar::{BuildChannel, UtcDate, snapshot};
 
 mod scheme;
 pub use scheme::{MissingReleaseDate, Prerelease, ReleaseContext, ReleaseScheme, VersionScheme};
+mod version_targets;
+pub use version_targets::{ChannelMapping, TargetVersion, VersionTarget, next_build_number};
 
 mod version;
 pub use version::{StableVersion, VersionLine};

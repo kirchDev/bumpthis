@@ -1,16 +1,16 @@
 //! Compute a complete release edit from the committed manifest contents.
 mod cargo;
 mod deploy;
-mod drift;
+pub(crate) mod drift;
 pub use drift::version_drift;
-mod graph;
+pub(crate) mod graph;
 mod lockfiles;
 pub use graph::{component_manifests, package_manifests, release_manifests};
 pub(crate) use graph::{dependency_graph, dependency_manifest_paths, explicit_workspaces};
 pub use lockfiles::plan_lockfiles;
 mod compat;
 mod ecosystems;
-mod markers;
+pub(crate) mod markers;
 mod plugin;
 pub(crate) mod presets;
 mod structured;
@@ -33,10 +33,11 @@ type Result<T> = std::result::Result<T, String>;
 struct ReleaseTarget<'a> {
     path: &'a str,
     version: &'a ReleaseVersion,
+    rendered: Option<&'a str>,
 }
 type Versions<'a> = BTreeMap<String, ReleaseTarget<'a>>;
 
-fn invalid(path: &str, message: impl Into<String>) -> Diagnostic {
+pub(crate) fn invalid(path: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(
         "manifest.invalid",
         message,
@@ -232,6 +233,7 @@ impl<'s> Document<'s> {
         version: Option<&ReleaseVersion>,
         versions: &Versions,
         shared: Option<&ReleaseVersion>,
+        rendered: Option<&str>,
     ) -> Result<()> {
         match self {
             Self::Npm(p) => p.edit(path, edit, version, versions),
@@ -239,14 +241,14 @@ impl<'s> Document<'s> {
                 if let Some(new) = version
                     && !cargo::inherits(t)
                 {
-                    toml_version(edit, t, "package", new)?;
+                    toml_version(edit, t, "package", new.as_str())?;
                 }
                 if let Some(new) = shared {
                     toml_version(
                         edit,
                         table(t.get("workspace").ok_or("Missing workspace.")?)?,
                         "package",
-                        new,
+                        new.as_str(),
                     )?;
                 }
                 cargo::dependencies(path, t, versions, edit)
@@ -254,7 +256,7 @@ impl<'s> Document<'s> {
             Self::Python(t) => {
                 if let Some(new) = version {
                     python::check_static(t)?;
-                    toml_version(edit, t, "project", new)?;
+                    toml_version(edit, t, "project", rendered.unwrap_or(new.as_str()))?;
                 }
                 python::dependencies(t, versions, edit)
             }
@@ -262,12 +264,7 @@ impl<'s> Document<'s> {
     }
 }
 
-fn toml_version(
-    edit: &mut Editor,
-    root: &DeTable,
-    section: &str,
-    new: &ReleaseVersion,
-) -> Result<()> {
+fn toml_version(edit: &mut Editor, root: &DeTable, section: &str, new: &str) -> Result<()> {
     let version = root
         .get(section)
         .map(table)
@@ -285,7 +282,7 @@ fn toml_version(
             "Expected a literal project version, found '{old}'."
         ));
     }
-    edit.replace(version.span(), old, 0..old.len(), new.as_str())
+    edit.replace(version.span(), old, 0..old.len(), new)
 }
 
 pub fn plan(
@@ -335,6 +332,22 @@ pub fn plan_versions_with_published_npm(
     workspace_owners: Option<&[String]>,
     published_npm: &BTreeMap<std::path::PathBuf, ReleaseVersion>,
 ) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
+    plan_target_versions(
+        sources,
+        targets,
+        workspace_owners,
+        published_npm,
+        &BTreeMap::new(),
+    )
+}
+
+pub fn plan_target_versions(
+    sources: &BTreeMap<String, String>,
+    targets: &BTreeMap<String, ReleaseVersion>,
+    workspace_owners: Option<&[String]>,
+    published_npm: &BTreeMap<std::path::PathBuf, ReleaseVersion>,
+    python_versions: &BTreeMap<String, String>,
+) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
     let mut groups = BTreeMap::<_, Versions>::new();
     for path in targets.keys() {
         if !sources.contains_key(path) {
@@ -363,7 +376,14 @@ pub fn plan_versions_with_published_npm(
                 .get(path)
                 .or_else(|| published_npm.get(std::path::Path::new(path)))
             {
-                versions.insert(name, ReleaseTarget { path, version: new });
+                versions.insert(
+                    name,
+                    ReleaseTarget {
+                        path,
+                        version: new,
+                        rendered: python_versions.get(path).map(String::as_str),
+                    },
+                );
             }
         }
         docs.insert(path, (filename, doc));
@@ -388,6 +408,7 @@ pub fn plan_versions_with_published_npm(
             targets.get(path),
             &groups[filename],
             shared.get(path.as_str()).copied(),
+            python_versions.get(path).map(String::as_str),
         )
         .map_err(|e| invalid(path, e))?;
         if let Some(text) = edit.finish() {
@@ -396,4 +417,4 @@ pub fn plan_versions_with_published_npm(
     }
     Ok(edits)
 }
-mod mobile;
+pub(crate) mod mobile;

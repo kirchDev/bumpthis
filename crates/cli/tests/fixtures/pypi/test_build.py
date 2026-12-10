@@ -20,13 +20,20 @@ class BuildTest(unittest.TestCase):
         self.project.mkdir()
         self.artifacts.mkdir()
 
-    def build(self, name="example", version="1.0.0", metadata=""):
+    def build(self, name="example", version="1.0.0", metadata="", target_version=None):
         (self.project / "pyproject.toml").write_text(
-            f'[project]\nname="{name}"\nversion="{version}"\n' + metadata)
+            f'[project]\nname="{name}"\nversion="{target_version or version}"\n' + metadata)
         message = {"protocol": 1, "input": {"action": "build", "name": name, "version": version,
                    "project": str(self.project), "artifacts": str(self.artifacts)}}
+        if target_version is not None:
+            message["input"]["targetVersion"] = target_version
         return subprocess.run([sys.executable, "-B", str(PLUGIN)], input=json.dumps(message),
                               env=dict(os.environ, PYTHONPATH=str(FIXTURES)), capture_output=True, text=True)
+
+    def test_build_uses_the_hosts_rendered_candidate(self):
+        result = self.build(version="1.0.0-canary.2", target_version="1.0.0rc2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.artifacts / "example-1.0.0rc2.tar.gz").exists())
 
     def test_external_link_is_rejected_before_packaging(self):
         outside = self.project.parent / "outside"
