@@ -1,6 +1,6 @@
 //! Stable release versions and maintenance ranges.
 
-use crate::{Bump, VersionStage};
+use crate::{Bump, ReleaseScheme, VersionScheme, VersionStage};
 use std::{cmp::Ordering, fmt};
 
 /// A stable SemVer version, preserving build metadata and arbitrary-length numbers.
@@ -29,6 +29,10 @@ impl StableVersion {
 
     /// Compare versions ignoring build metadata.
     pub fn precedence(&self, other: &Self) -> Ordering {
+        VersionScheme::SemVer.implementation().compare(self, other)
+    }
+
+    pub(crate) fn compare_numbers(&self, other: &Self) -> Ordering {
         fn numbers(version: &str) -> impl Iterator<Item = (usize, &str)> {
             version
                 .split('+')
@@ -42,23 +46,11 @@ impl StableVersion {
 
     /// Release impact of advancing to a known stable target.
     pub fn bump_to(&self, target: &Self) -> Bump {
-        let mut current = self.as_str().split(['.', '+']);
-        let mut next = target.as_str().split(['.', '+']);
-        if current.next() != next.next() {
-            Bump::Major
-        } else if current.next() != next.next() {
-            Bump::Minor
-        } else {
-            Bump::Patch
-        }
+        VersionScheme::SemVer.implementation().bump_to(self, target)
     }
 
     pub fn stage(&self) -> VersionStage {
-        if self.0.starts_with("0.") {
-            VersionStage::BelowOne
-        } else {
-            VersionStage::OneAndAbove
-        }
+        VersionScheme::SemVer.implementation().stage(self)
     }
 
     /// Increment the chosen field at any precision, dropping build metadata.
@@ -80,10 +72,10 @@ impl StableVersion {
 
     /// Select the first release version or increment the released baseline.
     pub fn next_release(baseline: Option<&Self>, initial: &Self, bump: Bump) -> Option<Self> {
-        match baseline {
-            Some(version) => version.bumped(bump),
-            None => (bump != Bump::None).then(|| initial.clone()),
-        }
+        VersionScheme::SemVer
+            .implementation()
+            .next_release(bump, baseline, initial, Default::default())
+            .expect("SemVer does not require a release date")
     }
 
     pub fn as_str(&self) -> &str {
@@ -134,7 +126,12 @@ impl VersionLine {
     }
 
     pub fn contains(&self, version: &StableVersion) -> bool {
-        !version.precedence(&self.lower).is_lt() && version.precedence(&self.upper).is_lt()
+        self.contains_with(version, VersionScheme::SemVer.implementation())
+    }
+
+    pub fn contains_with(&self, version: &StableVersion, scheme: &dyn ReleaseScheme) -> bool {
+        !scheme.compare(version, &self.lower).is_lt()
+            && scheme.compare(version, &self.upper).is_lt()
     }
 }
 

@@ -16,7 +16,7 @@ pub use snapshot::{ApiSnapshots, ReleaseCheckout};
 mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;
-use bumpthis_core::Location;
+use bumpthis_core::{Location, ReleaseScheme, VersionScheme};
 pub use bumpthis_core::{StableVersion, VersionLine};
 pub use files::{
     RootFile, changeset_paths, directory_history, directory_renames, discover_worktree,
@@ -413,12 +413,22 @@ pub fn newer_releases(
     format: &TagFormat,
     version: &StableVersion,
 ) -> Result<Vec<StableVersion>, Error> {
+    newer_releases_for_scheme(path, format, version, VersionScheme::SemVer)
+}
+
+pub fn newer_releases_for_scheme(
+    path: &Path,
+    format: &TagFormat,
+    version: &StableVersion,
+    scheme: VersionScheme,
+) -> Result<Vec<StableVersion>, Error> {
+    let scheme = scheme.implementation();
     let refs = tag_refs(path)?;
     Ok(refs
         .split(|&byte| byte == b'\n')
         .filter_map(|row| str::from_utf8(row).ok()?.split_once('\0'))
         .filter_map(|(_, tag)| format.version(tag))
-        .filter(|other| other.precedence(version).is_gt())
+        .filter(|other| scheme.compare(other, version).is_gt())
         .collect())
 }
 
@@ -429,11 +439,22 @@ pub fn previous_release_tag(
     format: &TagFormat,
     version: &StableVersion,
 ) -> Result<Option<String>, Error> {
+    previous_release_tag_for_scheme(path, commit, format, version, VersionScheme::SemVer)
+}
+
+pub fn previous_release_tag_for_scheme(
+    path: &Path,
+    commit: &str,
+    format: &TagFormat,
+    version: &StableVersion,
+    scheme: VersionScheme,
+) -> Result<Option<String>, Error> {
+    let scheme = scheme.implementation();
     Ok(reachable_tags_at(path, commit)?
         .into_iter()
         .filter_map(|tag| Some((format.version(&tag)?, tag)))
-        .filter(|(other, _)| other.precedence(version).is_lt())
-        .max_by(|(a, _), (b, _)| a.precedence(b))
+        .filter(|(other, _)| scheme.compare(other, version).is_lt())
+        .max_by(|(a, _), (b, _)| scheme.compare(a, b))
         .map(|(_, tag)| tag))
 }
 
@@ -495,6 +516,7 @@ fn release_tags(
     line: Option<&VersionLine>,
     tags: &[u8],
     graph: &HashMap<String, Commit>,
+    scheme: &dyn ReleaseScheme,
 ) -> Result<ReleaseTags, Error> {
     let mut result = ReleaseTags::default();
     let mut top: Vec<Release> = Vec::new();
@@ -524,11 +546,11 @@ fn release_tags(
         }
         result.reachable.push((text.to_owned(), id.clone()));
         let Some(version) = version else { continue };
-        if line.is_some_and(|line| !line.contains(&version)) {
+        if line.is_some_and(|line| !line.contains_with(&version, scheme)) {
             continue;
         }
         if let Some(best) = top.first() {
-            match version.precedence(&best.version) {
+            match scheme.compare(&version, &best.version) {
                 Ordering::Less => continue,
                 Ordering::Greater => top.clear(),
                 Ordering::Equal => {}
@@ -673,8 +695,9 @@ fn checked_baseline(
     line: Option<&VersionLine>,
     graph: &HashMap<String, Commit>,
     tags: &[u8],
+    scheme: &dyn ReleaseScheme,
 ) -> Result<(ReleaseTags, HashSet<String>), Error> {
-    let tags = release_tags(path, format, line, tags, graph)?;
+    let tags = release_tags(path, format, line, tags, graph, scheme)?;
     let released = released_history(graph, tags.last.as_ref());
     check_shallow(path, graph, &released)?;
     if let Some(line) = line
@@ -701,8 +724,23 @@ pub fn read_release_baseline_in_line(
     format: &TagFormat,
     line: Option<&VersionLine>,
 ) -> Result<Option<Release>, Error> {
-    let (release, _) =
-        checked_baseline(path, format, line, &history(path)?.graph, &tag_refs(path)?)?;
+    read_release_baseline_for_scheme(path, format, line, VersionScheme::SemVer)
+}
+
+pub fn read_release_baseline_for_scheme(
+    path: &Path,
+    format: &TagFormat,
+    line: Option<&VersionLine>,
+    scheme: VersionScheme,
+) -> Result<Option<Release>, Error> {
+    let (release, _) = checked_baseline(
+        path,
+        format,
+        line,
+        &history(path)?.graph,
+        &tag_refs(path)?,
+        scheme.implementation(),
+    )?;
     Ok(release.last)
 }
 
@@ -731,7 +769,16 @@ pub fn read_release_state_in_line(
     format: &TagFormat,
     line: Option<&VersionLine>,
 ) -> Result<ReleaseState, Error> {
-    ComponentHistory::new(path, [])?.read_with_proposal(format, None, line, None)
+    read_release_state_for_scheme(path, format, line, VersionScheme::SemVer)
+}
+
+pub fn read_release_state_for_scheme(
+    path: &Path,
+    format: &TagFormat,
+    line: Option<&VersionLine>,
+    scheme: VersionScheme,
+) -> Result<ReleaseState, Error> {
+    ComponentHistory::new(path, [])?.read_with_scheme(format, None, line, None, scheme)
 }
 
 fn read_range(
@@ -741,9 +788,10 @@ fn read_range(
     history: &History,
     tags: &[u8],
     proposal: Option<(&str, ProposedChange<'_>)>,
+    scheme: &dyn ReleaseScheme,
 ) -> Result<ReleaseState, Error> {
     let graph = &history.graph;
-    let (tags, released) = checked_baseline(path, format, line, graph, tags)?;
+    let (tags, released) = checked_baseline(path, format, line, graph, tags, scheme)?;
     let pending = graph
         .iter()
         .filter(|(id, _)| !released.contains(*id))

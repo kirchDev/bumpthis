@@ -53,6 +53,27 @@ fn parses_headers_and_reports_non_conventional_messages() {
 }
 
 #[test]
+fn calendar_requires_a_date_only_when_a_bump_is_pending() {
+    use crate::{ReleaseContext, StableVersion, VersionScheme};
+
+    let scheme = VersionScheme::CalVer.implementation();
+    let initial = StableVersion::parse("0.1.0").unwrap();
+    let context = ReleaseContext::default();
+
+    assert!(
+        scheme
+            .next_release(Bump::Patch, None, &initial, context)
+            .is_err()
+    );
+    assert!(
+        scheme
+            .next_release(Bump::None, None, &initial, context)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn separates_free_form_body_and_ordered_multiline_footers() {
     let racing_body = "Introduce a request id and a reference to latest request. Dismiss\n\
                        incoming responses other than from latest request.\n\n\
@@ -292,4 +313,27 @@ fn configured_changelog_renders_templates_and_returns_template_errors() {
         "# 0.1.0\n\nCustom notes\n"
     );
     assert!(matches!(render("{{ missing }}"), Err(error) if error.message.contains("line 1")));
+}
+#[test]
+fn built_in_schemes_apply_the_same_bump_to_different_release_contexts() {
+    use crate::{ReleaseContext, StableVersion, VersionScheme};
+
+    let baseline = StableVersion::parse("2026.3.9").unwrap();
+    let initial = StableVersion::parse("0.1.0").unwrap();
+    let tags = [("2026.3.10+linux".into(), "target".into())];
+    let context = ReleaseContext {
+        date: Some("2026-03-15".parse().unwrap()),
+        tags: &tags,
+    };
+
+    for (scheme, expected) in [
+        (VersionScheme::SemVer, "2027.0.0"),
+        (VersionScheme::CalVer, "2026.3.11"),
+    ] {
+        let next =
+            scheme
+                .implementation()
+                .next_release(Bump::Major, Some(&baseline), &initial, context);
+        assert_eq!(next.unwrap().unwrap().as_str(), expected);
+    }
 }

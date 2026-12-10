@@ -2,6 +2,7 @@ use crate::prediction::{BuildArgs, Prediction, component_predictions};
 use bumpthis_config::{Config, version_files};
 use bumpthis_core::{
     BuildChannel, CandidateChannel, Diagnostic, ReleaseVersion, StableVersion, UtcDate,
+    VersionScheme,
 };
 use bumpthis_forge::ReleaseSnapshot;
 use bumpthis_git::{RootFile, manifest_sources, read_root_files};
@@ -82,18 +83,21 @@ pub(crate) struct Plan {
 
 fn apply_release_as(config: &mut Config, requested: &StableVersion) {
     // The highest override wins, including any component or inherited configuration.
-    let select = |configured: Option<&StableVersion>| {
+    let select = |configured: Option<&StableVersion>, scheme: VersionScheme| {
         Some(
             configured
-                .filter(|version| version.precedence(requested).is_gt())
+                .filter(|version| scheme.implementation().compare(version, requested).is_gt())
                 .unwrap_or(requested)
                 .clone(),
         )
     };
     for component in config.components.values_mut() {
-        component.release_as = select(component.release_as.as_ref().or(config.release_as.as_ref()));
+        component.release_as = select(
+            component.release_as.as_ref().or(config.release_as.as_ref()),
+            component.version_scheme,
+        );
     }
-    config.release_as = select(config.release_as.as_ref());
+    config.release_as = select(config.release_as.as_ref(), config.version_scheme);
 }
 
 pub(super) fn validate_release_as(
@@ -373,12 +377,13 @@ fn require_published_changeset_release(
     let Some(stable) = StableVersion::parse(version.as_str()) else {
         return Ok(());
     };
-    if prediction
-        .state
-        .last_release
-        .as_ref()
-        .is_some_and(|last| !stable.precedence(&last.version).is_gt())
-    {
+    if prediction.state.last_release.as_ref().is_some_and(|last| {
+        !prediction
+            .scheme
+            .implementation()
+            .compare(&stable, &last.version)
+            .is_gt()
+    }) {
         return Ok(());
     }
     // A squash can replace the managed commit message. The dated heading and
@@ -471,8 +476,9 @@ fn require_stable_request(
     prediction: &crate::prediction::Prediction,
 ) -> Result<(), Diagnostic> {
     let current = prediction.baseline.as_ref();
+    let scheme = prediction.scheme.implementation();
     let pending = |base: &bumpthis_core::StableVersion| {
-        current.is_none_or(|version| version.precedence(base).is_lt())
+        current.is_none_or(|version| scheme.compare(version, base).is_lt())
     };
     let latest = latest_heading(root, revision, path, config, name)?;
     if latest

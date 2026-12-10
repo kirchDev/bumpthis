@@ -189,11 +189,6 @@ fn sections(
     Ok(sections)
 }
 
-fn major(version: &bumpthis_git::StableVersion) -> &str {
-    let (major, _) = version.as_str().split_once('.').expect("stable version");
-    major
-}
-
 #[derive(Eq, PartialEq)]
 struct Publication {
     attachments: Vec<String>,
@@ -283,18 +278,23 @@ fn publications(
     let mut packages = BTreeMap::new();
     for (name, section) in sections {
         let component = config.components.get(&name);
+        let scheme = crate::repository::version_scheme(&config, component);
+        let implementation = scheme.implementation();
         let template = component.map_or(&config.tag_template, |c| &c.tag_template);
         let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
         let stable = bumpthis_git::StableVersion::parse(section.version.as_str());
         let newer = match &stable {
-            Some(version) => bumpthis_git::newer_releases(root, &format, version)?,
+            Some(version) => {
+                bumpthis_git::newer_releases_for_scheme(root, &format, version, scheme)?
+            }
             None => Vec::new(),
         };
         let major_tag = if component.map_or(config.major_tag, |c| c.major_tag)
             && let Some(stable) = &stable
-            && !newer.iter().any(|other| major(other) == major(stable))
-        {
-            let major = major(stable);
+            && !newer.iter().any(|other| {
+                implementation.major_identifier(other) == implementation.major_identifier(stable)
+            }) {
+            let major = implementation.major_identifier(stable);
             let alias = format.tag(major);
             for (other, settings) in &config.components {
                 if other == &name {
@@ -332,11 +332,12 @@ fn publications(
         let mut body = section.body(custom_layout).to_owned();
         let line = section.version.candidate_base().or_else(|| stable.clone());
         if let Some(version) = &line
-            && let Some(previous) = bumpthis_git::previous_release_tag(
+            && let Some(previous) = bumpthis_git::previous_release_tag_for_scheme(
                 root,
                 snapshot.parent.as_str(),
                 &format,
                 version,
+                scheme,
             )?
             && let Some(url) = client.compare_url(&Tag::new(&previous).map_err(forge_error)?, &tag)
         {

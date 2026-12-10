@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use bumpthis_config::{Component, Config};
-use bumpthis_core::{Diagnostic, Location};
+use bumpthis_core::{Diagnostic, Location, VersionScheme};
 use bumpthis_git::{
-    ComponentHistory, ReleaseState, TagFormat, VersionLine, read_release_state_in_line,
+    ComponentHistory, ReleaseState, TagFormat, VersionLine, read_release_state_for_scheme,
 };
 
 #[derive(clap::Args)]
@@ -152,13 +152,22 @@ impl RepositoryArgs {
         component: Option<&Component>,
         line: Option<&VersionLine>,
     ) -> Result<ReleaseState, Diagnostic> {
+        let scheme = version_scheme(config, component);
         match component {
-            Some(settings) => {
-                component_history(&self.path, config)?.read_in_line(format, &settings.path, line)
-            }
-            None => read_release_state_in_line(&self.path, format, line),
+            Some(settings) => component_history(&self.path, config)?.read_with_scheme(
+                format,
+                Some(&settings.path),
+                line,
+                None,
+                scheme,
+            ),
+            None => read_release_state_for_scheme(&self.path, format, line, scheme),
         }
     }
+}
+
+pub(crate) fn version_scheme(config: &Config, component: Option<&Component>) -> VersionScheme {
+    component.map_or(config.version_scheme, |c| c.version_scheme)
 }
 
 pub fn component_history<'a>(

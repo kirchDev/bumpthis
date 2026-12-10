@@ -1,5 +1,5 @@
 //! Numbered release candidates keep the stable baseline separate from the published version.
-use crate::StableVersion;
+use crate::{Prerelease, StableVersion, VersionScheme};
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -122,6 +122,16 @@ pub fn highest_candidate<'a>(
     channel: &CandidateChannel,
     tags: &'a [(String, String)],
 ) -> Option<(&'a str, &'a str)> {
+    VersionScheme::SemVer
+        .implementation()
+        .highest_candidate(base, channel, tags)
+}
+
+pub(crate) fn find_candidate<'a>(
+    base: &StableVersion,
+    channel: &CandidateChannel,
+    tags: &'a [(String, String)],
+) -> Option<(&'a str, &'a str)> {
     tags.iter()
         .filter_map(|(tag, commit)| {
             let (tag_base, tag_channel, counter) = candidate_parts(tag)?;
@@ -131,6 +141,16 @@ pub fn highest_candidate<'a>(
 }
 
 pub fn candidate_version(
+    base: &StableVersion,
+    channel: &CandidateChannel,
+    previous: Option<(&str, bool)>,
+) -> String {
+    VersionScheme::SemVer
+        .implementation()
+        .prerelease(base, Prerelease::Candidate { channel, previous })
+}
+
+pub(crate) fn spell_candidate(
     base: &StableVersion,
     channel: &CandidateChannel,
     previous: Option<(&str, bool)>,

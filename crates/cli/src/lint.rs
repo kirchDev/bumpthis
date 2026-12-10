@@ -184,12 +184,16 @@ fn check(repo: &RepositoryArgs, message: &str) -> Result<LintReport, Diagnostic>
     let stage = if in_repository {
         match repo.maintenance.resolve(&repo.path, &config) {
             Ok(line) => {
-                let baseline = bumpthis_git::read_release_baseline_in_line(
+                let scheme = crate::repository::version_scheme(&config, component);
+                let baseline = bumpthis_git::read_release_baseline_for_scheme(
                     &repo.path,
                     &format,
                     line.as_ref(),
+                    scheme,
                 )?;
-                Some(baseline.map_or(VersionStage::BelowOne, |r| r.version.stage()))
+                Some(baseline.map_or(VersionStage::BelowOne, |r| {
+                    scheme.implementation().stage(&r.version)
+                }))
             }
             Err(error) if error.code == "release.detached_head" => None,
             Err(error) => return Err(error),
