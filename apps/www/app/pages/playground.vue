@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { toast } from 'vue-sonner';
 import {
   maxCommits,
   readFragment,
@@ -46,6 +47,7 @@ const loadError = ref('');
 const linkError = ref('');
 const readingLink = ref(false);
 const versionFields = computed(() => visibleVersionFields(input.value));
+let deletionToast: string | number | undefined;
 const releaseType = computed<ReleaseType>({
   get() {
     const channel = input.value.prerelease.trim();
@@ -151,6 +153,7 @@ const release = computed<{ preview?: Preview; error?: string; pending?: true }>(
 );
 
 function restoreInput(restored: Partial<Input>) {
+  dismissDeletionToast();
   input.value = {
     ...example,
     ...restored,
@@ -179,6 +182,7 @@ onMounted(async () => {
         if (active) restoreInput(restored);
       } catch (error) {
         if (active) {
+          dismissDeletionToast();
           input.value = { ...example, baseTag: '', commits: [] };
           linkError.value = String(error);
         }
@@ -214,10 +218,47 @@ async function addCommit() {
     ?.focus();
 }
 
-function removeCommit(index: number) {
-  input.value.commits.splice(index, 1);
+function dismissDeletionToast() {
+  if (deletionToast === undefined) return;
+  toast.dismiss(deletionToast);
+  deletionToast = undefined;
+}
+
+onBeforeUnmount(dismissDeletionToast);
+
+async function deleteCommits(index: number, count: number) {
+  const commits = input.value.commits;
+  const deleted = commits.splice(index, count);
   linkError.value = '';
-  document.getElementById('add-commit')?.focus();
+  dismissDeletionToast();
+  const notice = toast(
+    count === 1 ? `Deleted commit ${index + 1}.` : `Deleted ${count} commits.`,
+    {
+      duration: 8000,
+      action: {
+        label: 'Undo',
+        onClick: async () => {
+          if (deletionToast !== notice) return;
+          deletionToast = undefined;
+          if (commits.length + deleted.length > maxCommits) {
+            toast.error(
+              `Undo would exceed the ${maxCommits}-commit limit. Use a narrower range (<tag>..HEAD).`
+            );
+            return;
+          }
+          commits.splice(index, 0, ...deleted);
+          await nextTick();
+          document.getElementById(`commit-message-${index + 1}`)?.focus();
+        }
+      }
+    }
+  );
+  deletionToast = notice;
+  await nextTick();
+  const next = Math.min(index + 1, commits.length);
+  document
+    .getElementById(next ? `delete-commit-${next}` : 'add-commit')
+    ?.focus();
 }
 
 async function openTransfer(importInput: boolean, event: MouseEvent) {
@@ -341,10 +382,11 @@ async function submitTransfer() {
           "
           class="grid gap-3 sm:grid-cols-2"
         >
-          <div v-if="versionFields.date" class="grid min-w-0 gap-2 text-sm">
-            <label for="playground-date" class="font-medium">UTC date</label>
-            <UiInput id="playground-date" v-model="input.date" type="date" />
-          </div>
+          <PlaygroundDatePicker
+            v-if="versionFields.date"
+            v-model="input.date"
+            @update:model-value="linkError = ''"
+          />
           <PlaygroundSelect
             v-if="releaseType === 'candidate'"
             id="playground-candidate-channel"
@@ -420,15 +462,25 @@ async function submitTransfer() {
         <div class="playground-commits flex min-w-0 flex-col gap-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 id="playground-commits-title" class="font-medium">Commits</h3>
-            <UiButton
-              id="add-commit"
-              variant="outline"
-              size="sm"
-              :disabled="input.commits.length >= maxCommits"
-              @click="addCommit"
-            >
-              Add commit
-            </UiButton>
+            <div class="flex flex-wrap gap-2">
+              <UiButton
+                variant="outline"
+                size="sm"
+                :disabled="!input.commits.length"
+                @click="deleteCommits(0, input.commits.length)"
+              >
+                Clear all
+              </UiButton>
+              <UiButton
+                id="add-commit"
+                variant="outline"
+                size="sm"
+                :disabled="input.commits.length >= maxCommits"
+                @click="addCommit"
+              >
+                Add commit
+              </UiButton>
+            </div>
           </div>
           <p class="text-sm text-muted-foreground">
             Oldest first. Use a hexadecimal ID to reference a commit in a
@@ -454,19 +506,33 @@ async function submitTransfer() {
               class="grid items-start gap-3 rounded-md bg-muted/30 p-3 shadow-none sm:grid-cols-[minmax(0,1fr)_9rem]"
             >
               <div class="grid min-w-0 gap-2 text-sm">
-                <div class="flex items-end justify-between gap-2">
+                <div class="flex items-center justify-between gap-2">
                   <label
                     :for="`commit-message-${index + 1}`"
                     class="font-medium"
                   >
                     Commit {{ index + 1 }}
                   </label>
-                  <UiButton
-                    variant="ghost"
-                    size="xs"
-                    @click="removeCommit(index)"
-                    >Remove</UiButton
-                  >
+                  <UiTooltip>
+                    <UiTooltipTrigger as-child>
+                      <UiButton
+                        :id="`delete-commit-${index + 1}`"
+                        :aria-label="`Delete commit ${index + 1}`"
+                        variant="outline"
+                        size="icon-sm"
+                        @click="deleteCommits(index, 1)"
+                      >
+                        <Icon
+                          name="lucide:trash-2"
+                          class="size-4"
+                          aria-hidden="true"
+                        />
+                      </UiButton>
+                    </UiTooltipTrigger>
+                    <UiTooltipContent
+                      >Delete commit {{ index + 1 }}</UiTooltipContent
+                    >
+                  </UiTooltip>
                 </div>
                 <UiTextarea
                   :id="`commit-message-${index + 1}`"
@@ -479,7 +545,7 @@ async function submitTransfer() {
               <div class="grid gap-2 text-sm">
                 <label
                   :for="`commit-id-${index + 1}`"
-                  class="font-medium sm:flex sm:min-h-6 sm:items-end sm:gap-1"
+                  class="font-medium sm:flex sm:min-h-8 sm:items-center sm:gap-1"
                 >
                   ID
                   <span class="font-normal text-muted-foreground"
