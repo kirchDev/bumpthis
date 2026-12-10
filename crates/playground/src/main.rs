@@ -140,9 +140,22 @@ fn selected_version(
     baseline: Option<&StableVersion>,
     mut base: StableVersion,
 ) -> Result<String, String> {
+    let prerelease = input.prerelease.trim();
+    let channel = (!prerelease.is_empty())
+        .then(|| prerelease.parse::<BuildChannel>())
+        .transpose()?;
+    let calver = input.version_scheme == VersionScheme::CalVer;
+    let version_tags = if calver
+        || matches!(
+            channel,
+            Some(BuildChannel::Nightly | BuildChannel::Candidate(_))
+        ) {
+        input.version_tags.as_str()
+    } else {
+        ""
+    };
     let mut tags = Vec::new();
-    for line in input
-        .version_tags
+    for line in version_tags
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
@@ -167,7 +180,7 @@ fn selected_version(
             "Enter a valid UTC date in YYYY-MM-DD format for CalVer or nightly builds.".to_owned()
         })
     };
-    if input.version_scheme == VersionScheme::CalVer {
+    if calver {
         base = utc_date()?.next_calver(
             baseline
                 .iter()
@@ -175,11 +188,14 @@ fn selected_version(
                 .chain(tags.iter().map(|(version, _)| version.as_str())),
         );
     }
-    let channel = input.prerelease.trim();
-    if channel.is_empty() {
+    let Some(channel) = channel else {
         return Ok(base.to_string());
-    }
-    let target = match input.target_id.trim() {
+    };
+    let explicit_target = match channel {
+        BuildChannel::Nightly | BuildChannel::Snapshot => input.target_id.trim(),
+        BuildChannel::Candidate(_) => "",
+    };
+    let target = match explicit_target {
         "" => input
             .commits
             .last()
@@ -191,7 +207,7 @@ fn selected_version(
         }
     }
     .map(str::to_ascii_lowercase);
-    Ok(match channel.parse::<BuildChannel>()? {
+    Ok(match channel {
         BuildChannel::Candidate(channel) => {
             let previous = highest_candidate(&base, &channel, &tags).map(|(counter, id)| {
                 (

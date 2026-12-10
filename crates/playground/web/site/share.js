@@ -7,9 +7,30 @@ function checkCommitLimit(commits) {
   if (commits.length > maxCommits) throw new Error(commitLimit);
 }
 
+export function visibleVersionFields({ versionScheme, prerelease = '' }) {
+  const channel = prerelease.trim();
+  const calver = versionScheme === 'calver';
+  const nightly = channel === 'nightly';
+  const snapshot = channel === 'snapshot';
+  return {
+    date: calver || nightly,
+    targetId: nightly || snapshot,
+    versionTags: calver || (channel !== '' && !snapshot),
+    candidateChanged: channel !== '' && !nightly && !snapshot
+  };
+}
+
+function activeVersionInput(input) {
+  const active = { ...input };
+  for (const [field, visible] of Object.entries(visibleVersionFields(input))) {
+    if (!visible) delete active[field];
+  }
+  return active;
+}
+
 export async function shareInput(input) {
   checkCommitLimit(input.commits);
-  const text = JSON.stringify(input);
+  const text = JSON.stringify(activeVersionInput(input));
   const stream = new Blob([text])
     .stream()
     .pipeThrough(new CompressionStream('deflate-raw'));
@@ -40,11 +61,16 @@ export function readInput(text) {
   if (
     (input.versionScheme !== undefined &&
       !['semver', 'calver'].includes(input.versionScheme)) ||
-    !['prerelease', 'date', 'targetId', 'versionTags'].every(
-      (key) => input[key] === undefined || typeof input[key] === 'string'
+    (input.prerelease !== undefined && typeof input.prerelease !== 'string')
+  )
+    throw new Error('Invalid playground input. Check the version options.');
+  const active = activeVersionInput(input);
+  if (
+    !['date', 'targetId', 'versionTags'].every(
+      (key) => active[key] === undefined || typeof active[key] === 'string'
     ) ||
-    (input.candidateChanged !== undefined &&
-      typeof input.candidateChanged !== 'boolean') ||
+    (active.candidateChanged !== undefined &&
+      typeof active.candidateChanged !== 'boolean') ||
     !input.commits.every(
       (entry) =>
         typeof entry?.message === 'string' &&
@@ -54,7 +80,7 @@ export function readInput(text) {
     throw new Error(
       'Invalid playground input. Check the version options and commit list.'
     );
-  return input;
+  return active;
 }
 
 export async function readFragment(fragment) {
@@ -85,8 +111,15 @@ function readGitLog(text) {
   const invalid =
     'Paste a Git log, a shared playground link or versioned JSON.';
   const commits = [];
-  if (log.includes('\0')) {
-    const records = log.split('\0');
+  // Pagers can display NUL as ^@. A boundary precedes the next hash or ends the paste.
+  const delimited = log.includes('\0')
+    ? log
+    : log.replace(
+        new RegExp(`\\n\\^@[ \\t]*(?=\\n${objectId}\\n|\\s*$)`, 'gi'),
+        '\n\0'
+      );
+  if (delimited.includes('\0')) {
+    const records = delimited.split('\0');
     if (records.pop().trim()) throw new Error(invalid);
     checkCommitLimit(records);
     const header = new RegExp(`^(${objectId})\\n`, 'i');

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
 import { predict } from '../../../dist/playground/predict.js';
 import {
@@ -122,9 +123,13 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
     );
     assert.equal(result.markdown, cli('changelog').markdown);
   }
-  for (const format of [[], ['--format=%H%n%B%x00']]) {
+  for (const format of [
+    [],
+    ['--format=%H%n%B%x00'],
+    ['--no-color', '--format=medium']
+  ]) {
     const restored = await readImport(
-      git('log', ...format, `${base.baseTag}..HEAD`),
+      git('--no-pager', 'log', ...format, `${base.baseTag}..HEAD`),
       base
     );
     assert.deepEqual(restored.commits, commits);
@@ -198,6 +203,61 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
   }
 });
 
+test('pasted pager logs accept visible NUL separators and preserve commit text', async () => {
+  const commits = [
+    {
+      id: 'a'.repeat(40),
+      message: 'feat: add export\n\n^@\nKeep this literal.'
+    },
+    { id: 'b'.repeat(40), message: 'revert: aaaaaaaa' }
+  ];
+  const pasted = commits
+    .toReversed()
+    .map(({ id, message }) => `${id}\n${message}\n^@`)
+    .join('\n');
+  assert.deepEqual((await readImport(pasted, base)).commits, commits);
+});
+
+test('forecasts and shared links ignore fields hidden for the selected version form', async () => {
+  const previous = 'a'.repeat(40);
+  const head = 'b'.repeat(40);
+  const candidate = {
+    ...base,
+    version: 1,
+    versionScheme: 'semver',
+    prerelease: 'rc',
+    versionTags: `v0.4.0-rc.2 ${previous}`,
+    candidateChanged: true,
+    commits: [
+      { id: previous, message: 'feat: add export' },
+      { id: head, message: 'fix: preserve whitespace' }
+    ]
+  };
+  const stale = { ...candidate, targetId: previous, date: '2026-03-08' };
+  assert.equal(predict(wasm, stale).nextVersion, '0.4.0-rc.3');
+  const { fragment } = await shareInput(stale);
+  assert.deepEqual(
+    JSON.parse(inflateRawSync(Buffer.from(fragment.slice(4), 'base64url'))),
+    candidate
+  );
+
+  const snapshot = {
+    ...stale,
+    prerelease: 'snapshot',
+    targetId: head,
+    versionTags: 'invalid tag'
+  };
+  assert.equal(predict(wasm, snapshot).nextVersion, `0.4.0-snapshot.g${head}`);
+  const sharedSnapshot = await shareInput(snapshot);
+  const decoded = JSON.parse(
+    inflateRawSync(Buffer.from(sharedSnapshot.fragment.slice(4), 'base64url'))
+  );
+  for (const hidden of ['date', 'versionTags', 'candidateChanged']) {
+    assert.equal(Object.hasOwn(decoded, hidden), false);
+  }
+  assert.equal(decoded.targetId, head);
+});
+
 test('shared examples round-trip ordered messages, IDs, options and Unicode', async () => {
   const input = {
     ...base,
@@ -207,7 +267,6 @@ test('shared examples round-trip ordered messages, IDs, options and Unicode', as
     date: '2026-03-08',
     targetId: 'a'.repeat(40),
     versionTags: 'v2026.3.0',
-    candidateChanged: false,
     commits: [
       { id: 'beef', message: 'feat: 100% 🎶 #2\n\nBody' },
       { message: 'revert: beef' }

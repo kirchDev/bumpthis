@@ -3,7 +3,8 @@ import {
   maxCommits,
   readFragment,
   readImport,
-  shareInput
+  shareInput,
+  visibleVersionFields
 } from '../../../../dist/playground/share.js';
 import { playgroundExample as example } from '../../playground-example';
 
@@ -42,7 +43,7 @@ const forecast = shallowRef<(input: Input) => Preview>();
 const loadError = ref('');
 const linkError = ref('');
 const readingLink = ref(false);
-const channel = computed(() => input.value.prerelease.trim());
+const versionFields = computed(() => visibleVersionFields(input.value));
 
 const transfer = useTemplateRef<HTMLDialogElement>('transfer');
 const payload = useTemplateRef<HTMLTextAreaElement>('payload');
@@ -50,7 +51,8 @@ const importing = ref(false);
 const transferLabel = ref('');
 const transferText = ref('');
 const transferStatus = ref('');
-const gitLogCommand = "git log --format='%H%n%B%x00' <tag>..HEAD";
+const gitLogCommand =
+  'git --no-pager log --no-color --format=medium <tag>..HEAD';
 
 const current = computed<Input>(() => {
   const {
@@ -266,14 +268,14 @@ async function submitTransfer() {
             </datalist>
           </label>
           <label
-            v-if="input.versionScheme === 'calver' || channel === 'nightly'"
+            v-if="versionFields.date"
             class="block space-y-1.5 text-sm font-medium"
           >
             <span>UTC date</span>
             <UiInput v-model="input.date" type="date" />
           </label>
           <label
-            v-if="channel === 'snapshot' || channel === 'nightly'"
+            v-if="versionFields.targetId"
             class="block space-y-1.5 text-sm font-medium"
           >
             <span>Target commit ID</span>
@@ -285,13 +287,7 @@ async function submitTransfer() {
             />
           </label>
         </div>
-        <details
-          v-if="
-            input.versionScheme === 'calver' ||
-            (channel && channel !== 'snapshot')
-          "
-          class="space-y-2 text-sm"
-        >
+        <details v-if="versionFields.versionTags" class="space-y-2 text-sm">
           <summary class="cursor-pointer font-medium">
             Reachable version tags
           </summary>
@@ -308,7 +304,7 @@ async function submitTransfer() {
             spellcheck="false"
           />
           <label
-            v-if="channel && channel !== 'nightly' && channel !== 'snapshot'"
+            v-if="versionFields.candidateChanged"
             class="flex items-center gap-2"
           >
             <input
