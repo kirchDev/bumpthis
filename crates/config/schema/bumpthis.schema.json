@@ -434,7 +434,7 @@
       "type": "object"
     },
     "VersionScheme": {
-      "enum": ["semver", "calver"],
+      "enum": ["semver", "calver", "sequential"],
       "type": "string"
     }
   },

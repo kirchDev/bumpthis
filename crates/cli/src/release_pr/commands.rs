@@ -18,6 +18,8 @@ impl Commands {
         config: &Config,
         validate_version: impl Fn(&StableVersion) -> Result<(), Diagnostic>,
     ) -> Result<Self, Diagnostic> {
+        let component = config.components.values().next();
+        let scheme = crate::repository::version_scheme(config, component).implementation();
         let comments = discussion.comments().map_err(forge_error)?;
         let mut result = Self::default();
         let mut permissions = BTreeMap::new();
@@ -62,7 +64,7 @@ impl Commands {
                             "Ignored prerelease command because it requires a channel or off."
                         }
                     },
-                    "release-as" => match StableVersion::parse(value) {
+                    "release-as" => match scheme.parse_stable(value) {
                         Some(version) => match validate_version(&version) {
                             Ok(()) => {
                                 result.instructions.version = Some(version);

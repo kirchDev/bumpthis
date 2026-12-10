@@ -488,12 +488,30 @@ impl Prediction {
         let baseline = family
             .or(state.last_release.as_ref().map(|r| &r.version))
             .cloned();
-        let current = baseline.clone().unwrap_or_else(|| {
-            StableVersion::parse(state.current_version()).expect("validated release version")
-        });
         let scheme = crate::repository::version_scheme(config, component);
         let implementation = scheme.implementation();
+        let current = baseline.clone().unwrap_or_else(|| {
+            implementation
+                .parse_stable(state.current_version())
+                .expect("validated release version")
+        });
         let (report, overrides) = score_range(&state, config, component, &current, files)?;
+        let channel = build
+            .prerelease
+            .clone()
+            .or_else(|| overrides.channel.clone().map(BuildChannel::Candidate));
+        if let Some(channel) = channel
+            && !implementation.supports_prerelease(&channel)
+        {
+            return Err(Diagnostic::new(
+                "release.invalid_channel",
+                format!(
+                    "The '{}' version scheme does not support prereleases.",
+                    scheme.as_str()
+                ),
+                "Remove --prerelease or the configured prerelease instruction, or choose a version scheme that supports this channel.",
+            ));
+        }
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !implementation.compare(&forced.version, highest).is_gt()
         {

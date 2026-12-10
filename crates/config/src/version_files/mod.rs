@@ -20,6 +20,8 @@ pub use markers::{
 };
 mod npm;
 mod python;
+mod schemes;
+pub(crate) use schemes::validate_schemes;
 
 use bumpthis_core::{Diagnostic, Location};
 use bumpthis_core::{ReleaseVersion, StableVersion};

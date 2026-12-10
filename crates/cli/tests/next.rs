@@ -4,6 +4,106 @@ use std::fs;
 use support::Repo;
 
 #[test]
+fn sequential_first_release_starts_at_one() {
+    let repo = Repo::new();
+    repo.commit("chore: previous scheme");
+    repo.git(&["tag", "v2.3.4"]);
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-scheme = 'sequential'",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: first change");
+    let out = repo.run("next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "1 (patch)");
+    let explain = repo.run("explain", &[]);
+    assert!(explain.status.success(), "{explain:?}");
+    assert!(String::from_utf8_lossy(&explain.stdout).contains("Ignored tag v2.3.4"));
+}
+
+#[test]
+fn sequential_advances_the_highest_integer_once_for_pending_commits() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-scheme = 'sequential'",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("feat: release nine");
+    repo.git(&["tag", "v9"]);
+    repo.commit("fix: release ten");
+    repo.git(&["tag", "v10"]);
+    repo.commit("chore: no effective bump");
+    let out = repo.run("next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim_end(),
+        "No release pending."
+    );
+    repo.commit("fix: correct search");
+    repo.commit("feat: add filters");
+    repo.commit("feat!: replace the dashboard");
+    let out = repo.run("next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim_end(),
+        "11 (major)"
+    );
+}
+
+#[test]
+fn sequential_validates_initial_versions_and_uses_the_configured_integer() {
+    let repo = Repo::new();
+    repo.commit("fix: first change");
+    let path = repo.0.join("bumpthis.toml");
+    fs::write(
+        &path,
+        "version-scheme = 'sequential'\ninitial-version = '118'",
+    )
+    .unwrap();
+    let out = repo.run("next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim_end(),
+        "118 (patch)"
+    );
+    fs::write(
+        &path,
+        "version-scheme = 'sequential'\ninitial-version = '1.2.3'",
+    )
+    .unwrap();
+    let out = repo.run("next", &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("initial-version"));
+}
+
+#[test]
+fn sequential_rejects_an_incompatible_version_file_updater() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-scheme = 'sequential'",
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("package.json"),
+        r#"{"name":"widget","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: first change");
+    let out = repo.run("next", &[]);
+    assert!(!out.status.success(), "{out:?}");
+    let diagnostic = String::from_utf8_lossy(&out.stderr);
+    assert!(diagnostic.contains("config.invalid_setting"), "{out:?}");
+    assert!(diagnostic.contains("package.json"), "{out:?}");
+    assert!(diagnostic.contains("sequential"), "{out:?}");
+}
+
+#[test]
 fn predicts_the_version_from_commits_after_the_release_tag() {
     for (tag, message, expected) in [
         ("v1.3.2", "feat: add search", "1.4.0 (minor)"),

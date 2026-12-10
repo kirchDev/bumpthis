@@ -100,7 +100,8 @@ fn section_header<'a>(
     if !names.iter().any(|n| n == name) {
         return None;
     }
-    let version = ReleaseVersion::parse(version)?;
+    let scheme = crate::repository::version_scheme(config, config.components.get(name));
+    let version = scheme.implementation().parse_release(version)?;
     let date = bumpthis_config::changelog::read_date(date, config.changelog_date_format(name))?;
     date.parse::<UtcDate>().ok()?;
     Some((name, version, date))
@@ -282,7 +283,7 @@ fn publications(
         let implementation = scheme.implementation();
         let template = component.map_or(&config.tag_template, |c| &c.tag_template);
         let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
-        let stable = bumpthis_git::StableVersion::parse(section.version.as_str());
+        let stable = implementation.parse_stable(section.version.as_str());
         let newer = match &stable {
             Some(version) => {
                 bumpthis_git::newer_releases_for_scheme(root, &format, version, scheme)?
@@ -291,6 +292,7 @@ fn publications(
         };
         let major_tag = if component.map_or(config.major_tag, |c| c.major_tag)
             && let Some(stable) = &stable
+            && implementation.major_identifier(stable) != stable.as_str()
             && !newer.iter().any(|other| {
                 implementation.major_identifier(other) == implementation.major_identifier(stable)
             }) {
@@ -303,7 +305,11 @@ fn publications(
                 let other_format =
                     TagFormat::for_component(Some(other), Some(&settings.tag_template))?;
                 if let Some(text) = other_format.version_text(&alias)
-                    && (ReleaseVersion::parse(text).is_some()
+                    && (settings
+                        .version_scheme
+                        .implementation()
+                        .parse_release(text)
+                        .is_some()
                         || (settings.major_tag
                             && !text.is_empty()
                             && text.bytes().all(|b| b.is_ascii_digit())))

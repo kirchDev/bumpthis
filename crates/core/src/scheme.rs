@@ -1,6 +1,10 @@
 //! Built-in version schemes operate on release decisions and caller-supplied context.
 
-use crate::{Bump, CandidateChannel, StableVersion, UtcDate, VersionStage};
+mod sequential;
+
+use crate::{
+    BuildChannel, Bump, CandidateChannel, ReleaseVersion, StableVersion, UtcDate, VersionStage,
+};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -11,13 +15,23 @@ pub enum VersionScheme {
     #[default]
     SemVer,
     CalVer,
+    Sequential,
 }
 
 impl VersionScheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SemVer => "semver",
+            Self::CalVer => "calver",
+            Self::Sequential => "sequential",
+        }
+    }
+
     pub fn implementation(self) -> &'static dyn ReleaseScheme {
         match self {
             Self::SemVer => &SemVer,
             Self::CalVer => &CalVer,
+            Self::Sequential => &sequential::Sequential,
         }
     }
 }
@@ -48,6 +62,30 @@ pub enum Prerelease<'a> {
 
 /// A built-in scheme's arithmetic, precedence and version text.
 pub trait ReleaseScheme: sealed::Sealed {
+    fn parse_stable(&self, text: &str) -> Option<StableVersion> {
+        StableVersion::parse(text)
+    }
+
+    fn parse_release(&self, text: &str) -> Option<ReleaseVersion> {
+        ReleaseVersion::parse(text)
+    }
+
+    fn default_initial(&self) -> &'static str {
+        "0.1.0"
+    }
+
+    fn unreleased_version(&self) -> &'static str {
+        "0.0.0"
+    }
+
+    fn supports_prerelease(&self, _channel: &BuildChannel) -> bool {
+        true
+    }
+
+    fn explains_incompatible_tags(&self) -> bool {
+        false
+    }
+
     /// Does a nonempty stable release decision need a date?
     fn needs_date(&self) -> bool {
         false

@@ -4,7 +4,7 @@ use crate::dry_run::{Plan, State};
 use crate::{release_pr::forge_error, repository::component_history};
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{ObjectId, ReleasePulls, ReleasedItem};
-use bumpthis_git::{StableVersion, TagFormat, read_release_state_for_scheme};
+use bumpthis_git::{TagFormat, read_release_state_for_scheme};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) enum Mode<'a> {
@@ -97,7 +97,10 @@ pub(super) fn run(
                 }
             }
         }
-        let current = StableVersion::parse(state.current_version()).expect("validated version");
+        let current = crate::repository::version_scheme(&config, component)
+            .implementation()
+            .parse_stable(state.current_version())
+            .expect("validated version");
         let (report, _) =
             crate::prediction::score_range(&state, &config, component, &current, &change_files)?;
         for change in report.release_commits() {
