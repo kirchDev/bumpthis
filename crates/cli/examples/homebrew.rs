@@ -169,13 +169,12 @@ fn checked(output: Output, action: &str) -> Result<Vec<u8>, Box<dyn Error>> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::{fs, os::unix::fs::symlink};
 
     use super::*;
 
     fn tap_fixture() -> tempfile::TempDir {
         let fixture = tempfile::tempdir().unwrap();
-        let gh = fixture.path().join("gh");
         let formula: String = ARCHIVES
             .iter()
             .map(|archive| {
@@ -190,8 +189,12 @@ mod tests {
             json!({"sha": "old-blob", "content": STANDARD.encode(formula)}).to_string(),
         )
         .unwrap();
-        fs::write(&gh, include_str!("homebrew/gh.sh")).unwrap();
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        // Keep the script read-only during setup and let it find data next to the symlink.
+        symlink(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/examples/homebrew/gh.sh"),
+            fixture.path().join("gh"),
+        )
+        .unwrap();
         fixture
     }
 
