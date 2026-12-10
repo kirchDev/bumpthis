@@ -503,63 +503,58 @@ async function submitTransfer() {
             <UiCard
               v-for="(commit, index) in input.commits"
               :key="index"
-              class="grid items-start gap-3 rounded-md bg-muted/30 p-3 shadow-none sm:grid-cols-[minmax(0,1fr)_9rem]"
+              class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 rounded-md bg-muted/30 p-3 text-sm shadow-none sm:grid-cols-[minmax(0,1fr)_9rem_auto]"
             >
-              <div class="grid min-w-0 gap-2 text-sm">
-                <div class="flex items-end justify-between gap-2">
-                  <label
-                    :for="`commit-message-${index + 1}`"
-                    class="font-medium"
-                  >
-                    Commit {{ index + 1 }}
-                  </label>
-                  <UiTooltip>
-                    <UiTooltipTrigger as-child>
-                      <UiButton
-                        :id="`delete-commit-${index + 1}`"
-                        :aria-label="`Delete commit ${index + 1}`"
-                        variant="outline"
-                        size="icon-sm"
-                        @click="deleteCommits(index, 1)"
-                      >
-                        <Icon
-                          name="lucide:trash-2"
-                          class="size-4"
-                          aria-hidden="true"
-                        />
-                      </UiButton>
-                    </UiTooltipTrigger>
-                    <UiTooltipContent
-                      >Delete commit {{ index + 1 }}</UiTooltipContent
-                    >
-                  </UiTooltip>
-                </div>
-                <UiTextarea
-                  :id="`commit-message-${index + 1}`"
-                  v-model="commit.message"
-                  class="resize-y font-mono"
-                  rows="2"
-                  spellcheck="false"
-                />
-              </div>
-              <div class="grid gap-2 text-sm">
-                <label
-                  :for="`commit-id-${index + 1}`"
-                  class="font-medium sm:flex sm:min-h-8 sm:items-end sm:gap-1"
+              <label
+                :for="`commit-message-${index + 1}`"
+                class="col-span-full font-medium sm:col-span-1 sm:col-start-1 sm:row-start-1"
+              >
+                Commit {{ index + 1 }}
+              </label>
+              <UiTextarea
+                :id="`commit-message-${index + 1}`"
+                v-model="commit.message"
+                class="col-span-full resize-y font-mono sm:col-span-1 sm:col-start-1 sm:row-start-2"
+                rows="2"
+                spellcheck="false"
+              />
+              <label
+                :for="`commit-id-${index + 1}`"
+                class="col-span-full font-medium sm:col-span-1 sm:col-start-2 sm:row-start-1"
+              >
+                ID
+                <span class="font-normal text-muted-foreground"
+                  >(optional)</span
                 >
-                  ID
-                  <span class="font-normal text-muted-foreground"
-                    >(optional)</span
+              </label>
+              <UiInput
+                :id="`commit-id-${index + 1}`"
+                v-model="commit.id"
+                class="font-mono sm:col-start-2 sm:row-start-2"
+                placeholder="e.g. abc1234"
+                spellcheck="false"
+              />
+              <UiTooltip>
+                <UiTooltipTrigger as-child>
+                  <UiButton
+                    :id="`delete-commit-${index + 1}`"
+                    :aria-label="`Delete commit ${index + 1}`"
+                    variant="outline"
+                    size="icon"
+                    class="sm:col-start-3 sm:row-start-2"
+                    @click="deleteCommits(index, 1)"
                   >
-                </label>
-                <UiInput
-                  :id="`commit-id-${index + 1}`"
-                  v-model="commit.id"
-                  class="font-mono"
-                  placeholder="e.g. abc1234"
-                  spellcheck="false"
-                />
-              </div>
+                    <Icon
+                      name="lucide:trash-2"
+                      class="size-4"
+                      aria-hidden="true"
+                    />
+                  </UiButton>
+                </UiTooltipTrigger>
+                <UiTooltipContent
+                  >Delete commit {{ index + 1 }}</UiTooltipContent
+                >
+              </UiTooltip>
             </UiCard>
           </div>
         </div>
