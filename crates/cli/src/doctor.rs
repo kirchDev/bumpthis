@@ -82,19 +82,27 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         .config
         .components
         .iter()
-        .map(|(name, c)| TagFormat::for_component(Some(name), Some(&c.tag_template)))
+        .map(|(name, c)| {
+            TagFormat::for_component(Some(name), Some(&c.tag_template))
+                .map(|format| (format, preview.config.release_scheme(Some(c))))
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    formats.push(TagFormat::for_component(
-        None,
-        Some(&preview.config.tag_template),
-    )?);
+    formats.push((
+        TagFormat::for_component(None, Some(&preview.config.tag_template))?,
+        preview.config.release_scheme(None),
+    ));
     for tag in reachable_tags(&args.path)? {
         let major_alias = component.map_or(preview.config.major_tag, |c| c.major_tag)
             && format
                 .version_text(&tag)
                 .is_some_and(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
         if !major_alias
-            && !formats.iter().any(|f| f.version(&tag).is_some())
+            && !formats.iter().any(|(format, scheme)| {
+                format
+                    .version_text(&tag)
+                    .and_then(|v| scheme.parse_stable(v))
+                    .is_some()
+            })
             && let Some(finding) = format.unexpected_tag(&tag)
         {
             report.findings.push(finding);

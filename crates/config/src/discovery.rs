@@ -581,6 +581,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
                 path: directory.into(),
                 tag_template: String::new(),
                 version_scheme: config.version_scheme,
+                calver_pattern: config.calver_pattern.unwrap_or_default(),
                 rules: None,
             });
         if component.path != directory {

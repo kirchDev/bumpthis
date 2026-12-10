@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 pub(super) const STABLE_VERSION: &str =
     r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$";
+pub(super) const CALVER_PATTERN: &str =
+    r"^(YYYY|YY)(\.(0?M(\.0?D)?|0?W))?(\.(MINOR(\.MICRO)?|MICRO))?$";
 
 pub(super) fn maintenance_range_pattern() -> String {
     let version = STABLE_VERSION.trim_matches(['^', '$']);
@@ -62,6 +64,14 @@ fn schema_and_loader_agree_on_configuration_structure() {
         (
             true,
             json!({"components":{"api":{"tag-template":"v{version}-api"}}}),
+        ),
+        (
+            true,
+            json!({"version-scheme":"calver","calver-pattern":"YY.0W","components":{"api":{"calver-pattern":"YYYY.0M.0D.MINOR.MICRO"}}}),
+        ),
+        (
+            false,
+            json!({"version-scheme":"calver","calver-pattern":"YY.M.W"}),
         ),
         (
             true,

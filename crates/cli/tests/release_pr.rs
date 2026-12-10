@@ -83,6 +83,77 @@ mod lifecycle {
     }
 
     #[test]
+    fn calendar_release_checks_manifest_compatibility_before_writing() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-scheme = 'calver'\ncalver-pattern = 'YY.0M'\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("Cargo.toml"),
+            "[package]\nname = 'service'\nversion = '0.1.0'\n",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        let before = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--json"]);
+        assert!(!out.status.success(), "{out:?}");
+        let json = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            json.contains("Cargo.toml") && json.contains("26.02"),
+            "{out:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
+    #[test]
+    fn calendar_release_writes_and_tags_the_target_commit_period() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-scheme = 'calver'\ncalver-pattern = 'YY.0M'\nversion-files = [{ path = 'VERSION', updater = 'plain' }]\n",
+        )
+        .unwrap();
+        fs::write(repo.0.join("VERSION"), "25.12\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.git_with_env(
+            &["commit", "-qm", "feat: ship the service"],
+            &[("GIT_COMMITTER_DATE", "2026-04-01T22:00:00Z")],
+        );
+        repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let out = forge::cli(&repo)
+            .current_dir(&repo.0)
+            .args([
+                "release-pr",
+                "--project",
+                "org/repo",
+                "--target",
+                "main",
+                "--direct",
+                "--write",
+            ])
+            .env("PATH", &path)
+            .env("GITHUB_TOKEN", "fixture")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(repo.git(&["show", "main:VERSION"]), "26.04");
+        assert_eq!(
+            repo.git(&["rev-parse", "v26.04^{}"]),
+            repo.git(&["rev-parse", "main"])
+        );
+        assert!(
+            repo.git(&["show", "main:CHANGELOG.md"])
+                .starts_with("# 26.04 (")
+        );
+    }
+
+    #[test]
     fn dry_run_previews_the_managed_files_without_creating_a_branch() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(

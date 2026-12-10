@@ -3,11 +3,15 @@
 use crate::{Bump, ReleaseScheme, VersionScheme, VersionStage};
 use std::{cmp::Ordering, fmt};
 
-/// A stable SemVer version, preserving build metadata and arbitrary-length numbers.
+/// A stable release version, preserving its spelling and arbitrary-length numbers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StableVersion(String);
 
 impl StableVersion {
+    pub(crate) fn calendar(text: String) -> Self {
+        Self(text)
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let (core, build) = text
             .split_once('+')
@@ -39,6 +43,7 @@ impl StableVersion {
                 .next()
                 .unwrap()
                 .split('.')
+                .map(|n| n.trim_start_matches('0'))
                 .map(|n| (n.len(), n))
         }
         numbers(&self.0).cmp(numbers(&other.0))
@@ -63,7 +68,7 @@ impl StableVersion {
         };
         let core = self.0.split('+').next().unwrap();
         let mut parts: Vec<_> = core.split('.').collect();
-        let number = parts[field];
+        let number = *parts.get(field)?;
         let next = increment(number);
         parts[field] = &next;
         parts[field + 1..].fill("0");

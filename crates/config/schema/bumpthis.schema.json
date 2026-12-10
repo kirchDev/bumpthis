@@ -22,6 +22,11 @@
           "description": "Use a minor bump for breaking changes below version 1.0.0.",
           "type": ["boolean", "null"]
         },
+        "calver-pattern": {
+          "description": "Override the inherited CalVer pattern for this component.\nYYYY or YY, then optional M or 0M with optional D or 0D, or W or 0W,\nthen optional MINOR, MICRO, or MINOR.MICRO. Example: YYYY.0M.0D.MICRO.",
+          "pattern": "^(YYYY|YY)(\\.(0?M(\\.0?D)?|0?W))?(\\.(MINOR(\\.MICRO)?|MICRO))?$",
+          "type": ["string", "null"]
+        },
         "changelog-authors": {
           "description": "Credit the commit author in changelog entries.",
           "type": ["boolean", "null"]
@@ -468,6 +473,11 @@
     "bump-dependents": {
       "description": "Release dependent components when an internal dependency changes.",
       "type": "boolean"
+    },
+    "calver-pattern": {
+      "description": "CalVer fields: YYYY (full year) or YY (year minus 2000), optional M or 0M (month)\nwith optional D or 0D (day), or W or 0W (ISO week and week-year). A leading 0\npads the field to two digits. Optional MINOR and MICRO counters follow the date.\nExamples: YYYY.M.MICRO (default), YY.0M, YYYY.0M.0D, YY.0W.MINOR.MICRO.",
+      "pattern": "^(YYYY|YY)(\\.(0?M(\\.0?D)?|0?W))?(\\.(MINOR(\\.MICRO)?|MICRO))?$",
+      "type": ["string", "null"]
     },
     "changelog-aggregation": {
       "anyOf": [

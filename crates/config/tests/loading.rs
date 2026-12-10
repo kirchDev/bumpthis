@@ -60,6 +60,92 @@ fn missing_file_uses_defaults() {
 }
 
 #[test]
+fn calendar_patterns_inherit_by_scheme_and_compare_effective_defaults() {
+    let repo = Repository::new();
+    let path = repo.0.join("bumpthis.toml");
+    fs::write(
+        &path,
+        r#"
+version-scheme = "calver"
+calver-pattern = "YY.0M"
+[linked-groups]
+calendar = ["api", "web"]
+[components.api]
+[components.web]
+calver-pattern = "YY.0M"
+[components.sdk]
+version-scheme = "semver"
+[components.cli]
+calver-pattern = "YYYY.0W"
+"#,
+    )
+    .unwrap();
+    let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
+    assert_eq!(config.components["api"].calver_pattern.to_string(), "YY.0M");
+    assert_eq!(
+        config.components["cli"].calver_pattern.to_string(),
+        "YYYY.0W"
+    );
+    let sdk = &config.components["sdk"];
+    assert!(
+        config
+            .release_scheme(Some(sdk))
+            .parse_stable("26.04")
+            .is_none()
+    );
+    fs::write(
+        &path,
+        r#"
+version-scheme = "calver"
+[version-families]
+calendar = ["api", "web"]
+[components.api]
+[components.web]
+calver-pattern = "YYYY.M.MICRO"
+"#,
+    )
+    .unwrap();
+    assert!(bumpthis_config::load_preview(&repo.0).is_ok());
+    let config = fs::read_to_string(&path)
+        .unwrap()
+        .replace("YYYY.M.MICRO", "YY.0M");
+    fs::write(&path, config).unwrap();
+    let err = bumpthis_config::load_preview(&repo.0).err().unwrap();
+    assert_eq!(err.code, "config.invalid_linked_group");
+}
+
+#[test]
+fn calendar_pattern_errors_name_the_setting_and_pattern() {
+    let repo = Repository::new();
+    for (scheme, pattern, reason) in [
+        (
+            "calver",
+            "YYYY.D.W",
+            "month with optional day or an ISO week",
+        ),
+        ("semver", "YY.0M", "requires version-scheme"),
+    ] {
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                "[components.api]\nversion-scheme = '{scheme}'\ncalver-pattern = '{pattern}'\n"
+            ),
+        )
+        .unwrap();
+        let err = bumpthis_config::load_preview(&repo.0).err().unwrap();
+        assert_eq!(err.code, "config.invalid_calver_pattern");
+        assert!(
+            err.message.contains("components.api.calver-pattern"),
+            "{err:?}"
+        );
+        assert!(
+            err.message.contains(pattern) && err.message.contains(reason),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
 fn the_three_formats_configure_the_same_release() {
     use bumpthis_core::{Bump, VersionStage, bump, parse};
     for (name, contents) in [

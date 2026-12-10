@@ -4,7 +4,7 @@ mod overrides;
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{
     BuildChannel, Bump, BumpReport, Diagnostic, Location, Prerelease, ReleaseContext,
-    ReleaseScheme, UtcDate, VersionScheme,
+    ReleaseScheme, ReleaseVersionError, UtcDate, VersionScheme,
 };
 use bumpthis_git::{
     ReleaseState, StableVersion, TagFormat, VersionLine, read_release_state_for_scheme,
@@ -127,6 +127,11 @@ pub fn selected_prediction(
     let mut prediction = Prediction::from_state(state, config, component, build, None, &files)?;
     prediction.check_api_minimum(&args.path, config, component, build)?;
     prediction.select_build(&args.path, build, None)?;
+    prediction.check_stable_tag(
+        &args.path,
+        config,
+        component.map_or(".", |c| c.name.as_str()),
+    )?;
     Ok(prediction)
 }
 
@@ -210,7 +215,7 @@ pub(crate) fn finish_predictions(
             let prediction = predictions.get_mut(name).expect("known dependent");
             prediction.bump = Bump::Patch;
             prediction.version = predict_version(
-                prediction.scheme.implementation(),
+                prediction.release_scheme(),
                 Bump::Patch,
                 prediction.baseline.as_ref(),
                 config.initial_version_for(config.components.get(name)),
@@ -254,6 +259,9 @@ pub(crate) fn finish_predictions(
     {
         prediction.select_build(path, build, upstream.get(name))?;
     }
+    for (name, prediction) in predictions.iter() {
+        prediction.check_stable_tag(path, config, name)?;
+    }
     for (name, inputs) in &config.dependencies {
         let updated = inputs
             .iter()
@@ -267,6 +275,35 @@ pub(crate) fn finish_predictions(
         if let Some(prediction) = predictions.get_mut(name) {
             prediction.updated_dependencies = updated;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_calendar_tag(
+    path: &Path,
+    config: &Config,
+    name: &str,
+    version: &StableVersion,
+) -> Result<(), Diagnostic> {
+    let component = config.components.get(name);
+    let pattern = component.map_or_else(
+        || config.calver_pattern.unwrap_or_default(),
+        |c| c.calver_pattern,
+    );
+    if pattern.has_counter()
+        || crate::repository::version_scheme(config, component) != VersionScheme::CalVer
+    {
+        return Ok(());
+    }
+    let template = component.map_or(&config.tag_template, |c| &c.tag_template);
+    let tag =
+        TagFormat::for_component(component.map(|_| name), Some(template))?.tag(version.as_str());
+    if bumpthis_git::tag_exists(path, &tag)? {
+        return Err(Diagnostic::new(
+            "release.calver_tag_occupied",
+            format!("CalVer version {version} for period {version} would reuse tag '{tag}'."),
+            "Wait for the next period or add a counter to calver-pattern.",
+        ));
     }
     Ok(())
 }
@@ -326,7 +363,8 @@ pub struct Prediction {
     pub bump: Bump,
     pub report: BumpReport<String>,
     pub version: Option<StableVersion>,
-    pub(crate) scheme: VersionScheme,
+    scheme: VersionScheme,
+    calver_pattern: bumpthis_core::CalVerPattern,
     candidate: Option<SelectedBuild>,
 }
 
@@ -343,7 +381,14 @@ pub(crate) fn predict_version(
     }
     scheme
         .next_release(bump, baseline, initial, context)
-        .map_err(|_| missing_target_date())
+        .map_err(|err| match err {
+            ReleaseVersionError::MissingDate => missing_target_date(),
+            ReleaseVersionError::ShortYear(date) => Diagnostic::new(
+                "release.invalid_date",
+                format!("The UTC date {date} has an effective year before 2000 for the YY token."),
+                "Use YYYY or supply a UTC date in a year or ISO week-year of 2000 or later.",
+            ),
+        })
 }
 
 fn target_date(state: &ReleaseState, date: Option<UtcDate>) -> Result<UtcDate, Diagnostic> {
@@ -446,6 +491,19 @@ pub fn score_range(
 }
 
 impl Prediction {
+    pub(crate) fn release_scheme(&self) -> &dyn ReleaseScheme {
+        self.scheme.with_pattern(&self.calver_pattern)
+    }
+
+    fn check_stable_tag(&self, path: &Path, config: &Config, name: &str) -> Result<(), Diagnostic> {
+        if self.candidate.is_none()
+            && let Some(version) = &self.version
+        {
+            check_calendar_tag(path, config, name, version)?;
+        }
+        Ok(())
+    }
+
     fn check_api_minimum(
         &mut self,
         path: &Path,
@@ -461,7 +519,7 @@ impl Prediction {
                 }
                 self.bump = evidence.required;
                 self.version = predict_version(
-                    self.scheme.implementation(),
+                    self.release_scheme(),
                     self.bump,
                     self.baseline.as_ref(),
                     config.initial_version_for(component),
@@ -488,11 +546,11 @@ impl Prediction {
         let baseline = family
             .or(state.last_release.as_ref().map(|r| &r.version))
             .cloned();
-        let current = baseline.clone().unwrap_or_else(|| {
-            StableVersion::parse(state.current_version()).expect("validated release version")
-        });
+        let current = baseline
+            .clone()
+            .unwrap_or_else(|| StableVersion::parse("0.0.0").unwrap());
         let scheme = crate::repository::version_scheme(config, component);
-        let implementation = scheme.implementation();
+        let implementation = config.release_scheme(component);
         let (report, overrides) = score_range(&state, config, component, &current, files)?;
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !implementation.compare(&forced.version, highest).is_gt()
@@ -559,6 +617,10 @@ impl Prediction {
             report,
             version,
             scheme,
+            calver_pattern: component.map_or_else(
+                || config.calver_pattern.unwrap_or_default(),
+                |component| component.calver_pattern,
+            ),
         })
     }
 
@@ -614,7 +676,7 @@ impl Prediction {
             self.version.as_ref(),
             &self.state,
             &self.state.version_tags,
-            self.scheme.implementation(),
+            self.release_scheme(),
         )?;
         Ok(())
     }
@@ -630,13 +692,13 @@ impl Prediction {
             .or_else(|| {
                 self.version
                     .as_ref()
-                    .map(|version| self.scheme.implementation().version_text(version))
+                    .map(|version| self.release_scheme().version_text(version))
             })
     }
 
     pub fn check_line(&self, line: Option<&VersionLine>) -> Result<(), Diagnostic> {
         if let (Some(line), Some(next)) = (line, &self.version)
-            && !line.contains_with(next, self.scheme.implementation())
+            && !line.contains_with(next, self.release_scheme())
         {
             let deciding = self
                 .report

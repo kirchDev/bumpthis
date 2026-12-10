@@ -304,8 +304,8 @@ pub(crate) fn reconcile(
     };
     crate::dry_run::Plan::capabilities(client.as_ref(), required, preview.as_deref_mut())?;
     let remote = client.git_remote().map_err(forge_error)?;
-    let date = match args.date {
-        Some(date) => date,
+    let date = match &args.date {
+        Some(date) => date.clone(),
         None => today()?,
     };
     let title = format!("chore: release {}", base.as_str());
@@ -428,7 +428,7 @@ pub(crate) fn reconcile(
                 &snapshot,
                 config,
                 base.as_str(),
-                &date,
+                args.date.as_deref(),
                 args.prerelease.as_ref(),
                 &commands,
                 preview.as_deref_mut(),
