@@ -4,6 +4,11 @@ use serde_json::{Value, json};
 pub(super) const STABLE_VERSION: &str =
     r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$";
 
+pub(super) fn configured_version_pattern() -> String {
+    let semver = STABLE_VERSION.trim_matches(['^', '$']);
+    format!(r"^({semver}|(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){{3}})$")
+}
+
 pub(super) fn maintenance_range_pattern() -> String {
     let version = STABLE_VERSION.trim_matches(['^', '$']);
     format!(r"^\s*\[\s*{version}\s*,\s*{version}\s*\)\s*$")

@@ -325,7 +325,8 @@ pub(super) fn edits(
         let Some(text) = prediction.version_text() else {
             continue;
         };
-        let version = ReleaseVersion::parse(text).expect("stable or numbered candidate");
+        let version = ReleaseVersion::parse_for_scheme(text, prediction.scheme.implementation())
+            .expect("stable or numbered candidate");
         let path = &files[&name];
         versions.insert(name.clone(), version.clone());
         let date = prediction.note_date.as_deref().unwrap_or(date);
@@ -374,7 +375,11 @@ fn require_published_changeset_release(
     let Some((version, line)) = latest_heading(root, revision, path, config, name)? else {
         return Ok(());
     };
-    let Some(stable) = StableVersion::parse(version.as_str()) else {
+    let Some(stable) = prediction
+        .scheme
+        .implementation()
+        .parse_stable(version.as_str())
+    else {
         return Ok(());
     };
     if prediction.state.last_release.as_ref().is_some_and(|last| {
@@ -448,7 +453,10 @@ fn latest_section(
         } else {
             Some(label)
         };
-        let Some(version) = label.and_then(ReleaseVersion::parse) else {
+        let scheme = crate::repository::version_scheme(config, config.components.get(name));
+        let Some(version) =
+            label.and_then(|text| ReleaseVersion::parse_for_scheme(text, scheme.implementation()))
+        else {
             continue;
         };
         if bumpthis_config::changelog::read_date(date, config.changelog_date_format(name)).is_none()
@@ -489,7 +497,7 @@ fn require_stable_request(
             .state
             .version_tags
             .iter()
-            .filter_map(|(v, _)| ReleaseVersion::parse(v)?.candidate_base())
+            .filter_map(|(v, _)| ReleaseVersion::parse_for_scheme(v, scheme)?.candidate_base())
             .any(|base| pending(&base))
     {
         return Err(Diagnostic::new(
@@ -571,7 +579,11 @@ pub(crate) fn release_edits(
                     component.map(|_| name.as_str()),
                     Some(template),
                 )?;
-                if !tags.iter().any(|tag| format.version(tag).is_some()) {
+                let scheme = crate::repository::version_scheme(config, component);
+                if !tags
+                    .iter()
+                    .any(|tag| format.version_for_scheme(tag, scheme).is_some())
+                {
                     pending = true;
                     break;
                 }

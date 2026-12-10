@@ -488,12 +488,17 @@ impl Prediction {
         let baseline = family
             .or(state.last_release.as_ref().map(|r| &r.version))
             .cloned();
-        let current = baseline.clone().unwrap_or_else(|| {
-            StableVersion::parse(state.current_version()).expect("validated release version")
-        });
+        let current = baseline
+            .clone()
+            .unwrap_or_else(|| StableVersion::parse("0.0.0").unwrap());
         let scheme = crate::repository::version_scheme(config, component);
         let implementation = scheme.implementation();
         let (report, overrides) = score_range(&state, config, component, &current, files)?;
+        if let Some(channel) = &build.prerelease {
+            implementation.validate_prerelease(channel)?;
+        } else if let Some(channel) = &overrides.channel {
+            implementation.validate_prerelease(&BuildChannel::Candidate(channel.clone()))?;
+        }
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !implementation.compare(&forced.version, highest).is_gt()
         {
@@ -507,6 +512,7 @@ impl Prediction {
             ));
         }
         let (version, bump) = if let Some(forced) = &overrides.forced {
+            implementation.validate_release_as(&forced.version, baseline.as_ref())?;
             (
                 Some(forced.version.clone()),
                 implementation.bump_to(&current, &forced.version),

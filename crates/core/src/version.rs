@@ -3,7 +3,7 @@
 use crate::{Bump, ReleaseScheme, VersionScheme, VersionStage};
 use std::{cmp::Ordering, fmt};
 
-/// A stable SemVer version, preserving build metadata and arbitrary-length numbers.
+/// A stable version validated by its scheme. `parse` keeps the SemVer format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StableVersion(String);
 
@@ -17,14 +17,16 @@ impl StableVersion {
         {
             return None;
         }
-        let numbers = core.split('.');
-        (numbers.clone().count() == 3
-            && numbers.into_iter().all(|n| {
-                !n.is_empty()
-                    && n.bytes().all(|b| b.is_ascii_digit())
-                    && (n == "0" || !n.starts_with('0'))
-            }))
-        .then(|| Self(text.to_owned()))
+        numeric_fields(core, 3).then(|| Self(text.to_owned()))
+    }
+
+    pub(crate) fn parse_four_part(text: &str) -> Option<Self> {
+        numeric_fields(text, 4).then(|| Self(text.to_owned()))
+    }
+
+    /// Parse a stable version in a record shared by the built-in schemes.
+    pub fn parse_any(text: &str) -> Option<Self> {
+        Self::parse(text).or_else(|| Self::parse_four_part(text))
     }
 
     /// Compare versions ignoring build metadata.
@@ -81,6 +83,16 @@ impl StableVersion {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+fn numeric_fields(text: &str, count: usize) -> bool {
+    let fields = text.split('.');
+    fields.clone().count() == count
+        && fields.into_iter().all(|field| {
+            !field.is_empty()
+                && field.bytes().all(|b| b.is_ascii_digit())
+                && (field == "0" || !field.starts_with('0'))
+        })
 }
 
 impl AsRef<str> for StableVersion {

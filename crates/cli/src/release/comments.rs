@@ -97,7 +97,10 @@ pub(super) fn run(
                 }
             }
         }
-        let current = StableVersion::parse(state.current_version()).expect("validated version");
+        let current = state.last_release.as_ref().map_or_else(
+            || StableVersion::parse("0.0.0").unwrap(),
+            |release| release.version.clone(),
+        );
         let (report, _) =
             crate::prediction::score_range(&state, &config, component, &current, &change_files)?;
         for change in report.release_commits() {

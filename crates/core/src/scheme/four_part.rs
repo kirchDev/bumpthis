@@ -1,0 +1,63 @@
+use super::{MissingReleaseDate, ReleaseContext, ReleaseScheme, sealed};
+use crate::{BuildChannel, Bump, Diagnostic, StableVersion, version::increment};
+
+pub(super) struct FourPart;
+impl sealed::Sealed for FourPart {}
+
+fn split(version: &StableVersion) -> (&str, &str) {
+    version.as_str().rsplit_once('.').unwrap()
+}
+
+impl ReleaseScheme for FourPart {
+    fn parse_stable(&self, text: &str) -> Option<StableVersion> {
+        StableVersion::parse_four_part(text)
+    }
+
+    fn initial_version(&self) -> &'static str {
+        "0.1.0.1"
+    }
+
+    fn next_release(
+        &self,
+        bump: Bump,
+        baseline: Option<&StableVersion>,
+        initial: &StableVersion,
+        _context: ReleaseContext<'_>,
+    ) -> Result<Option<StableVersion>, MissingReleaseDate> {
+        if bump == Bump::None {
+            return Ok(None);
+        }
+        let Some(baseline) = baseline else {
+            return Ok(Some(initial.clone()));
+        };
+        let (base, revision) = split(baseline);
+        let base = StableVersion::parse(base).unwrap().bumped(bump).unwrap();
+        Ok(self.parse_stable(&format!("{base}.{}", increment(revision))))
+    }
+
+    fn validate_prerelease(&self, _channel: &BuildChannel) -> Result<(), Diagnostic> {
+        Err(Diagnostic::new(
+            "release.unsupported_prerelease",
+            "The four-part version scheme does not support prereleases.",
+            "Remove --prerelease or turn off the prerelease release instruction.",
+        ))
+    }
+
+    fn validate_release_as(
+        &self,
+        version: &StableVersion,
+        baseline: Option<&StableVersion>,
+    ) -> Result<(), Diagnostic> {
+        if let Some(baseline) = baseline {
+            let revision = increment(split(baseline).1);
+            if split(version).1 != revision {
+                return Err(Diagnostic::new(
+                    "release.invalid_override",
+                    format!("Release-As {version} must increment the fourth part of {baseline}."),
+                    format!("Set the fourth part to {revision}."),
+                ));
+            }
+        }
+        Ok(())
+    }
+}

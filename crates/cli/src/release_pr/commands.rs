@@ -62,7 +62,7 @@ impl Commands {
                             "Ignored prerelease command because it requires a channel or off."
                         }
                     },
-                    "release-as" => match StableVersion::parse(value) {
+                    "release-as" => match StableVersion::parse_any(value) {
                         Some(version) => match validate_version(&version) {
                             Ok(()) => {
                                 result.instructions.version = Some(version);

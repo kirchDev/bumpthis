@@ -182,6 +182,8 @@ pub struct ReleaseState {
     pub target: Option<BuildTarget>,
     /// Versions and peeled commit IDs in the reachable tag namespace.
     pub version_tags: Vec<(String, String)>,
+    /// Reachable tags in the component's namespace with a different version scheme.
+    pub ignored_tags: Vec<String>,
     pub last_release: Option<Release>,
     /// All unreleased commits, with each parent before its children.
     pub commits: Vec<Commit>,
@@ -427,7 +429,7 @@ pub fn newer_releases_for_scheme(
     Ok(refs
         .split(|&byte| byte == b'\n')
         .filter_map(|row| str::from_utf8(row).ok()?.split_once('\0'))
-        .filter_map(|(_, tag)| format.version(tag))
+        .filter_map(|(_, tag)| scheme.parse_stable(format.version_text(tag)?))
         .filter(|other| scheme.compare(other, version).is_gt())
         .collect())
 }
@@ -452,7 +454,7 @@ pub fn previous_release_tag_for_scheme(
     let scheme = scheme.implementation();
     Ok(reachable_tags_at(path, commit)?
         .into_iter()
-        .filter_map(|tag| Some((format.version(&tag)?, tag)))
+        .filter_map(|tag| Some((scheme.parse_stable(format.version_text(&tag)?)?, tag)))
         .filter(|(other, _)| scheme.compare(other, version).is_lt())
         .max_by(|(a, _), (b, _)| scheme.compare(a, b))
         .map(|(_, tag)| tag))
@@ -493,10 +495,11 @@ pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSe
         else {
             continue;
         };
-        let is_release = formats
-            .iter()
-            .filter_map(|f| f.version_text(tag))
-            .any(|v| bumpthis_core::ReleaseVersion::parse(v).is_some() || v.contains("-nightly."));
+        let is_release = formats.iter().filter_map(|f| f.version_text(tag)).any(|v| {
+            StableVersion::parse_any(v).is_some()
+                || bumpthis_core::ReleaseVersion::parse(v).is_some()
+                || v.contains("-nightly.")
+        });
         if is_release && let Some(commit) = tagged_commit(path, oid, tag)? {
             commits.insert(commit);
         }
@@ -508,6 +511,7 @@ pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSe
 struct ReleaseTags {
     last: Option<Release>,
     reachable: Vec<(String, String)>,
+    ignored: Vec<String>,
 }
 
 fn release_tags(
@@ -531,8 +535,10 @@ fn release_tags(
         let Some(text) = format.version_text(tag) else {
             continue;
         };
-        let version = StableVersion::parse(text);
+        let version = scheme.parse_stable(text);
+        let other_scheme = version.is_none() && StableVersion::parse_any(text).is_some();
         if version.is_none()
+            && !other_scheme
             && !text.contains("-nightly.")
             && bumpthis_core::ReleaseVersion::parse(text).is_none()
         {
@@ -542,6 +548,10 @@ fn release_tags(
             continue;
         };
         if !graph.contains_key(&id) {
+            continue;
+        }
+        if other_scheme {
+            result.ignored.push(tag.to_owned());
             continue;
         }
         result.reachable.push((text.to_owned(), id.clone()));
@@ -811,6 +821,7 @@ fn read_range(
         last_release: tags.last,
         target: history.target.clone(),
         version_tags: tags.reachable,
+        ignored_tags: tags.ignored,
         commits,
     };
     if let Some((message, change)) = proposal {

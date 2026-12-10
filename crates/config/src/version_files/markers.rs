@@ -28,7 +28,7 @@ fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
     {
         let token = &prefix[token_start..end];
         let version = token.strip_prefix('v').unwrap_or(token);
-        if semver(version) {
+        if semver(version) || StableVersion::parse_any(version).is_some() {
             if span.is_some() {
                 return Err(format!("Multiple versions before marker '{marker}'."));
             }
@@ -247,6 +247,9 @@ pub(super) fn configured_files(
         }
     }
     for (path, selectors) in &mut files {
+        for file in selectors.iter() {
+            super::scheme::validate_file(config, file)?;
+        }
         if selectors.iter().any(|f| f.updater == Updater::Plugin) {
             super::plugin::validate_assignment(config, path, selectors)?;
         }

@@ -1,8 +1,12 @@
 //! Built-in version schemes operate on release decisions and caller-supplied context.
 
-use crate::{Bump, CandidateChannel, StableVersion, UtcDate, VersionStage};
+use crate::{
+    BuildChannel, Bump, CandidateChannel, Diagnostic, StableVersion, UtcDate, VersionStage,
+};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+
+mod four_part;
 
 #[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -11,6 +15,8 @@ pub enum VersionScheme {
     #[default]
     SemVer,
     CalVer,
+    #[serde(rename = "four-part")]
+    FourPart,
 }
 
 impl VersionScheme {
@@ -18,6 +24,7 @@ impl VersionScheme {
         match self {
             Self::SemVer => &SemVer,
             Self::CalVer => &CalVer,
+            Self::FourPart => &four_part::FourPart,
         }
     }
 }
@@ -48,6 +55,26 @@ pub enum Prerelease<'a> {
 
 /// A built-in scheme's arithmetic, precedence and version text.
 pub trait ReleaseScheme: sealed::Sealed {
+    fn parse_stable(&self, text: &str) -> Option<StableVersion> {
+        StableVersion::parse(text)
+    }
+
+    fn initial_version(&self) -> &'static str {
+        "0.1.0"
+    }
+
+    fn validate_prerelease(&self, _channel: &BuildChannel) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+
+    fn validate_release_as(
+        &self,
+        _version: &StableVersion,
+        _baseline: Option<&StableVersion>,
+    ) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+
     /// Does a nonempty stable release decision need a date?
     fn needs_date(&self) -> bool {
         false

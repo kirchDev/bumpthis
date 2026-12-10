@@ -1,6 +1,7 @@
 //! Matching stable release tags.
 
 use crate::StableVersion;
+use bumpthis_core::VersionScheme;
 
 #[derive(Clone, Debug)]
 pub struct TagFormat {
@@ -26,7 +27,13 @@ impl TagFormat {
     }
 
     pub fn version(&self, tag: &str) -> Option<StableVersion> {
-        StableVersion::parse(self.version_text(tag)?)
+        self.version_for_scheme(tag, VersionScheme::SemVer)
+    }
+
+    pub fn version_for_scheme(&self, tag: &str, scheme: VersionScheme) -> Option<StableVersion> {
+        scheme
+            .implementation()
+            .parse_stable(self.version_text(tag)?)
     }
 
     /// Extract the text between this format's prefix and suffix.
@@ -35,7 +42,15 @@ impl TagFormat {
     }
     /// Diagnose plausible stable release tags, ignoring labels and prereleases.
     pub fn unexpected_tag(&self, tag: &str) -> Option<crate::Error> {
-        if self.version(tag).is_some() {
+        self.unexpected_tag_for_scheme(tag, VersionScheme::SemVer)
+    }
+
+    pub fn unexpected_tag_for_scheme(
+        &self,
+        tag: &str,
+        scheme: VersionScheme,
+    ) -> Option<crate::Error> {
+        if self.version_for_scheme(tag, scheme).is_some() {
             return None;
         }
         let numeric = tag
@@ -56,12 +71,18 @@ impl TagFormat {
             .or_else(|| tag.strip_prefix("release/"))
             .unwrap_or(tag);
         if !numeric
-            && alternate.and_then(StableVersion::parse).is_none()
-            && StableVersion::parse(bare).is_none()
+            && alternate
+                .and_then(|text| scheme.implementation().parse_stable(text))
+                .is_none()
+            && scheme.implementation().parse_stable(bare).is_none()
         {
             return None;
         }
-        let example = format!("{}1.2.3{}", self.prefix, self.suffix);
+        let version = match scheme {
+            VersionScheme::SemVer | VersionScheme::CalVer => "1.2.3",
+            _ => scheme.implementation().initial_version(),
+        };
+        let example = self.tag(version);
         Some(crate::Error::new(
             "doctor.unexpected_tag",
             format!("Tag '{tag}' does not match the stable release format and is ignored when choosing the last release."),

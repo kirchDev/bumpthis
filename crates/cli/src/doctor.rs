@@ -82,20 +82,26 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         .config
         .components
         .iter()
-        .map(|(name, c)| TagFormat::for_component(Some(name), Some(&c.tag_template)))
+        .map(|(name, c)| {
+            TagFormat::for_component(Some(name), Some(&c.tag_template))
+                .map(|format| (format, c.version_scheme))
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    formats.push(TagFormat::for_component(
-        None,
-        Some(&preview.config.tag_template),
-    )?);
+    formats.push((
+        TagFormat::for_component(None, Some(&preview.config.tag_template))?,
+        preview.config.version_scheme,
+    ));
+    let scheme = crate::repository::version_scheme(&preview.config, component);
     for tag in reachable_tags(&args.path)? {
         let major_alias = component.map_or(preview.config.major_tag, |c| c.major_tag)
             && format
                 .version_text(&tag)
                 .is_some_and(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
         if !major_alias
-            && !formats.iter().any(|f| f.version(&tag).is_some())
-            && let Some(finding) = format.unexpected_tag(&tag)
+            && !formats
+                .iter()
+                .any(|(f, scheme)| f.version_for_scheme(&tag, *scheme).is_some())
+            && let Some(finding) = format.unexpected_tag_for_scheme(&tag, scheme)
         {
             report.findings.push(finding);
         }
