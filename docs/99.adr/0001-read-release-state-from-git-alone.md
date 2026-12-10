@@ -5,6 +5,8 @@ status: accepted
 date: 2026-12-07
 ---
 
+# ADR-0001 — Read release state from Git alone
+
 ## Context
 
 A release tool has to know what was released last and what has changed since. Tools that keep this in a manifest have a second record beside the Git tags, and the two can disagree. Tools that read comments or labels from the forge while predicting need a token, and a local run without one gives a different answer than CI.

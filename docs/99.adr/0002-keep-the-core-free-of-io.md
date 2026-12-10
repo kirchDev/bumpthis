@@ -5,6 +5,8 @@ status: accepted
 date: 2026-12-07
 ---
 
+# ADR-0002 — Keep the core free of I/O
+
 ## Context
 
 The CLI, the MCP server and the browser playground all answer the same question: which bump does a list of commits cause? If each of them read its own inputs inside the release logic, the answers could differ, and the logic could not run in a browser.

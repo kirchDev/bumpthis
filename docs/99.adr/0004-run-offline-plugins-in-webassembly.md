@@ -5,6 +5,8 @@ status: accepted
 date: 2026-12-08
 ---
 
+# ADR-0004 — Run offline plugins in WebAssembly
+
 ## Context
 
 Version-file and commit-rule extensions must work in offline previews, including MCP. A registry extension needs packaging tools, credentials and network access to check existing releases and publish missing files.
@@ -19,4 +21,6 @@ Check every plugin against a configured SHA-256 before loading it. Only an expli
 
 ## Consequences
 
-The native executable carries an interpreter. The core receives plain data and the browser playground keeps its existing inputs. Projects can reproduce offline previews from a Git revision and a populated user cache.
+The native executable carries an interpreter. The core receives plain data. Projects can reproduce offline previews from a Git revision and a populated user cache.
+
+See [the documentation](/reference/plugins#webassembly-protocol-1).
