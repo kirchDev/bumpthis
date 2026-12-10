@@ -83,6 +83,43 @@ mod lifecycle {
     }
 
     #[test]
+    fn four_part_writes_a_managed_release_and_plans_the_tag() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("VERSION"), "1.4.0.57\n").unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-scheme = 'four-part'\n[[version-files]]\npath = 'VERSION'\nupdater = 'plain'\n",
+        ).unwrap();
+        repo.git(&["add", "VERSION", "bumpthis.toml"]);
+        repo.commit("chore: base");
+        repo.git(&["tag", "v1.4.0.57"]);
+        repo.commit("fix: correct search");
+        let path = mock_forge(&repo);
+
+        let rejected = release_with(&repo, &path, &["--dry-run", "--json", "--prerelease", "rc"]);
+        assert!(!rejected.status.success(), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stdout).contains("release.unsupported_prerelease"),
+            "{rejected:?}"
+        );
+
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:VERSION"]),
+            "1.4.1.58"
+        );
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+
+        let preview = publish_with(&repo, &path, "17", &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(
+            String::from_utf8_lossy(&preview.stdout).contains("v1.4.1.58"),
+            "{preview:?}"
+        );
+    }
+
+    #[test]
     fn dry_run_previews_the_managed_files_without_creating_a_branch() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
@@ -187,6 +224,55 @@ mod lifecycle {
         let path = mock_forge(&repo);
         executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
         (repo, path)
+    }
+
+    #[test]
+    fn sequential_release_planning_rejects_prereleases_before_creating_a_branch() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-scheme = 'sequential'",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        let path = mock_forge(&repo);
+        let before = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--dry-run", "--prerelease", "rc"]);
+        assert!(!out.status.success(), "{out:?}");
+        let blocked = String::from_utf8_lossy(&out.stdout);
+        assert!(blocked.contains("release.invalid_channel"), "{out:?}");
+        assert!(blocked.contains("Remove --prerelease"), "{out:?}");
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
+    #[test]
+    fn sequential_release_writes_a_plain_version_and_an_integer_tag() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("VERSION"), "118\n").unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"version-scheme = "sequential"
+tag-template = "release-{version}"
+version-files = [{ path = "VERSION", updater = "plain" }]
+"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: previous release");
+        repo.git(&["tag", "release-118"]);
+        repo.commit("fix: deploy the next version");
+        repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let out = release_with(&repo, &path, &["--direct"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(repo.git(&["show", "main:VERSION"]), "119");
+        assert!(
+            repo.git(&["show", "main:CHANGELOG.md"])
+                .starts_with("# 119 (")
+        );
+        assert_eq!(repo.git(&["tag", "--list", "release-119"]), "release-119");
     }
 
     #[test]
@@ -1587,6 +1673,43 @@ changelog-template = """
     }
 
     use serde_json::{Value, json};
+
+    #[test]
+    fn pep440_release_as_comment_updates_the_python_release_plan() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'pep440'").unwrap();
+        fs::write(
+            repo.0.join("pyproject.toml"),
+            "[project]\nname = 'fixture'\nversion = '1.4.0'\n",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.4.0"]);
+        repo.commit("fix: packaging");
+        let path = mock_forge(&repo);
+        let first = release(&repo, &path);
+        assert!(first.status.success(), "{first:?}");
+        set_comments(
+            &repo,
+            json!([{"id":11,"user":{"login":"writer"},"body":"/bumpthis release-as 1.4.0-01"}]),
+        );
+        let result = release(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let head = "bumpthis/release/main";
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", head])
+                .contains("Release-As: 1.4.0.post1")
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:pyproject.toml"])
+                .contains("version = '1.4.0.post1'")
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+                .contains("# 1.4.0.post1 (")
+        );
+    }
 
     #[test]
     fn comment_commands_reconcile_the_managed_commit_and_survive_merge() {

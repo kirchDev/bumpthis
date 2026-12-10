@@ -145,3 +145,36 @@ fn preview_checks_its_snapshot_before_preparing_publication() {
     );
     assert_eq!(repo.git(&["show-ref"]), before);
 }
+
+#[test]
+fn targets_validate_versions_from_each_added_scheme() {
+    for (scheme, args, expected) in [
+        ("pep440", &["--prerelease", "rc"][..], "0.1.0rc1"),
+        ("four-part", &[][..], "0.1.0.1"),
+        ("sequential", &[][..], "1"),
+    ] {
+        let repo = Repo::new();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                "version-scheme = '{scheme}'\n[version-targets.\".\".pypi]\n[version-targets.\".\".oci]\n[version-targets.\".\".apple]\n[version-targets.\".\".npm]\n[version-targets.\".\".crates-io]\n"
+            ),
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let out = repo.run("explain", &[args, &["--json"]].concat());
+        assert!(out.status.success(), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["data"]["nextVersion"], expected);
+        let rows = doc["data"]["versionTargets"].as_array().unwrap();
+        for row in rows {
+            assert_eq!(row["mainVersion"], expected);
+            match row["target"].as_str().unwrap() {
+                "oci" | "pypi" => assert_eq!(row["version"], expected),
+                _ => assert_eq!(row["blocker"]["code"], "release.version_target", "{row}"),
+            }
+        }
+        assert_eq!(rows.len(), 5);
+    }
+}

@@ -1,7 +1,7 @@
 //! Map manifest package identities to the release components that own them.
 use super::{Document, cargo, invalid, python, string};
 use crate::{Config, Files, file_text};
-use bumpthis_core::Diagnostic;
+use bumpthis_core::{Diagnostic, VersionScheme};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path},
@@ -68,6 +68,10 @@ pub fn release_manifests(
         .components
         .get(name)
         .map_or(Path::new("."), |c| c.path.as_path());
+    let scheme = config
+        .components
+        .get(name)
+        .map_or(config.version_scheme, |c| c.version_scheme);
     let explicit = config
         .version_targets
         .get(name)
@@ -77,7 +81,7 @@ pub fn release_manifests(
         .flatten()
         .any(|file| crate::version_targets::file_owner(config, file) == Some(name));
     let mut manifests = discover_package_manifests(root, revision, dir)?;
-    if manifests.is_empty() && !explicit && !owned {
+    if manifests.is_empty() && !explicit && !owned && scheme != VersionScheme::Sequential {
         return Err(missing_manifest(dir));
     }
     if config.components.values().filter(|c| c.path == dir).count() > 1 {

@@ -44,49 +44,71 @@ impl VersionTarget {
         mapping: &BTreeMap<String, ChannelMapping>,
     ) -> TargetVersion {
         let main = version.as_str();
+        let version_scheme = scheme;
         let scheme = scheme.implementation();
-        let stable = StableVersion::parse(main);
+        let stable = scheme.parse_stable(main);
         let text = stable.as_ref().map_or(main, |v| scheme.version_text(v));
-        let (public, metadata) = text.split_once('+').unwrap_or((text, ""));
-        let (base, suffix) = public.split_once('-').unwrap_or((public, ""));
-        let (channel, counter) = suffix.split_once('.').unwrap_or((suffix, ""));
-        let rule = mapping.get(channel);
-        let mapped = match rule {
-            None => Ok(text.to_owned()),
-            Some(ChannelMapping::Base) => Ok(base.to_owned()),
-            Some(rule) if digits(counter) => {
+        let candidate = scheme.candidate_parts(text);
+        let channel = candidate
+            .as_ref()
+            .map(|(_, channel, _)| channel.as_str())
+            .or_else(|| version.preview_channel());
+        let rule = channel.and_then(|channel| mapping.get(channel));
+        let mapped = match (rule, &candidate) {
+            (None, _) => Ok(text.to_owned()),
+            (Some(ChannelMapping::Base), _) => {
+                let base = candidate
+                    .as_ref()
+                    .map_or(text, |(base, _, _)| scheme.version_text(base));
+                Ok(base.split(['+', '-']).next().unwrap().to_owned())
+            }
+            (Some(rule), Some((base, _, counter))) => {
                 let channel = match rule {
                     ChannelMapping::Alpha => "alpha",
                     ChannelMapping::Beta => "beta",
                     ChannelMapping::Rc => "rc",
                     ChannelMapping::Base => unreachable!(),
                 };
-                let metadata = if metadata.is_empty() {
-                    String::new()
-                } else {
-                    format!("+{metadata}")
-                };
+                let base = scheme.version_text(base);
+                let (base, metadata) = base.split_at(base.find('+').unwrap_or(base.len()));
                 Ok(format!("{base}-{channel}.{counter}{metadata}"))
             }
-            Some(_) => Err("A channel rename requires a numbered candidate."),
+            (Some(_), None) => Err("A channel rename requires a numbered candidate."),
         };
         let rendered = mapped.and_then(|mapped| {
-            let public = mapped.split('+').next().unwrap();
-            let base = public.split('-').next().unwrap();
+            let base = mapped.split(['+', '-']).next().unwrap();
             match self {
-                Self::Npm => {
-                    let max = 9_007_199_254_740_991;
-                    if public.len() > 256
-                        || !base
-                            .split('.')
-                            .all(|n| n.parse::<u64>().is_ok_and(|n| n <= max))
+                Self::Npm | Self::CratesIo => {
+                    if ReleaseVersion::parse_semver(&mapped).is_none()
+                        && ReleaseVersion::parse_preview(&mapped).is_none()
                     {
-                        return Err("The version exceeds npm's SemVer limits.");
+                        return Err("Package versions require SemVer.");
+                    }
+                    if self == Self::Npm {
+                        let max = 9_007_199_254_740_991;
+                        if mapped.len() > 256
+                            || !base
+                                .split('.')
+                                .all(|n| n.parse::<u64>().is_ok_and(|n| n <= max))
+                        {
+                            return Err("The version exceeds npm's SemVer limits.");
+                        }
+                    } else if !base.split('.').all(|n| n.parse::<u64>().is_ok()) {
+                        return Err("Cargo requires numeric SemVer fields that fit in a u64.");
                     }
                     Ok(mapped)
                 }
-                Self::CratesIo if !base.split('.').all(|n| n.parse::<u64>().is_ok()) => {
-                    Err("Cargo requires numeric SemVer fields that fit in a u64.")
+                Self::Pypi
+                    if rule.is_none()
+                        && matches!(
+                            version_scheme,
+                            VersionScheme::Pep440
+                                | VersionScheme::FourPart
+                                | VersionScheme::Sequential
+                        )
+                        && (stable.is_some() || candidate.is_some()) =>
+                {
+                    Ok(mapped)
                 }
                 Self::Pypi => python_version(&mapped)
                     .ok_or("PyPI requires a public version with a supported prerelease suffix."),
@@ -97,7 +119,7 @@ impl VersionTarget {
                     }
                     Ok(tag)
                 }
-                Self::Apple if mapped != base => {
+                Self::Apple if mapped != base || StableVersion::parse(&mapped).is_none() => {
                     Err("Apple short versions require three dot-separated integers.")
                 }
                 _ => Ok(mapped),
@@ -126,18 +148,20 @@ impl VersionTarget {
                         };
                         format!("Consider publishing with npm dist-tag '{tag}'.")
                     }),
-                    Self::Oci => stable.as_ref().map(|version| {
-                        format!(
-                            "Consider a moving OCI tag '{}' for this major version.",
-                            scheme.major_identifier(version)
-                        )
-                    }),
+                    Self::Oci if version_scheme != VersionScheme::Sequential => {
+                        stable.as_ref().map(|version| {
+                            format!(
+                                "Consider a moving OCI tag '{}' for this major version.",
+                                scheme.major_identifier(version)
+                            )
+                        })
+                    }
                     _ => None,
                 };
                 result.version = Some(value);
             }
             Err(reason) => {
-                let remedy = if channel.is_empty() {
+                let remedy = if channel.is_none() {
                     "Choose a version this target can represent, or disable this version target."
                 } else {
                     "Configure a compatible channel mapping, or disable this version target."

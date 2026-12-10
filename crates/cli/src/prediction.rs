@@ -81,6 +81,11 @@ pub fn predict_with_config(
         command == "explain",
         &request.build,
     )?;
+    if command != "explain" {
+        prediction
+            .ignored_tag_warnings()
+            .for_each(crate::lint::print_warning);
+    }
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
@@ -383,6 +388,9 @@ fn build_candidate<'a>(
     tags: &[(String, String)],
     scheme: &dyn ReleaseScheme,
 ) -> Result<Option<SelectedBuild>, Diagnostic> {
+    if let Some(channel) = &build.prerelease {
+        scheme.validate_prerelease(channel, base)?;
+    }
     let (Some(channel), Some(base), Some(target)) =
         (build.prerelease.as_ref(), base, state.target.as_ref())
     else {
@@ -497,12 +505,20 @@ impl Prediction {
         let baseline = family
             .or(state.last_release.as_ref().map(|r| &r.version))
             .cloned();
-        let current = baseline.clone().unwrap_or_else(|| {
-            StableVersion::parse(state.current_version()).expect("validated release version")
-        });
         let scheme = crate::repository::version_scheme(config, component);
         let implementation = scheme.implementation();
-        let (report, overrides) = score_range(&state, config, component, &current, files)?;
+        let current = baseline
+            .as_ref()
+            .unwrap_or_else(|| state.current_stable_version());
+        let (report, overrides) = score_range(&state, config, component, current, files)?;
+        if matches!(scheme, VersionScheme::FourPart | VersionScheme::Sequential) {
+            if let Some(channel) = &build.prerelease {
+                implementation.validate_prerelease(channel, None)?;
+            } else if let Some(channel) = &overrides.channel {
+                implementation
+                    .validate_prerelease(&BuildChannel::Candidate(channel.clone()), None)?;
+            }
+        }
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !implementation.compare(&forced.version, highest).is_gt()
         {
@@ -516,9 +532,10 @@ impl Prediction {
             ));
         }
         let (version, bump) = if let Some(forced) = &overrides.forced {
+            implementation.validate_release_as(&forced.version, baseline.as_ref())?;
             (
                 Some(forced.version.clone()),
-                implementation.bump_to(&current, &forced.version),
+                implementation.bump_to(current, &forced.version),
             )
         } else {
             (
@@ -683,7 +700,17 @@ impl Prediction {
         if !self.overrides.evidence.is_empty() {
             summary["overrides"] = serde_json::json!(self.overrides.evidence);
         }
+        if self.ignored_tag_warnings().next().is_some() {
+            summary["ignoredTags"] = serde_json::json!(self.state.ignored_tags);
+        }
         summary
+    }
+
+    pub(crate) fn ignored_tag_warnings(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.state
+            .ignored_tags
+            .iter()
+            .filter(|_| self.scheme != VersionScheme::FourPart)
     }
 
     pub fn print_summary(&self) {

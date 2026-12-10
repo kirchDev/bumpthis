@@ -1,7 +1,7 @@
 //! Edit literal fields without reserializing build scripts or project files.
 use crate::{Updater, VersionFile};
 use bumpthis_core::Diagnostic;
-use bumpthis_git::{RootFile, TagFormat, read_root_files, release_tag_commits};
+use bumpthis_git::{RootFile, TagFormat, read_root_files, release_tag_commits_for_schemes};
 use std::ops::Range;
 use std::{collections::BTreeMap, path::Path};
 
@@ -301,15 +301,21 @@ pub(crate) fn tagged_builds<'a>(
         Some(head),
         &read_root_files(root, head, &crate::NAMES)?,
     )?;
-    let mut formats = vec![TagFormat::for_component(None, Some(&config.tag_template))?];
+    let mut formats = vec![(
+        TagFormat::for_component(None, Some(&config.tag_template))?,
+        config.version_scheme,
+    )];
     for (name, component) in &config.components {
-        formats.push(TagFormat::for_component(
-            Some(name),
-            Some(&component.tag_template),
-        )?);
+        formats.push((
+            TagFormat::for_component(Some(name), Some(&component.tag_template))?,
+            component.version_scheme,
+        ));
     }
     let paths: Vec<_> = counters.keys().copied().collect();
-    for commit in release_tag_commits(root, &formats)? {
+    for commit in release_tag_commits_for_schemes(
+        root,
+        formats.iter().map(|(format, scheme)| (format, *scheme)),
+    )? {
         for (path, file) in read_root_files(root, &commit, &paths)? {
             let invalid = |reason: &str| {
                 super::invalid(

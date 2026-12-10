@@ -1,6 +1,7 @@
 //! Matching stable release tags.
 
 use crate::StableVersion;
+use bumpthis_core::VersionScheme;
 
 #[derive(Clone, Debug)]
 pub struct TagFormat {
@@ -26,7 +27,13 @@ impl TagFormat {
     }
 
     pub fn version(&self, tag: &str) -> Option<StableVersion> {
-        StableVersion::parse(self.version_text(tag)?)
+        self.version_for_scheme(tag, VersionScheme::SemVer)
+    }
+
+    pub fn version_for_scheme(&self, tag: &str, scheme: VersionScheme) -> Option<StableVersion> {
+        scheme
+            .implementation()
+            .parse_stable(self.version_text(tag)?)
     }
 
     /// Extract the text between this format's prefix and suffix.
@@ -35,16 +42,25 @@ impl TagFormat {
     }
     /// Diagnose plausible stable release tags, ignoring labels and prereleases.
     pub fn unexpected_tag(&self, tag: &str) -> Option<crate::Error> {
-        if self.version(tag).is_some() {
+        self.unexpected_tag_for_scheme(tag, VersionScheme::SemVer)
+    }
+
+    pub fn unexpected_tag_for_scheme(
+        &self,
+        tag: &str,
+        scheme: VersionScheme,
+    ) -> Option<crate::Error> {
+        let scheme_impl = scheme.implementation();
+        let matching = self.version_text(tag);
+        if matching.is_some_and(|text| {
+            scheme_impl.parse_stable(text).is_some() || scheme_impl.ignored_tag(text)
+        }) {
             return None;
         }
-        let numeric = tag
-            .strip_prefix(&self.prefix)
-            .and_then(|v| v.strip_suffix(&self.suffix))
-            .is_some_and(|v| {
-                v.starts_with(|c: char| c.is_ascii_digit())
-                    && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-            });
+        let numeric = matching.is_some_and(|v| {
+            v.starts_with(|c: char| c.is_ascii_digit())
+                && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        });
         // A missing or extra "v" is also plausible inside a component namespace.
         let alternate = tag
             .strip_prefix(self.prefix.trim_end_matches('v'))
@@ -56,12 +72,18 @@ impl TagFormat {
             .or_else(|| tag.strip_prefix("release/"))
             .unwrap_or(tag);
         if !numeric
-            && alternate.and_then(StableVersion::parse).is_none()
-            && StableVersion::parse(bare).is_none()
+            && alternate
+                .and_then(|text| scheme_impl.parse_stable(text))
+                .is_none()
+            && scheme_impl.parse_stable(bare).is_none()
         {
             return None;
         }
-        let example = format!("{}1.2.3{}", self.prefix, self.suffix);
+        let version = match scheme {
+            VersionScheme::SemVer | VersionScheme::CalVer => "1.2.3",
+            _ => scheme_impl.stable_example(),
+        };
+        let example = self.tag(version);
         Some(crate::Error::new(
             "doctor.unexpected_tag",
             format!("Tag '{tag}' does not match the stable release format and is ignored when choosing the last release."),
@@ -125,9 +147,23 @@ impl TagFormat {
 
     /// Reject configurations where two components could claim the same stable tag.
     pub fn validate_namespaces(formats: &[Self]) -> Result<(), crate::Error> {
-        let patterns: Vec<_> = formats.iter().map(Pattern::new).collect();
-        for (i, format) in formats.iter().enumerate() {
-            for (j, other) in formats[..i].iter().enumerate() {
+        let configured: Vec<_> = formats
+            .iter()
+            .cloned()
+            .map(|format| (format, VersionScheme::SemVer))
+            .collect();
+        Self::validate_scheme_namespaces(&configured)
+    }
+
+    pub fn validate_scheme_namespaces(
+        formats: &[(Self, VersionScheme)],
+    ) -> Result<(), crate::Error> {
+        let patterns: Vec<_> = formats
+            .iter()
+            .map(|(format, scheme)| Pattern::new(format, *scheme))
+            .collect();
+        for (i, (format, _)) in formats.iter().enumerate() {
+            for (j, (other, _)) in formats[..i].iter().enumerate() {
                 if (format.prefix.starts_with(&other.prefix)
                     || other.prefix.starts_with(&format.prefix))
                     && (format.suffix.ends_with(&other.suffix)
@@ -176,8 +212,7 @@ impl Symbol {
     }
 }
 
-/// A finite automaton for prefix + stable SemVer + suffix. Walking two
-/// patterns together tests actual language overlap, including build metadata.
+/// A finite automaton for the versions each tag template can claim.
 struct Pattern(Vec<Vec<(Option<Symbol>, usize)>>);
 
 impl Pattern {
@@ -188,33 +223,94 @@ impl Pattern {
         next
     }
 
-    fn new(format: &TagFormat) -> Self {
+    fn new(format: &TagFormat, scheme: VersionScheme) -> Self {
         let mut pattern = Self(vec![Vec::new()]);
         let mut end = 0;
         for b in format.prefix.bytes() {
             end = pattern.append(end, Some(Symbol::Byte(b)));
         }
-        for field in 0..3 {
-            if field > 0 {
-                end = pattern.append(end, Some(Symbol::Byte(b'.')));
-            }
-            let digits = pattern.append(end, Some(Symbol::Nonzero));
-            pattern.0[digits].push((Some(Symbol::Digit), digits));
-            end = pattern.append(end, Some(Symbol::Byte(b'0')));
-            pattern.0[digits].push((None, end));
-        }
-        let build = pattern.append(end, Some(Symbol::Byte(b'+')));
-        let identifier = pattern.append(build, Some(Symbol::Build));
-        pattern.0[identifier].extend([
-            (Some(Symbol::Build), identifier),
-            (Some(Symbol::Byte(b'.')), build),
-        ]);
-        end = pattern.append(end, None);
-        pattern.0[identifier].push((None, end));
+        end = match scheme {
+            VersionScheme::Pep440 => pattern.pep440(end),
+            VersionScheme::FourPart => pattern.numeric_fields(end, 4),
+            VersionScheme::Sequential => pattern.numeric_fields(end, 1),
+            VersionScheme::SemVer | VersionScheme::CalVer => pattern.semver(end),
+        };
         for b in format.suffix.bytes() {
             end = pattern.append(end, Some(Symbol::Byte(b)));
         }
+        pattern.append(end, None);
         pattern
+    }
+
+    fn numeric_fields(&mut self, mut end: usize, count: usize) -> usize {
+        for field in 0..count {
+            if field > 0 {
+                end = self.append(end, Some(Symbol::Byte(b'.')));
+            }
+            end = self.decimal(end);
+        }
+        end
+    }
+
+    fn semver(&mut self, end: usize) -> usize {
+        let end = self.numeric_fields(end, 3);
+        let build = self.append(end, Some(Symbol::Byte(b'+')));
+        let identifier = self.append(build, Some(Symbol::Build));
+        self.0[identifier].extend([
+            (Some(Symbol::Build), identifier),
+            (Some(Symbol::Byte(b'.')), build),
+        ]);
+        let end = self.append(end, None);
+        self.0[identifier].push((None, end));
+        end
+    }
+
+    fn decimal(&mut self, start: usize) -> usize {
+        let digits = self.append(start, Some(Symbol::Nonzero));
+        self.0[digits].push((Some(Symbol::Digit), digits));
+        let end = self.append(start, Some(Symbol::Byte(b'0')));
+        self.0[digits].push((None, end));
+        end
+    }
+
+    fn pep440(&mut self, start: usize) -> usize {
+        let mut end = self.append(start, None);
+        self.0[start].extend(b"vV".map(|b| (Some(Symbol::Byte(b)), end)));
+        for field in 0..3 {
+            if field > 0 {
+                end = self.append(end, Some(Symbol::Byte(b'.')));
+            }
+            end = self.append(end, Some(Symbol::Digit));
+            self.0[end].push((Some(Symbol::Digit), end));
+        }
+        let final_version = self.append(end, None);
+        let implicit_post = self.append(end, Some(Symbol::Byte(b'-')));
+        let implicit_counter = self.append(implicit_post, Some(Symbol::Digit));
+        self.0[implicit_counter].extend([
+            (Some(Symbol::Digit), implicit_counter),
+            (None, final_version),
+        ]);
+
+        let label = self.separator(end);
+        for spelling in [
+            "post", "rev", "r", "a", "alpha", "b", "beta", "rc", "c", "pre", "preview",
+        ] {
+            let mut end = label;
+            for b in spelling.bytes() {
+                let next = self.append(end, Some(Symbol::Byte(b)));
+                self.0[end].push((Some(Symbol::Byte(b.to_ascii_uppercase())), next));
+                end = next;
+            }
+            let number = self.separator(end);
+            self.0[number].extend([(Some(Symbol::Digit), number), (None, final_version)]);
+        }
+        final_version
+    }
+
+    fn separator(&mut self, end: usize) -> usize {
+        let next = self.append(end, None);
+        self.0[end].extend(b"-_.".map(|b| (Some(Symbol::Byte(b)), next)));
+        next
     }
 
     fn overlaps(&self, other: &Self) -> bool {

@@ -167,6 +167,7 @@ pub fn version_drift(
                     .iter()
                     .map(|(file, value)| (*file, value.as_str(), false)),
                 None,
+                Some(config),
             ) {
                 Ok(changes) => {
                     for (selector, span, expected) in changes {

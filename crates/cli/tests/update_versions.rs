@@ -1066,6 +1066,25 @@ fn invalid_marker_aborts_every_release_target() {
 }
 
 #[test]
+fn stages_four_part_marker_versions_for_the_owning_component() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "[components.api]\nversion-scheme = 'four-part'\n[components.web]\n[version-markers]\n'api/Dockerfile' = ['# api']\n'web/Dockerfile' = ['# web']\n",
+        ),
+        ("api/Dockerfile", "API=1.2.3.4 # api"),
+        ("web/Dockerfile", "WEB=1.2.3 # web"),
+    ]);
+    let result = repo.run(
+        "update-versions",
+        &["api/Dockerfile=1.2.4.5", "web/Dockerfile=1.2.4"],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(repo.git(&["show", ":api/Dockerfile"]), "API=1.2.4.5 # api");
+    assert_eq!(repo.git(&["show", ":web/Dockerfile"]), "WEB=1.2.4 # web");
+}
+
+#[test]
 fn uses_committed_markers_for_explicit_release_targets() {
     for path in ["build/versions.txt", "tools/Cargo.toml"] {
         let config = format!("[version-markers]\n'{path}' = ['# sdk', '# image']\n");
