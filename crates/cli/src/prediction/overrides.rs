@@ -107,16 +107,19 @@ impl Overrides {
                 result.channel = Some(channel);
             }
             if let Some(value) = commit.release_as.as_deref() {
-                let version = StableVersion::parse(value).ok_or_else(|| {
+                let version = scheme.parse_stable(value).ok_or_else(|| {
                     Diagnostic::new(
                         "release.invalid_override",
                         format!("Invalid Release-As '{value}' in {}.", commit.short_id),
-                        "Use a stable version such as Release-As: 2.0.0, or revert this commit.",
+                        format!(
+                            "Use a stable version such as {}, or revert this commit.",
+                            scheme.stable_example()
+                        ),
                     )
                     .at(Location::Commit(commit.id.clone()))
                 })?;
+                versions.insert(version.to_string());
                 result.add_version(version, &commit.id, state, scheme)?;
-                versions.insert(value.to_owned());
             }
             if commit.kind == CommitKind::OverrideOnly || covered.contains(commit.id.as_str()) {
                 continue;

@@ -447,11 +447,11 @@ pub(crate) struct Settings {
     #[cfg_attr(test, schemars(with = "Vec<String>"))]
     version_drift_exclude: BTreeSet<String>,
     /// Explicit stable version for the next release.
-    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
+    #[cfg_attr(test, schemars(regex(pattern = schema::RELEASE_AS)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     release_as: Option<String>,
     /// Stable version used for the first qualifying release.
-    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
+    #[cfg_attr(test, schemars(regex(pattern = schema::INITIAL_VERSION)))]
     initial_version: Option<String>,
     /// Release tag template containing exactly one {version} placeholder.
     #[cfg_attr(test, schemars(regex(pattern = r"^[^{}]*\{version\}[^{}]*$")))]
@@ -485,11 +485,11 @@ pub(super) struct ComponentSettings {
     #[serde(flatten)]
     pub(super) changelog: ChangelogOptions,
     /// Stable version used for the first qualifying release.
-    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
+    #[cfg_attr(test, schemars(regex(pattern = schema::INITIAL_VERSION)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) initial_version: Option<String>,
     /// Explicit stable version for the next release.
-    #[cfg_attr(test, schemars(regex(pattern = schema::STABLE_VERSION)))]
+    #[cfg_attr(test, schemars(regex(pattern = schema::RELEASE_AS)))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) release_as: Option<String>,
     /// Version numbering scheme for releases.
@@ -517,14 +517,20 @@ pub(super) struct ComponentSettings {
     pub(super) tag_template: Option<String>,
 }
 
-fn release_as(value: Option<&str>) -> Result<Option<StableVersion>, Diagnostic> {
+fn release_as(
+    value: Option<&str>,
+    scheme: VersionScheme,
+) -> Result<Option<StableVersion>, Diagnostic> {
     value
         .map(|value| {
-            StableVersion::parse(value).ok_or_else(|| {
+            scheme.implementation().parse_stable(value).ok_or_else(|| {
                 Diagnostic::new(
                     "config.invalid_setting",
                     format!("release-as: expected a stable version, got '{value}'"),
-                    "Set release-as to a stable version such as 2.0.0.",
+                    format!(
+                        "Set release-as to a stable version such as {}.",
+                        scheme.implementation().stable_example()
+                    ),
                 )
             })
         })
@@ -550,12 +556,20 @@ fn invalid_template(key: &str, error: Diagnostic) -> Diagnostic {
     )
 }
 
-fn initial_version(value: &str, key: &str) -> Result<StableVersion, Diagnostic> {
-    StableVersion::parse(value).ok_or_else(|| {
+fn initial_version(
+    value: &str,
+    key: &str,
+    scheme: VersionScheme,
+) -> Result<StableVersion, Diagnostic> {
+    scheme.implementation().parse_initial(value).ok_or_else(|| {
         Diagnostic::new(
             "config.invalid_setting",
             format!("{key}: expected a stable version, got '{value}'"),
-            "Set initial-version to a stable version such as 0.1.0.",
+            format!(
+                "Set initial-version to a final {} version such as {}.",
+                scheme.as_str(),
+                scheme.implementation().default_initial()
+            ),
         )
     })
 }
@@ -692,7 +706,8 @@ impl Settings {
             signoff,
             draft: self.draft,
             major_tag: self.major_tag,
-            release_as: release_as(self.release_as.as_deref())?,
+            release_as: release_as(self.release_as.as_deref(), self.version_scheme)?,
+            initial_version: self.version_scheme.implementation().default_initial(),
             changelog: self.changelog,
             attachments: self.attachments,
             verification: self.verification,
@@ -755,8 +770,9 @@ impl Settings {
             }
             config.prerelease_labels = labels;
         }
-        if let Some(version) = self.initial_version {
-            config.initial_version = initial_version(&version, "initial-version")?;
+        if let Some(version) = &self.initial_version {
+            config.initial_version =
+                initial_version(version, "initial-version", config.version_scheme)?;
         }
         if let Some(template) = self.tag_template {
             TagFormat::for_component(None, Some(&template))
@@ -823,10 +839,12 @@ impl Settings {
             let tag_template = component
                 .tag_template
                 .unwrap_or_else(|| "{component}-v{version}".into());
-            formats.push(
+            let scheme = component.version_scheme.unwrap_or(config.version_scheme);
+            formats.push((
                 TagFormat::for_component(Some(&name), Some(&tag_template))
                     .map_err(|e| invalid_template(&format!("components.{name}.tag-template"), e))?,
-            );
+                scheme,
+            ));
             let rules = match (
                 component.breaking_as_minor_before_one,
                 component.feature_as_patch_before_one,
@@ -843,11 +861,24 @@ impl Settings {
                     Some(rules)
                 }
             };
-            let initial_version = component
+            let different_scheme = scheme != config.version_scheme;
+            let mut initial_version = component
                 .initial_version
                 .as_deref()
-                .map(|value| initial_version(value, &format!("components.{name}.initial-version")))
+                .or(different_scheme
+                    .then_some(self.initial_version.as_deref())
+                    .flatten())
+                .map(|value| {
+                    initial_version(value, &format!("components.{name}.initial-version"), scheme)
+                })
                 .transpose()?;
+            if initial_version.is_none() && different_scheme {
+                initial_version = Some(scheme.implementation().default_initial());
+            }
+            if different_scheme && component.release_as.is_none() {
+                release_as(self.release_as.as_deref(), scheme)?;
+            }
+            let release_as = release_as(component.release_as.as_deref(), scheme)?;
             config.components.insert(
                 name.clone(),
                 Component {
@@ -855,22 +886,22 @@ impl Settings {
                     major_tag: component.major_tag.unwrap_or(config.major_tag),
                     initial_version,
                     name,
-                    release_as: release_as(component.release_as.as_deref())?,
+                    release_as,
                     changelog: component.changelog,
                     path,
                     tag_template,
                     api_minimum: component.api_minimum,
-                    version_scheme: component.version_scheme.unwrap_or(config.version_scheme),
+                    version_scheme: scheme,
                     rules,
                 },
             );
         }
         if config.api_minimum
-            && (!config.components.is_empty() || config.version_scheme == VersionScheme::CalVer)
+            && (!config.components.is_empty() || config.version_scheme != VersionScheme::SemVer)
             || config
                 .components
                 .values()
-                .any(|c| c.api_minimum && c.version_scheme == VersionScheme::CalVer)
+                .any(|c| c.api_minimum && c.version_scheme != VersionScheme::SemVer)
         {
             return Err(Diagnostic::new(
                 "config.invalid_setting",
@@ -934,7 +965,7 @@ impl Settings {
                 ));
             }
         }
-        TagFormat::validate_namespaces(&formats)?;
+        TagFormat::validate_scheme_namespaces(&formats)?;
         config.validate_linked_groups()?;
         if let Some(name) = &config.latest_release
             && !config.components.contains_key(name)

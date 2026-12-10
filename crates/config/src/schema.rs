@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 pub(super) const STABLE_VERSION: &str =
     r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$";
+pub(super) const INITIAL_VERSION: &str = r"^(?:(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}\s*)$";
+pub(super) const RELEASE_AS: &str = r"^(?:(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\s*)$";
 
 pub(super) fn maintenance_range_pattern() -> String {
     let version = STABLE_VERSION.trim_matches(['^', '$']);
@@ -127,6 +129,10 @@ fn schema_and_loader_agree_on_configuration_structure() {
         ),
         (false, json!({"$schema": null})),
         (false, json!({"release-as": "1.0.0-rc.1"})),
+        (
+            true,
+            json!({"version-scheme": "pep440", "release-as": "1.0.0.post1"}),
+        ),
         (false, json!({"components": {"api": {"typo": false}}})),
         (false, json!({"type-bumps": {"docs": "small"}})),
         (false, json!({"version-files": [{"path": "VERSION"}]})),
