@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 
 pub(super) const STABLE_VERSION: &str =
     r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$";
-pub(super) const INITIAL_VERSION: &str = r"^(?:(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}\s*)$";
-pub(super) const RELEASE_AS: &str = r"^(?:(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\s*)$";
+pub(super) const INITIAL_VERSION: &str = r"^(?:(?:0|[1-9][0-9]*)(?:(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}\s*)$";
+pub(super) const RELEASE_AS: &str = r"^(?:(?:0|[1-9][0-9]*)(?:(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\s*)$";
 
 const FOUR_PART_VERSION: &str = r"^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}$";
 
@@ -34,18 +34,45 @@ fn document() -> Value {
         "properties": {"version-scheme": {"const": "pep440"}}
     });
     let without_build = json!({"properties": {"initial-version": {"pattern": "^[^+]*$"}}});
+    let sequential = json!({
+        "required": ["version-scheme"],
+        "properties": {"version-scheme": {"const": "sequential"}}
+    });
+    let version_fields = |constraint: Value| {
+        json!({"properties": {
+            "initial-version": constraint,
+            "release-as": constraint
+        }})
+    };
+    let integer_pattern = "^(0|[1-9][0-9]*)$";
+    let integer_versions = version_fields(json!({"pattern": integer_pattern}));
     let four_part = json!({
         "required": ["version-scheme"],
         "properties": {"version-scheme": {"const": "four-part"}}
     });
-    let four_part_fields = json!({"properties": {
-        "initial-version": {"pattern": FOUR_PART_VERSION},
-        "release-as": {"pattern": FOUR_PART_VERSION}
-    }});
+    let four_part_fields = version_fields(json!({"pattern": FOUR_PART_VERSION}));
+    let dotted_versions =
+        version_fields(json!({"not": {"type": "string", "pattern": integer_pattern}}));
+    let with_inherited = |mut fields: Value| {
+        fields["properties"]["components"] = json!({"additionalProperties": {
+            "if": {"properties": {"version-scheme": {"type": "null"}}},
+            "then": {"properties": fields["properties"]}
+        }});
+        fields
+    };
     let component = &mut schema["definitions"]["ComponentSettings"];
     component["if"] = pep440.clone();
     component["then"] = without_build.clone();
-    component["allOf"] = json!([{ "if": four_part, "then": four_part_fields }]);
+    component["allOf"] = json!([
+        {
+            "if": {
+                "required": ["version-scheme"],
+                "properties": {"version-scheme": {"type": "string"}}
+            },
+            "then": {"if": sequential, "then": integer_versions, "else": dotted_versions}
+        },
+        {"if": four_part, "then": four_part_fields}
+    ]);
     schema["allOf"] = json!([
         {
             "if": pep440,
@@ -69,15 +96,13 @@ fn document() -> Value {
             }}}}
         },
         {
+            "if": sequential,
+            "then": with_inherited(integer_versions),
+            "else": with_inherited(dotted_versions)
+        },
+        {
             "if": four_part,
-            "then": {"properties": {
-                "initial-version": four_part_fields["properties"]["initial-version"],
-                "release-as": four_part_fields["properties"]["release-as"],
-                "components": {"additionalProperties": {
-                    "if": {"properties": {"version-scheme": {"type": "null"}}},
-                    "then": four_part_fields
-                }}
-            }}
+            "then": with_inherited(four_part_fields)
         }
     ]);
     schema
@@ -189,6 +214,18 @@ fn schema_and_loader_agree_on_configuration_structure() {
         ),
         (false, json!({"$schema": null})),
         (false, json!({"release-as": "1.0.0-rc.1"})),
+        (
+            false,
+            json!({"version-scheme": "pep440", "components": {"app": {"initial-version": "118"}}}),
+        ),
+        (
+            true,
+            json!({"version-scheme": "sequential", "initial-version": "118", "release-as": "119"}),
+        ),
+        (
+            false,
+            json!({"version-scheme": "sequential", "components": {"app": {"initial-version": "1.0.0"}}}),
+        ),
         (
             true,
             json!({"version-scheme": "pep440", "release-as": "1.0.0.post1"}),

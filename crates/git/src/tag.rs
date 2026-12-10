@@ -232,6 +232,7 @@ impl Pattern {
         end = match scheme {
             VersionScheme::Pep440 => pattern.pep440(end),
             VersionScheme::FourPart => pattern.numeric_fields(end, 4),
+            VersionScheme::Sequential => pattern.numeric_fields(end, 1),
             VersionScheme::SemVer | VersionScheme::CalVer => pattern.semver(end),
         };
         for b in format.suffix.bytes() {
@@ -246,10 +247,7 @@ impl Pattern {
             if field > 0 {
                 end = self.append(end, Some(Symbol::Byte(b'.')));
             }
-            let digits = self.append(end, Some(Symbol::Nonzero));
-            self.0[digits].push((Some(Symbol::Digit), digits));
-            end = self.append(end, Some(Symbol::Byte(b'0')));
-            self.0[digits].push((None, end));
+            end = self.decimal(end);
         }
         end
     }
@@ -264,6 +262,14 @@ impl Pattern {
         ]);
         let end = self.append(end, None);
         self.0[identifier].push((None, end));
+        end
+    }
+
+    fn decimal(&mut self, start: usize) -> usize {
+        let digits = self.append(start, Some(Symbol::Nonzero));
+        self.0[digits].push((Some(Symbol::Digit), digits));
+        let end = self.append(start, Some(Symbol::Byte(b'0')));
+        self.0[digits].push((None, end));
         end
     }
 

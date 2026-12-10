@@ -492,6 +492,35 @@ fn tagged_commit(path: &Path, oid: &str, tag: &str) -> Result<Option<String>, Er
 
 /// Pin all locally available release-tag commits, including divergent maintenance lines.
 pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSet<String>, Error> {
+    release_tag_commits_matching(path, |tag| {
+        formats
+            .iter()
+            .filter_map(|format| format.version_text(tag))
+            .any(|version| {
+                bumpthis_core::ReleaseVersion::parse(version).is_some()
+                    || version.contains("-nightly.")
+            })
+    })
+}
+
+pub fn release_tag_commits_for_schemes<'a>(
+    path: &Path,
+    formats: impl Iterator<Item = (&'a TagFormat, VersionScheme)> + Clone,
+) -> Result<BTreeSet<String>, Error> {
+    release_tag_commits_matching(path, |tag| {
+        formats.clone().any(|(format, scheme)| {
+            format.version_text(tag).is_some_and(|version| {
+                let scheme = scheme.implementation();
+                scheme.parse_stable(version).is_some() || scheme.prerelease_tag(version).is_some()
+            })
+        })
+    })
+}
+
+fn release_tag_commits_matching(
+    path: &Path,
+    is_release: impl Fn(&str) -> bool,
+) -> Result<BTreeSet<String>, Error> {
     let mut commits = BTreeSet::new();
     for record in tag_refs(path)?.split(|b| *b == b'\n') {
         let Some((oid, tag)) = str::from_utf8(record)
@@ -500,11 +529,9 @@ pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSe
         else {
             continue;
         };
-        let is_release = formats
-            .iter()
-            .filter_map(|f| f.version_text(tag))
-            .any(|v| bumpthis_core::ReleaseVersion::parse(v).is_some() || v.contains("-nightly."));
-        if is_release && let Some(commit) = tagged_commit(path, oid, tag)? {
+        if is_release(tag)
+            && let Some(commit) = tagged_commit(path, oid, tag)?
+        {
             commits.insert(commit);
         }
     }

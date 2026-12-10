@@ -160,6 +160,55 @@ mod lifecycle {
     }
 
     #[test]
+    fn sequential_release_planning_rejects_prereleases_before_creating_a_branch() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-scheme = 'sequential'",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        let path = mock_forge(&repo);
+        let before = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--dry-run", "--prerelease", "rc"]);
+        assert!(!out.status.success(), "{out:?}");
+        let blocked = String::from_utf8_lossy(&out.stdout);
+        assert!(blocked.contains("release.invalid_channel"), "{out:?}");
+        assert!(blocked.contains("Remove --prerelease"), "{out:?}");
+        assert_eq!(repo.git(&["show-ref"]), before);
+    }
+
+    #[test]
+    fn sequential_release_writes_a_plain_version_and_an_integer_tag() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("VERSION"), "118\n").unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            r#"version-scheme = "sequential"
+tag-template = "release-{version}"
+version-files = [{ path = "VERSION", updater = "plain" }]
+"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: previous release");
+        repo.git(&["tag", "release-118"]);
+        repo.commit("fix: deploy the next version");
+        repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let out = release_with(&repo, &path, &["--direct"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(repo.git(&["show", "main:VERSION"]), "119");
+        assert!(
+            repo.git(&["show", "main:CHANGELOG.md"])
+                .starts_with("# 119 (")
+        );
+        assert_eq!(repo.git(&["tag", "--list", "release-119"]), "release-119");
+    }
+
+    #[test]
     fn release_previews_and_writes_the_plugin_version_file() {
         for direct in [false, true] {
             let (repo, path) = direct_fixture();

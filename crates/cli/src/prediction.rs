@@ -502,7 +502,7 @@ impl Prediction {
             .as_ref()
             .unwrap_or_else(|| state.current_stable_version());
         let (report, overrides) = score_range(&state, config, component, current, files)?;
-        if scheme == VersionScheme::FourPart {
+        if matches!(scheme, VersionScheme::FourPart | VersionScheme::Sequential) {
             if let Some(channel) = &build.prerelease {
                 implementation.validate_prerelease(channel, None)?;
             } else if let Some(channel) = &overrides.channel {

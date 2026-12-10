@@ -73,6 +73,90 @@
       }
     },
     {
+      "else": {
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "if": {
+                "properties": {
+                  "version-scheme": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "initial-version": {
+                    "not": {
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "type": "string"
+                    }
+                  },
+                  "release-as": {
+                    "not": {
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "initial-version": {
+            "not": {
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "type": "string"
+            }
+          },
+          "release-as": {
+            "not": {
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "type": "string"
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "version-scheme": {
+            "const": "sequential"
+          }
+        },
+        "required": ["version-scheme"]
+      },
+      "then": {
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "if": {
+                "properties": {
+                  "version-scheme": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "initial-version": {
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "release-as": {
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  }
+                }
+              }
+            }
+          },
+          "initial-version": {
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "release-as": {
+            "pattern": "^(0|[1-9][0-9]*)$"
+          }
+        }
+      }
+    },
+    {
       "if": {
         "properties": {
           "version-scheme": {
@@ -127,6 +211,52 @@
     "ComponentSettings": {
       "additionalProperties": false,
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "version-scheme": {
+                "type": "string"
+              }
+            },
+            "required": ["version-scheme"]
+          },
+          "then": {
+            "else": {
+              "properties": {
+                "initial-version": {
+                  "not": {
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  }
+                },
+                "release-as": {
+                  "not": {
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "version-scheme": {
+                  "const": "sequential"
+                }
+              },
+              "required": ["version-scheme"]
+            },
+            "then": {
+              "properties": {
+                "initial-version": {
+                  "pattern": "^(0|[1-9][0-9]*)$"
+                },
+                "release-as": {
+                  "pattern": "^(0|[1-9][0-9]*)$"
+                }
+              }
+            }
+          }
+        },
         {
           "if": {
             "properties": {
@@ -211,7 +341,7 @@
         },
         "initial-version": {
           "description": "Stable version used for the first qualifying release.",
-          "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
+          "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
           "type": ["string", "null"]
         },
         "major-tag": {
@@ -229,7 +359,7 @@
         },
         "release-as": {
           "description": "Explicit stable version for the next release.",
-          "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
+          "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
           "type": ["string", "null"]
         },
         "tag-template": {
@@ -584,7 +714,7 @@
       "type": "object"
     },
     "VersionScheme": {
-      "enum": ["semver", "calver", "pep440", "four-part"],
+      "enum": ["semver", "calver", "pep440", "four-part", "sequential"],
       "type": "string"
     }
   },
@@ -713,7 +843,7 @@
     "initial-version": {
       "default": null,
       "description": "Stable version used for the first qualifying release.",
-      "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
+      "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
       "type": ["string", "null"]
     },
     "latest-release": {
@@ -819,7 +949,7 @@
     },
     "release-as": {
       "description": "Explicit stable version for the next release.",
-      "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
+      "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
       "type": ["string", "null"]
     },
     "release-commands": {

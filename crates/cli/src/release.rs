@@ -303,6 +303,7 @@ fn publications(
         };
         let major_tag = if component.map_or(config.major_tag, |c| c.major_tag)
             && let Some(stable) = &stable
+            && implementation.major_identifier(stable) != stable.as_str()
             && !newer.iter().any(|other| {
                 implementation.major_identifier(other) == implementation.major_identifier(stable)
             }) {

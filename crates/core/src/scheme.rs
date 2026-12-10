@@ -19,10 +19,17 @@ pub enum VersionScheme {
     Pep440,
     #[serde(rename = "four-part")]
     FourPart,
+    Sequential,
 }
 
 impl VersionScheme {
-    pub(crate) const ALL: [Self; 4] = [Self::SemVer, Self::CalVer, Self::Pep440, Self::FourPart];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::SemVer,
+        Self::CalVer,
+        Self::Pep440,
+        Self::FourPart,
+        Self::Sequential,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -30,6 +37,7 @@ impl VersionScheme {
             Self::CalVer => "calver",
             Self::Pep440 => "pep440",
             Self::FourPart => "four-part",
+            Self::Sequential => "sequential",
         }
     }
 
@@ -39,11 +47,13 @@ impl VersionScheme {
             Self::CalVer => &CalVer,
             Self::Pep440 => &pep440::Pep440,
             Self::FourPart => &four_part::FourPart,
+            Self::Sequential => &sequential::Sequential,
         }
     }
 }
 
 mod pep440;
+mod sequential;
 
 #[derive(Clone, Copy, Default)]
 pub struct ReleaseContext<'a> {
