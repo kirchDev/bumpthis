@@ -11,7 +11,21 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 
 ## Development setup
 
-Requires [rustup](https://rustup.rs/), Node **24+** and pnpm **12**. `rust-toolchain.toml` pins the Rust version, and rustup installs it on the first `cargo` call. After cloning, `pnpm install` wires the husky hooks. `pnpm check` is the gate CI runs — lint, format and the policy check for the meta layer, then `cargo fmt`, `cargo clippy` and `cargo test` for the workspace and the WASM playground's build and test. Keep it green before you push; `pnpm check:fix` fixes lint and format.
+Requires [rustup](https://rustup.rs/), Node **24+** and pnpm **12**. `rust-toolchain.toml` pins the Rust version, and rustup installs it on the first `cargo` call. After cloning, `pnpm install` wires the husky hooks. `pnpm check` is the gate CI runs — lint, format and the policy check for the meta layer, then `cargo fmt`, `cargo clippy` and `cargo test` for the workspace and the WASM playground's build and test. Keep it green before you push; `pnpm check:fix` fixes lint and format. On Linux, the offline CLI tests use `strace` to deny socket creation in the command and its subprocesses.
+
+### Repository layout
+
+| Crate               | Role                                                                    |
+| :------------------ | :---------------------------------------------------------------------- |
+| `crates/core`       | Commit parsing, bump rules and changelog rendering — no I/O, WASM-ready |
+| `crates/git`        | Reads commits and tags from the repository                              |
+| `crates/config`     | Loads the configuration                                                 |
+| `crates/forge`      | GitHub, GitLab, Bitbucket Cloud, Forgejo (Codeberg) and Gitea adapters  |
+| `crates/cli`        | The `bumpthis` binary                                                   |
+| `crates/mcp`        | The MCP server behind `bumpthis mcp`                                    |
+| `crates/playground` | The core as WebAssembly, with the browser demo                          |
+
+The Node package at the root is only the meta layer — lint, format, commit hooks and the `pnpm check` gate.
 
 ## Brand
 
