@@ -162,7 +162,7 @@ impl Plan {
         snapshot: &ReleaseSnapshot,
         mut config: Config,
         branch: &str,
-        date: &str,
+        date: Option<&str>,
         channel: Option<&CandidateChannel>,
         commands: &super::commands::Commands,
         mut preview: Option<&mut crate::dry_run::Plan>,
@@ -181,9 +181,9 @@ impl Plan {
         let line = config.branch_line(branch)?;
         let build = BuildArgs {
             check_api: true,
-            date: Some(date.parse::<UtcDate>().map_err(|why| {
+            date: date.map(str::parse::<UtcDate>).transpose().map_err(|why| {
                 Diagnostic::new("release.invalid_date", why, "Supply --date YYYY-MM-DD.")
-            })?),
+            })?,
             prerelease: channel.cloned().map(BuildChannel::Candidate),
         };
         let files = destinations(&config)?;
@@ -379,11 +379,12 @@ pub(super) fn edits(
         let Some(text) = prediction.version_text() else {
             continue;
         };
-        let version = ReleaseVersion::parse_for_scheme(text, prediction.scheme.implementation())
+        let version = ReleaseVersion::parse_for_scheme(text, prediction.release_scheme())
             .expect("stable or numbered candidate");
         let path = &files[&name];
         versions.insert(name.clone(), version.clone());
-        let date = prediction.note_date.as_deref().unwrap_or(date);
+        let date =
+            bumpthis_config::changelog::format_date(date, config.changelog_date_format(&name))?;
         let heading = if config.changelog_aggregation.is_some() && name != "." {
             format!("{name} {version} ({date})")
         } else {
@@ -433,17 +434,12 @@ fn require_published_changeset_release(
     let Some((version, line)) = latest_heading(root, revision, path, config, name)? else {
         return Ok(());
     };
-    let Some(stable) = prediction
-        .scheme
-        .implementation()
-        .parse_stable(version.as_str())
-    else {
+    let Some(stable) = prediction.release_scheme().parse_stable(version.as_str()) else {
         return Ok(());
     };
     if prediction.state.last_release.as_ref().is_some_and(|last| {
         !prediction
-            .scheme
-            .implementation()
+            .release_scheme()
             .compare(&stable, &last.version)
             .is_gt()
     }) {
@@ -511,9 +507,8 @@ fn latest_section(
         } else {
             Some(label)
         };
-        let scheme = crate::repository::version_scheme(config, config.components.get(name));
-        let Some(version) =
-            label.and_then(|text| ReleaseVersion::parse_for_scheme(text, scheme.implementation()))
+        let scheme = config.release_scheme(config.components.get(name));
+        let Some(version) = label.and_then(|text| ReleaseVersion::parse_for_scheme(text, scheme))
         else {
             continue;
         };
@@ -542,7 +537,7 @@ fn require_stable_request(
     prediction: &crate::prediction::Prediction,
 ) -> Result<(), Diagnostic> {
     let current = prediction.baseline.as_ref();
-    let scheme = prediction.scheme.implementation();
+    let scheme = prediction.release_scheme();
     let pending = |base: &bumpthis_core::StableVersion| {
         current.is_none_or(|version| scheme.compare(version, base).is_lt())
     };

@@ -1,7 +1,8 @@
 //! Built-in version schemes operate on release decisions and caller-supplied context.
 
 use crate::{
-    BuildChannel, Bump, CandidateChannel, Diagnostic, StableVersion, UtcDate, VersionStage,
+    BuildChannel, Bump, CalVerPattern, CandidateChannel, Diagnostic, StableVersion, UtcDate,
+    VersionStage,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -44,10 +45,17 @@ impl VersionScheme {
     pub fn implementation(self) -> &'static dyn ReleaseScheme {
         match self {
             Self::SemVer => &SemVer,
-            Self::CalVer => &CalVer,
+            Self::CalVer => &CalVerPattern::DEFAULT,
             Self::Pep440 => &pep440::Pep440,
             Self::FourPart => &four_part::FourPart,
             Self::Sequential => &sequential::Sequential,
+        }
+    }
+
+    pub fn with_pattern(self, pattern: &CalVerPattern) -> &dyn ReleaseScheme {
+        match self {
+            Self::CalVer => pattern,
+            _ => self.implementation(),
         }
     }
 }
@@ -62,7 +70,10 @@ pub struct ReleaseContext<'a> {
 }
 
 #[derive(Debug)]
-pub struct MissingReleaseDate;
+pub enum ReleaseVersionError {
+    MissingDate,
+    ShortYear(UtcDate),
+}
 
 pub enum Prerelease<'a> {
     Candidate {
@@ -115,7 +126,7 @@ pub trait ReleaseScheme: sealed::Sealed {
         &self,
         text: &'a str,
     ) -> Option<(StableVersion, CandidateChannel, &'a str)> {
-        crate::candidate::candidate_parts(text)
+        crate::candidate::candidate_parts(text, |text| self.parse_stable(text))
     }
 
     fn validate_prerelease(
@@ -145,7 +156,7 @@ pub trait ReleaseScheme: sealed::Sealed {
         baseline: Option<&StableVersion>,
         initial: &StableVersion,
         context: ReleaseContext<'_>,
-    ) -> Result<Option<StableVersion>, MissingReleaseDate>;
+    ) -> Result<Option<StableVersion>, ReleaseVersionError>;
 
     fn compare(&self, left: &StableVersion, right: &StableVersion) -> Ordering {
         left.compare_numbers(right)
@@ -185,7 +196,7 @@ pub trait ReleaseScheme: sealed::Sealed {
         channel: &CandidateChannel,
         tags: &'a [(String, String)],
     ) -> Option<(&'a str, &'a str)> {
-        crate::candidate::find_candidate(base, channel, tags)
+        crate::candidate::find_candidate(base, channel, tags, |text| self.parse_stable(text))
     }
 
     fn prerelease(&self, base: &StableVersion, prerelease: Prerelease<'_>) -> String {
@@ -199,7 +210,7 @@ pub trait ReleaseScheme: sealed::Sealed {
     }
 }
 
-mod sealed {
+pub(crate) mod sealed {
     pub trait Sealed {}
 }
 
@@ -213,51 +224,10 @@ impl ReleaseScheme for SemVer {
         baseline: Option<&StableVersion>,
         initial: &StableVersion,
         _context: ReleaseContext<'_>,
-    ) -> Result<Option<StableVersion>, MissingReleaseDate> {
+    ) -> Result<Option<StableVersion>, ReleaseVersionError> {
         Ok(match baseline {
             Some(version) => version.bumped(bump),
             None => (bump != Bump::None).then(|| initial.clone()),
         })
-    }
-}
-
-pub(crate) struct CalVer;
-impl sealed::Sealed for CalVer {}
-
-impl CalVer {
-    pub(crate) fn next_in_month(
-        date: UtcDate,
-        versions: impl Iterator<Item = impl AsRef<str>>,
-    ) -> StableVersion {
-        let month = format!("{}.{}.", date.year, date.month);
-        versions
-            .filter(|v| v.as_ref().starts_with(&month))
-            .filter_map(|v| StableVersion::parse(v.as_ref()))
-            .max_by(|a, b| Self.compare(a, b))
-            .and_then(|v| v.bumped(Bump::Patch))
-            .unwrap_or_else(|| StableVersion::parse(&format!("{month}0")).unwrap())
-    }
-}
-
-impl ReleaseScheme for CalVer {
-    fn needs_date(&self) -> bool {
-        true
-    }
-
-    fn next_release(
-        &self,
-        bump: Bump,
-        _baseline: Option<&StableVersion>,
-        _initial: &StableVersion,
-        context: ReleaseContext<'_>,
-    ) -> Result<Option<StableVersion>, MissingReleaseDate> {
-        if bump == Bump::None {
-            return Ok(None);
-        }
-        let date = context.date.ok_or(MissingReleaseDate)?;
-        Ok(Some(Self::next_in_month(
-            date,
-            context.tags.iter().map(|(version, _)| version),
-        )))
     }
 }

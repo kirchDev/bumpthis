@@ -14,7 +14,7 @@ pub(crate) fn assess_prediction(
     };
     let root = bumpthis_git::worktree_root(path)?;
     let version = ReleaseVersion::parse(version)
-        .or_else(|| ReleaseVersion::parse_preview(version))
+        .or_else(|| ReleaseVersion::parse_preview_with(version, prediction.release_scheme()))
         .expect("scheme produced a release version");
     version_targets::assess(&root, &head.id, config, name, &version, true)
 }

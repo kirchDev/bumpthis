@@ -189,13 +189,14 @@ pub fn assess(
     if let Some(selected) = config.version_targets.get(name) {
         active.extend(selected.keys().copied());
     }
-    let mut vscode_manifest = false;
+    let mut manifests = BTreeMap::new();
     let roots = config.components.values().filter(|c| c.path == dir).count();
     for path in graph::detected_package_manifests(root, head, dir)? {
-        let target = manifest_target_at(root, head, &path)?;
-        if roots <= 1 || platform_owner(config, &path, target) == Some(name) {
-            active.extend(target);
-            vscode_manifest |= target == Some(VersionTarget::Vscode);
+        if let Some(target) = manifest_target_at(root, head, &path)?
+            && (roots <= 1 || platform_owner(config, &path, Some(target)) == Some(name))
+        {
+            active.insert(target);
+            manifests.insert(target, path);
         }
     }
     let [module, changelog] = ecosystems::check_paths(dir);
@@ -256,8 +257,15 @@ pub fn assess(
         }
         results.push(result);
     }
-    if vscode_manifest {
+    if manifests.contains_key(&VersionTarget::Vscode) {
         check_shared_version(&mut results);
+    }
+    for result in &mut results {
+        if let Some(blocker) = &mut result.blocker
+            && let Some(path) = manifests.get(&result.target)
+        {
+            blocker.message = format!("{path}: {}", blocker.message);
+        }
     }
     Ok(results)
 }

@@ -67,7 +67,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             }
             continue;
         };
-        let version = ReleaseVersion::parse_preview(text)
+        let version = ReleaseVersion::parse_preview_with(text, prediction.release_scheme())
             .ok_or_else(|| invalid("Invalid preview version."))?;
         if matches!(args.channel, Channel::Nightly) {
             let component = config.components.get(name);

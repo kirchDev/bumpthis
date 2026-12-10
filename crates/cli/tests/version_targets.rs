@@ -155,6 +155,23 @@ fn maven_uses_snapshot_spelling_for_snapshot_and_nightly_plans() {
         assert_eq!(target["target"], "maven");
         assert_eq!(target["version"], "1.4.0-SNAPSHOT");
     }
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-scheme = 'calver'\ncalver-pattern = 'YY.0M'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure the calendar pattern");
+    let out = repo.run(
+        "explain",
+        &["--prerelease", "snapshot", "--date", "2026-03-15", "--json"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        doc["data"]["versionTargets"][0]["version"],
+        "26.03-SNAPSHOT"
+    );
 }
 
 #[test]

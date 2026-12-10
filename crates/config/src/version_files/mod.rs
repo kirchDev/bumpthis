@@ -353,11 +353,18 @@ pub fn plan_target_versions(
     python_versions: &BTreeMap<String, String>,
 ) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
     let mut groups = BTreeMap::<_, Versions>::new();
-    for path in targets.keys() {
+    for (path, version) in targets {
         if !sources.contains_key(path) {
             return Err(invalid(path, "Unsupported or untracked release manifest."));
         }
-        groups.entry(path.rsplit('/').next().unwrap()).or_default();
+        let filename = path.rsplit('/').next().unwrap();
+        if matches!(filename, "Cargo.toml" | "package.json") && !semver(version.as_str()) {
+            return Err(invalid(
+                path,
+                format!("Manifest '{path}' requires SemVer and cannot use version '{version}'."),
+            ));
+        }
+        groups.entry(filename).or_default();
     }
     let mut docs = BTreeMap::new();
     let mut owners = BTreeMap::new();

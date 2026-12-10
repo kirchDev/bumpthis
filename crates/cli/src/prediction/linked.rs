@@ -73,7 +73,7 @@ pub(super) fn apply(
         if members.is_empty() {
             continue;
         }
-        let scheme = predictions[members[0]].scheme.implementation();
+        let scheme = predictions[members[0]].release_scheme();
         let forced = members
             .iter()
             .rev()

@@ -1,6 +1,6 @@
 use super::{ReleaseContext, ReleaseScheme, sealed};
 use crate::{
-    BuildChannel, Bump, CandidateChannel, Diagnostic, MissingReleaseDate, StableVersion,
+    BuildChannel, Bump, CandidateChannel, Diagnostic, ReleaseVersionError, StableVersion,
     version::increment,
 };
 use std::borrow::Cow;
@@ -61,7 +61,7 @@ impl ReleaseScheme for Sequential {
         baseline: Option<&StableVersion>,
         initial: &StableVersion,
         _context: ReleaseContext<'_>,
-    ) -> Result<Option<StableVersion>, MissingReleaseDate> {
+    ) -> Result<Option<StableVersion>, ReleaseVersionError> {
         Ok((bump != Bump::None).then(|| match baseline {
             Some(version) => StableVersion(increment(version.as_str())),
             None => initial.clone(),

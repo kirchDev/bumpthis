@@ -84,6 +84,7 @@ pub(crate) fn plan(
             .version
             .candidate_base()
             .ok_or_else(|| invalid("The selected release is not a numbered candidate."))?;
+        crate::prediction::check_calendar_tag(repo.path(), &config, name, &stable)?;
         let (_, entries) = section
             .markdown
             .split_once('\n')
@@ -103,6 +104,14 @@ pub(crate) fn plan(
         notes.entry(path).or_default().push(section);
         versions.insert(publication.name, stable.into());
     }
+    let edits = release_edits(
+        repo.path(),
+        parent.as_str(),
+        &config,
+        &versions,
+        notes,
+        owners,
+    )?;
     if client.bitbucket_cloud().is_some() {
         if let Some(plan) = preview {
             for package in &candidate.packages {
@@ -112,14 +121,6 @@ pub(crate) fn plan(
             super::registry::publish(&repo, &candidate.packages, false)?;
         }
     }
-    let edits = release_edits(
-        repo.path(),
-        parent.as_str(),
-        &config,
-        &versions,
-        notes,
-        owners,
-    )?;
     Ok(Promotion {
         command_paths: config
             .release_commands

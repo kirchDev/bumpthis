@@ -1,5 +1,5 @@
 use super::{Prerelease, ReleaseContext, ReleaseScheme, sealed};
-use crate::{BuildChannel, Bump, CandidateChannel, Diagnostic, MissingReleaseDate, StableVersion};
+use crate::{BuildChannel, Bump, CandidateChannel, Diagnostic, ReleaseVersionError, StableVersion};
 use std::{borrow::Cow, cmp::Ordering};
 
 pub(super) struct Pep440;
@@ -159,7 +159,7 @@ impl ReleaseScheme for Pep440 {
         baseline: Option<&StableVersion>,
         initial: &StableVersion,
         _context: ReleaseContext<'_>,
-    ) -> Result<Option<StableVersion>, MissingReleaseDate> {
+    ) -> Result<Option<StableVersion>, ReleaseVersionError> {
         Ok(match baseline {
             Some(version) => {
                 let base = version

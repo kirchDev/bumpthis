@@ -233,7 +233,8 @@ impl Pattern {
             VersionScheme::Pep440 => pattern.pep440(end),
             VersionScheme::FourPart => pattern.numeric_fields(end, 4),
             VersionScheme::Sequential => pattern.numeric_fields(end, 1),
-            VersionScheme::SemVer | VersionScheme::CalVer => pattern.semver(end),
+            VersionScheme::SemVer => pattern.semver(end),
+            VersionScheme::CalVer => pattern.calver(end),
         };
         for b in format.suffix.bytes() {
             end = pattern.append(end, Some(Symbol::Byte(b)));
@@ -262,6 +263,48 @@ impl Pattern {
         ]);
         let end = self.append(end, None);
         self.0[identifier].push((None, end));
+        end
+    }
+
+    fn calver(&mut self, start: usize) -> usize {
+        let end = self.semver(start);
+        let year = self.append(start, Some(Symbol::Byte(b'0')));
+        let mut digits = self.append(start, Some(Symbol::Nonzero));
+        self.0[digits].push((None, year));
+        for _ in 0..3 {
+            digits = self.append(digits, Some(Symbol::Digit));
+            self.0[digits].push((None, year));
+        }
+        let month = self.calendar_field(year, 12);
+        let day = self.calendar_field(month, 31);
+        let week = self.calendar_field(year, 53);
+        // A month alone already fits the range of a week field.
+        for mut period in [year, day, week] {
+            self.0[period].push((None, end));
+            for _ in 0..2 {
+                period = self.append(period, Some(Symbol::Byte(b'.')));
+                period = self.decimal(period);
+                self.0[period].push((None, end));
+            }
+        }
+        end
+    }
+
+    fn calendar_field(&mut self, start: usize, max: u8) -> usize {
+        let start = self.append(start, Some(Symbol::Byte(b'.')));
+        let padded = self.append(start, Some(Symbol::Byte(b'0')));
+        let end = self.0.len();
+        self.0.push(Vec::new());
+        for digit in b'1'..=b'9' {
+            self.0[start].push((Some(Symbol::Byte(digit)), end));
+            self.0[padded].push((Some(Symbol::Byte(digit)), end));
+        }
+        for tens in 1..=max / 10 {
+            let second = self.append(start, Some(Symbol::Byte(b'0' + tens)));
+            for ones in 0..=9.min(max - 10 * tens) {
+                self.0[second].push((Some(Symbol::Byte(b'0' + ones)), end));
+            }
+        }
         end
     }
 

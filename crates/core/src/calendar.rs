@@ -1,6 +1,6 @@
 //! Calendar releases use the UTC date supplied by the caller.
 
-use crate::{Prerelease, StableVersion, VersionScheme, scheme::CalVer};
+use crate::{Bump, CalVerPattern, Prerelease, StableVersion, VersionScheme};
 use std::str::FromStr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ impl FromStr for BuildChannel {
 pub struct UtcDate {
     pub(crate) year: u16,
     pub(crate) month: u8,
-    day: u8,
+    pub(crate) day: u8,
 }
 
 impl std::fmt::Display for UtcDate {
@@ -55,11 +55,7 @@ impl FromStr for UtcDate {
         let month: u8 = text[5..7].parse().map_err(|_| invalid)?;
         let day: u8 = text[8..].parse().map_err(|_| invalid)?;
         let last = match month {
-            2 if year.is_multiple_of(4)
-                && (!year.is_multiple_of(100) || year.is_multiple_of(400)) =>
-            {
-                29
-            }
+            2 if leap(year) => 29,
             2 => 28,
             4 | 6 | 9 | 11 => 30,
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -73,9 +69,36 @@ impl FromStr for UtcDate {
 }
 
 impl UtcDate {
+    pub(crate) fn iso_week(self) -> (u16, u8) {
+        // The first ISO week contains January 4. Day zero is a Monday.
+        fn year_start(year: u16) -> u32 {
+            let previous = u32::from(year) - 1;
+            365 * previous + previous / 4 - previous / 100 + previous / 400
+        }
+        fn first_monday(year: u16) -> u32 {
+            let january_fourth = year_start(year) + 3;
+            january_fourth - january_fourth % 7
+        }
+        let before_month = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        let day = year_start(self.year)
+            + before_month[usize::from(self.month - 1)]
+            + u32::from(self.month > 2 && leap(self.year))
+            + u32::from(self.day - 1);
+        let year = if day < first_monday(self.year) {
+            self.year - 1
+        } else if day >= first_monday(self.year + 1) {
+            self.year + 1
+        } else {
+            self.year
+        };
+        (year, ((day - first_monday(year)) / 7 + 1) as u8)
+    }
+
     /// Increment the highest released MICRO in this month, or start it at zero.
     pub fn next_calver(self, versions: impl Iterator<Item = impl AsRef<str>>) -> StableVersion {
-        CalVer::next_in_month(self, versions)
+        CalVerPattern::default()
+            .advance(self, Bump::Patch, versions)
+            .expect("a full year is always supported")
     }
 
     /// Reuse a nightly tagged at the target, otherwise advance the day's highest counter.
@@ -133,6 +156,10 @@ impl UtcDate {
         };
         format!("{prefix}{counter}{metadata}")
     }
+}
+
+fn leap(year: u16) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
 }
 
 /// Compose a snapshot with the full Git object ID before any build metadata.

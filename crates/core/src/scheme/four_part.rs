@@ -1,4 +1,4 @@
-use super::{MissingReleaseDate, ReleaseContext, ReleaseScheme, sealed};
+use super::{ReleaseContext, ReleaseScheme, ReleaseVersionError, sealed};
 use crate::{BuildChannel, Bump, CandidateChannel, Diagnostic, StableVersion, version::increment};
 use std::borrow::Cow;
 
@@ -47,7 +47,7 @@ impl ReleaseScheme for FourPart {
         baseline: Option<&StableVersion>,
         initial: &StableVersion,
         _context: ReleaseContext<'_>,
-    ) -> Result<Option<StableVersion>, MissingReleaseDate> {
+    ) -> Result<Option<StableVersion>, ReleaseVersionError> {
         if bump == Bump::None {
             return Ok(None);
         }
