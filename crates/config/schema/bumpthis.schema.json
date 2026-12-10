@@ -1,6 +1,119 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "version-scheme": {
+            "const": "pep440"
+          }
+        },
+        "required": ["version-scheme"]
+      },
+      "then": {
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "if": {
+                "properties": {
+                  "version-scheme": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "initial-version": {
+                    "pattern": "^[^+]*$"
+                  }
+                }
+              }
+            }
+          },
+          "initial-version": {
+            "pattern": "^[^+]*$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "initial-version": {
+            "pattern": "\\+",
+            "type": "string"
+          }
+        },
+        "required": ["initial-version"]
+      },
+      "then": {
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "if": {
+                "properties": {
+                  "version-scheme": {
+                    "const": "pep440"
+                  }
+                },
+                "required": ["version-scheme"]
+              },
+              "then": {
+                "properties": {
+                  "initial-version": {
+                    "type": "string"
+                  }
+                },
+                "required": ["initial-version"]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "version-scheme": {
+            "const": "four-part"
+          }
+        },
+        "required": ["version-scheme"]
+      },
+      "then": {
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "if": {
+                "properties": {
+                  "version-scheme": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "initial-version": {
+                    "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3}$"
+                  },
+                  "release-as": {
+                    "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3}$"
+                  }
+                }
+              }
+            }
+          },
+          "initial-version": {
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3}$"
+          },
+          "release-as": {
+            "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3}$"
+          }
+        }
+      }
+    }
+  ],
   "definitions": {
     "Bump": {
       "description": "Ordered by release impact, so ties never depend on input order.",
@@ -13,6 +126,36 @@
     },
     "ComponentSettings": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "version-scheme": {
+                "const": "four-part"
+              }
+            },
+            "required": ["version-scheme"]
+          },
+          "then": {
+            "properties": {
+              "initial-version": {
+                "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3}$"
+              },
+              "release-as": {
+                "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3}$"
+              }
+            }
+          }
+        }
+      ],
+      "if": {
+        "properties": {
+          "version-scheme": {
+            "const": "pep440"
+          }
+        },
+        "required": ["version-scheme"]
+      },
       "properties": {
         "api-minimum": {
           "description": "Use the Rust API check to set the minimum release bump for this SemVer library.",
@@ -68,7 +211,7 @@
         },
         "initial-version": {
           "description": "Stable version used for the first qualifying release.",
-          "pattern": "^((0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?|(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){3})$",
+          "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
           "type": ["string", "null"]
         },
         "major-tag": {
@@ -86,7 +229,7 @@
         },
         "release-as": {
           "description": "Explicit stable version for the next release.",
-          "pattern": "^((0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?|(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){3})$",
+          "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
           "type": ["string", "null"]
         },
         "tag-template": {
@@ -104,6 +247,13 @@
             }
           ],
           "description": "Version numbering scheme for releases."
+        }
+      },
+      "then": {
+        "properties": {
+          "initial-version": {
+            "pattern": "^[^+]*$"
+          }
         }
       },
       "type": "object"
@@ -434,7 +584,7 @@
       "type": "object"
     },
     "VersionScheme": {
-      "enum": ["semver", "calver", "four-part"],
+      "enum": ["semver", "calver", "pep440", "four-part"],
       "type": "string"
     }
   },
@@ -563,7 +713,7 @@
     "initial-version": {
       "default": null,
       "description": "Stable version used for the first qualifying release.",
-      "pattern": "^((0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?|(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){3})$",
+      "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
       "type": ["string", "null"]
     },
     "latest-release": {
@@ -669,7 +819,7 @@
     },
     "release-as": {
       "description": "Explicit stable version for the next release.",
-      "pattern": "^((0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?|(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){3})$",
+      "pattern": "^(?:(?:(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\s*[vV]?[0-9]+(?:\\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\\s*)|(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){3})$",
       "type": ["string", "null"]
     },
     "release-commands": {

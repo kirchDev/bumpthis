@@ -188,7 +188,7 @@ fn explicit_targets(
                 .iter()
                 .all(|file| file.updater == Updater::Marker && file.key.is_some())
         }) {
-            StableVersion::parse_any
+            StableVersion::parse_release
         } else {
             StableVersion::parse
         };

@@ -88,8 +88,8 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
     for note in &prediction.detection {
         println!("{note}");
     }
-    for tag in &prediction.state.ignored_tags {
-        println!("Ignored tag '{tag}' because its version does not match the configured scheme.");
+    for diagnostic in &prediction.state.ignored_tags {
+        println!("{}", diagnostic.message);
     }
     for (commit, decision) in prediction
         .state

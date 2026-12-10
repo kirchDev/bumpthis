@@ -1,5 +1,6 @@
 use super::{MissingReleaseDate, ReleaseContext, ReleaseScheme, sealed};
-use crate::{BuildChannel, Bump, Diagnostic, StableVersion, version::increment};
+use crate::{BuildChannel, Bump, CandidateChannel, Diagnostic, StableVersion, version::increment};
+use std::borrow::Cow;
 
 pub(super) struct FourPart;
 impl sealed::Sealed for FourPart {}
@@ -14,11 +15,30 @@ impl ReleaseScheme for FourPart {
     }
 
     fn ignored_tag(&self, text: &str) -> bool {
-        self.parse_stable(text).is_none() && StableVersion::parse_any(text).is_some()
+        self.parse_stable(text).is_none() && StableVersion::parse_release(text).is_some()
     }
 
-    fn initial_version(&self) -> &'static str {
-        "0.1.0.1"
+    fn default_initial(&self) -> StableVersion {
+        self.parse_stable("0.1.0.1").unwrap()
+    }
+
+    fn zero(&self) -> StableVersion {
+        self.parse_stable("0.0.0.0").unwrap()
+    }
+
+    fn stable_example(&self) -> &'static str {
+        "2.0.0.1"
+    }
+
+    fn prerelease_tag<'a>(&self, _text: &'a str) -> Option<Cow<'a, str>> {
+        None
+    }
+
+    fn candidate_parts<'a>(
+        &self,
+        _text: &'a str,
+    ) -> Option<(StableVersion, CandidateChannel, &'a str)> {
+        None
     }
 
     fn next_release(
@@ -39,7 +59,11 @@ impl ReleaseScheme for FourPart {
         Ok(self.parse_stable(&format!("{base}.{}", increment(revision))))
     }
 
-    fn validate_prerelease(&self, _channel: &BuildChannel) -> Result<(), Diagnostic> {
+    fn validate_prerelease(
+        &self,
+        _channel: &BuildChannel,
+        _base: Option<&StableVersion>,
+    ) -> Result<(), Diagnostic> {
         Err(Diagnostic::new(
             "release.unsupported_prerelease",
             "The four-part version scheme does not support prereleases.",

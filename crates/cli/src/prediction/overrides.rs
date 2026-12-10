@@ -111,12 +111,15 @@ impl Overrides {
                     Diagnostic::new(
                         "release.invalid_override",
                         format!("Invalid Release-As '{value}' in {}.", commit.short_id),
-                        format!("Use a stable version in the configured scheme (for example Release-As: {}), or revert this commit.", scheme.initial_version()),
+                        format!(
+                            "Use a stable version such as {}, or revert this commit.",
+                            scheme.stable_example()
+                        ),
                     )
                     .at(Location::Commit(commit.id.clone()))
                 })?;
+                versions.insert(version.to_string());
                 result.add_version(version, &commit.id, state, scheme)?;
-                versions.insert(value.to_owned());
             }
             if commit.kind == CommitKind::OverrideOnly || covered.contains(commit.id.as_str()) {
                 continue;
@@ -231,7 +234,7 @@ impl Overrides {
                 format!(
                     "Release-As {version} from {source} does not match the configured version scheme."
                 ),
-                format!("Use a stable version such as {}.", scheme.initial_version()),
+                format!("Use a stable version such as {}.", scheme.stable_example()),
             ));
         }
         if let Some(last) = &state.last_release

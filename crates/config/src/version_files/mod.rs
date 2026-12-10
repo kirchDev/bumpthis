@@ -14,6 +14,8 @@ mod markers;
 mod plugin;
 pub(crate) mod presets;
 mod scheme;
+mod schemes;
+pub(crate) use schemes::validate_schemes;
 mod structured;
 pub use markers::{
     plan_component_version_files, plan_release_version_files, plan_version_files,

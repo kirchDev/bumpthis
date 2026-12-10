@@ -175,6 +175,7 @@ pub struct Commit {
 #[derive(Debug)]
 pub struct ReleaseState {
     component: Option<String>,
+    zero_version: StableVersion,
     footer_commits: BTreeSet<String>,
     pub corrections: corrections::Corrections,
     pub pull_requests: PullRequests,
@@ -182,8 +183,8 @@ pub struct ReleaseState {
     pub target: Option<BuildTarget>,
     /// Versions and peeled commit IDs in the reachable tag namespace.
     pub version_tags: Vec<(String, String)>,
-    /// Reachable tags in the component's namespace with a different version scheme.
-    pub ignored_tags: Vec<String>,
+    /// Reachable matching tags whose version text the selected scheme cannot use.
+    pub ignored_tags: Vec<Error>,
     pub last_release: Option<Release>,
     /// All unreleased commits, with each parent before its children.
     pub commits: Vec<Commit>,
@@ -216,9 +217,13 @@ impl ReleaseState {
     }
 
     pub fn current_version(&self) -> &str {
+        self.current_stable_version().as_str()
+    }
+
+    pub fn current_stable_version(&self) -> &StableVersion {
         self.last_release
             .as_ref()
-            .map_or("0.0.0", |r| r.version.as_str())
+            .map_or(&self.zero_version, |r| &r.version)
     }
 }
 
@@ -495,11 +500,10 @@ pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSe
         else {
             continue;
         };
-        let is_release = formats.iter().filter_map(|f| f.version_text(tag)).any(|v| {
-            StableVersion::parse_any(v).is_some()
-                || bumpthis_core::ReleaseVersion::parse(v).is_some()
-                || v.contains("-nightly.")
-        });
+        let is_release = formats
+            .iter()
+            .filter_map(|f| f.version_text(tag))
+            .any(|v| bumpthis_core::ReleaseVersion::parse(v).is_some() || v.contains("-nightly."));
         if is_release && let Some(commit) = tagged_commit(path, oid, tag)? {
             commits.insert(commit);
         }
@@ -511,7 +515,7 @@ pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSe
 struct ReleaseTags {
     last: Option<Release>,
     reachable: Vec<(String, String)>,
-    ignored: Vec<String>,
+    ignored: Vec<Error>,
 }
 
 fn release_tags(
@@ -536,12 +540,12 @@ fn release_tags(
             continue;
         };
         let version = scheme.parse_stable(text);
-        let other_scheme = version.is_none() && scheme.ignored_tag(text);
-        if version.is_none()
-            && !other_scheme
-            && !text.contains("-nightly.")
-            && bumpthis_core::ReleaseVersion::parse(text).is_none()
-        {
+        let prerelease = version
+            .is_none()
+            .then(|| scheme.prerelease_tag(text))
+            .flatten();
+        let ignored = version.is_none() && prerelease.is_none();
+        if ignored && !scheme.ignored_tag(text) {
             continue;
         }
         let Some(id) = tagged_commit(path, oid, tag)? else {
@@ -550,11 +554,20 @@ fn release_tags(
         if !graph.contains_key(&id) {
             continue;
         }
-        if other_scheme {
-            result.ignored.push(tag.to_owned());
+        if ignored {
+            result.ignored.push(Error::new(
+                "git.ignored_version_tag",
+                format!("Tag '{tag}' is ignored because its version is outside the selected scheme."),
+                "Use a tag with a supported version, or set initial-version or Release-As to start a new release line.",
+            ).at(Location::Tag(tag.to_owned())));
             continue;
         }
-        result.reachable.push((text.to_owned(), id.clone()));
+        let spelling = version
+            .as_ref()
+            .map(StableVersion::as_str)
+            .or(prerelease.as_deref())
+            .unwrap();
+        result.reachable.push((spelling.to_owned(), id.clone()));
         let Some(version) = version else { continue };
         if line.is_some_and(|line| !line.contains_with(&version, scheme)) {
             continue;
@@ -816,6 +829,7 @@ fn read_range(
     let mut state = ReleaseState {
         corrections: Default::default(),
         component: format.component.clone(),
+        zero_version: scheme.zero(),
         footer_commits: BTreeSet::new(),
         pull_requests,
         last_release: tags.last,

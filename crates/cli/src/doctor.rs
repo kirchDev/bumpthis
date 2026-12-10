@@ -78,6 +78,7 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         }
     }
     let (format, component) = args.select(&preview.config, "doctor")?;
+    let scheme = crate::repository::version_scheme(&preview.config, component);
     let mut formats = preview
         .config
         .components
@@ -91,7 +92,6 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         TagFormat::for_component(None, Some(&preview.config.tag_template))?,
         preview.config.version_scheme,
     ));
-    let scheme = crate::repository::version_scheme(&preview.config, component);
     for tag in reachable_tags(&args.path)? {
         let major_alias = component.map_or(preview.config.major_tag, |c| c.major_tag)
             && format
@@ -132,6 +132,9 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         &Default::default(),
     ) {
         Ok(prediction) => {
+            report
+                .findings
+                .extend(prediction.ignored_tag_warnings().cloned());
             if let Err(finding) = prediction.check_line(line.as_ref()) {
                 report.findings.push(finding);
             }

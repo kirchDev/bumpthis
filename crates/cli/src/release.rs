@@ -284,6 +284,17 @@ fn publications(
         let template = component.map_or(&config.tag_template, |c| &c.tag_template);
         let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
         let stable = implementation.parse_stable(section.version.as_str());
+        if stable.is_none()
+            && implementation
+                .candidate_parts(section.version.as_str())
+                .is_none()
+        {
+            return Err(invalid(format!(
+                "Release version {} for '{name}' is outside the {} scheme.",
+                section.version,
+                scheme.as_str(),
+            )));
+        }
         let newer = match &stable {
             Some(version) => {
                 bumpthis_git::newer_releases_for_scheme(root, &format, version, scheme)?

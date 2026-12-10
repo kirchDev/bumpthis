@@ -4,6 +4,7 @@ use crate::{
     BuildChannel, Bump, CandidateChannel, Diagnostic, StableVersion, UtcDate, VersionStage,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 mod four_part;
@@ -15,19 +16,34 @@ pub enum VersionScheme {
     #[default]
     SemVer,
     CalVer,
+    Pep440,
     #[serde(rename = "four-part")]
     FourPart,
 }
 
 impl VersionScheme {
+    pub(crate) const ALL: [Self; 4] = [Self::SemVer, Self::CalVer, Self::Pep440, Self::FourPart];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SemVer => "semver",
+            Self::CalVer => "calver",
+            Self::Pep440 => "pep440",
+            Self::FourPart => "four-part",
+        }
+    }
+
     pub fn implementation(self) -> &'static dyn ReleaseScheme {
         match self {
             Self::SemVer => &SemVer,
             Self::CalVer => &CalVer,
+            Self::Pep440 => &pep440::Pep440,
             Self::FourPart => &four_part::FourPart,
         }
     }
 }
+
+mod pep440;
 
 #[derive(Clone, Copy, Default)]
 pub struct ReleaseContext<'a> {
@@ -59,15 +75,44 @@ pub trait ReleaseScheme: sealed::Sealed {
         StableVersion::parse(text)
     }
 
+    fn parse_initial(&self, text: &str) -> Option<StableVersion> {
+        self.parse_stable(text)
+    }
+
+    fn default_initial(&self) -> StableVersion {
+        StableVersion::parse("0.1.0").unwrap()
+    }
+
+    fn zero(&self) -> StableVersion {
+        StableVersion::parse("0.0.0").unwrap()
+    }
+
+    fn stable_example(&self) -> &'static str {
+        "2.0.0"
+    }
+
+    /// Keep reachable candidates and previews available to the prerelease counter.
+    fn prerelease_tag<'a>(&self, text: &'a str) -> Option<Cow<'a, str>> {
+        (crate::ReleaseVersion::parse_semver(text).is_some() || text.contains("-nightly."))
+            .then_some(Cow::Borrowed(text))
+    }
+
     fn ignored_tag(&self, _text: &str) -> bool {
         false
     }
 
-    fn initial_version(&self) -> &'static str {
-        "0.1.0"
+    fn candidate_parts<'a>(
+        &self,
+        text: &'a str,
+    ) -> Option<(StableVersion, CandidateChannel, &'a str)> {
+        crate::candidate::candidate_parts(text)
     }
 
-    fn validate_prerelease(&self, _channel: &BuildChannel) -> Result<(), Diagnostic> {
+    fn validate_prerelease(
+        &self,
+        _channel: &BuildChannel,
+        _base: Option<&StableVersion>,
+    ) -> Result<(), Diagnostic> {
         Ok(())
     }
 

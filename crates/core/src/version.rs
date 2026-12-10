@@ -3,11 +3,20 @@
 use crate::{Bump, ReleaseScheme, VersionScheme, VersionStage};
 use std::{cmp::Ordering, fmt};
 
-/// A stable version validated by its scheme. `parse` keeps the SemVer format.
+/// A stable release version parsed by its scheme.
+/// The legacy parser and arithmetic methods operate on SemVer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StableVersion(String);
+pub struct StableVersion(pub(crate) String);
 
 impl StableVersion {
+    /// Read stable version text from managed metadata without repository configuration.
+    pub fn parse_release(text: &str) -> Option<Self> {
+        VersionScheme::ALL.into_iter().find_map(|scheme| {
+            let version = scheme.implementation().parse_stable(text)?;
+            (version.as_str() == text).then_some(version)
+        })
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let (core, build) = text
             .split_once('+')
@@ -22,11 +31,6 @@ impl StableVersion {
 
     pub(crate) fn parse_four_part(text: &str) -> Option<Self> {
         numeric_fields(text, 4).then(|| Self(text.to_owned()))
-    }
-
-    /// Parse a stable version in a record shared by the built-in schemes.
-    pub fn parse_any(text: &str) -> Option<Self> {
-        Self::parse(text).or_else(|| Self::parse_four_part(text))
     }
 
     /// Compare versions ignoring build metadata.
@@ -65,7 +69,10 @@ impl StableVersion {
         };
         let core = self.0.split('+').next().unwrap();
         let mut parts: Vec<_> = core.split('.').collect();
-        let number = parts[field];
+        let number = parts.get(field)?;
+        if parts.len() != 3 || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
         let next = increment(number);
         parts[field] = &next;
         parts[field + 1..].fill("0");
