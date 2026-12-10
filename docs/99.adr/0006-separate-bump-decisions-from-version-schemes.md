@@ -1,5 +1,5 @@
 ---
-title: Separate bump decisions from version schemes
+title: 'ADR-0006: Separate bump decisions from version schemes'
 description: Built-in schemes turn resolved release decisions into ordered versions and tag text.
 status: accepted
 date: 2026-12-10

@@ -155,16 +155,19 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 name = "bumpthis"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "bumpthis-config",
  "bumpthis-core",
  "bumpthis-forge",
  "bumpthis-git",
  "bumpthis-mcp",
  "clap",
+ "hex",
  "jsonschema",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "shell-words",
  "tempfile",
  "wat",

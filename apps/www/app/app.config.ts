@@ -7,6 +7,11 @@ const released = process.env.DOCS_SOURCE === 'releases';
 export default defineAppConfig({
   duxt: {
     title: 'bumpthis',
+    logo: {
+      src: '/wordmark.svg',
+      srcDark: '/wordmark-dark.svg',
+      alt: 'bumpthis'
+    },
     locales: ['en-GB'],
     version,
     feedback: false,
@@ -76,6 +81,11 @@ export default defineAppConfig({
             icon: 'lucide:square-terminal',
             os: ['linux', 'macos'],
             command: `curl -fsSL https://raw.githubusercontent.com/${repo}/main/install.sh | sh`
+          },
+          {
+            label: 'Homebrew',
+            os: ['linux', 'macos'],
+            command: 'brew install kirchdev/tap/bumpthis'
           },
           { label: 'npm', os: ['windows'], command: 'npm install -g bumpthis' },
           { label: 'Cargo', command: 'cargo install --locked bumpthis' },

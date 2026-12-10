@@ -13,4 +13,5 @@ A decision earns an ADR when it constrains work that comes later and its reasoni
 | [ADR-0002](/adr/0002-keep-the-core-free-of-io)                     | Keep the core free of I/O                    | accepted | 2026-12-07 |
 | [ADR-0003](/adr/0003-release-bumpthis-with-its-own-action)         | Release bumpthis with its own Action         | accepted | 2026-12-07 |
 | [ADR-0004](/adr/0004-run-offline-plugins-in-webassembly)           | Run offline plugins in WebAssembly           | accepted | 2026-12-08 |
-| [ADR-0005](/adr/0005-separate-bump-decisions-from-version-schemes) | Separate bump decisions from version schemes | accepted | 2026-12-10 |
+| [ADR-0005](/adr/0005-publish-homebrew-through-the-shared-tap)      | Publish Homebrew through the shared tap      | accepted | 2026-12-09 |
+| [ADR-0006](/adr/0006-separate-bump-decisions-from-version-schemes) | Separate bump decisions from version schemes | accepted | 2026-12-10 |
