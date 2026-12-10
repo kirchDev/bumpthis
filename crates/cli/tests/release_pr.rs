@@ -2044,7 +2044,12 @@ suite = ["cli", "lib"]
         // Start a fresh history even when the real repository has released before.
         let sources = Command::new("git")
             .current_dir(&root)
-            .args(["ls-files", "crates/*/Cargo.toml", "crates/*/src/**"])
+            .args([
+                "ls-files",
+                "crates/*/Cargo.toml",
+                "crates/*/src/**",
+                "crates/*/examples/**",
+            ])
             .output()
             .unwrap();
         assert!(sources.status.success(), "{sources:?}");
