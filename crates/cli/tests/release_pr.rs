@@ -1522,6 +1522,43 @@ changelog-template = """
     use serde_json::{Value, json};
 
     #[test]
+    fn pep440_release_as_comment_updates_the_python_release_plan() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'pep440'").unwrap();
+        fs::write(
+            repo.0.join("pyproject.toml"),
+            "[project]\nname = 'fixture'\nversion = '1.4.0'\n",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.4.0"]);
+        repo.commit("fix: packaging");
+        let path = mock_forge(&repo);
+        let first = release(&repo, &path);
+        assert!(first.status.success(), "{first:?}");
+        set_comments(
+            &repo,
+            json!([{"id":11,"user":{"login":"writer"},"body":"/bumpthis release-as 1.4.0-01"}]),
+        );
+        let result = release(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let head = "bumpthis/release/main";
+        assert!(
+            repo.git(&["show", "-s", "--format=%B", head])
+                .contains("Release-As: 1.4.0.post1")
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:pyproject.toml"])
+                .contains("version = '1.4.0.post1'")
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+                .contains("# 1.4.0.post1 (")
+        );
+    }
+
+    #[test]
     fn comment_commands_reconcile_the_managed_commit_and_survive_merge() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(

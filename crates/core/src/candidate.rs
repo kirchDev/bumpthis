@@ -69,6 +69,11 @@ impl ReleaseVersion {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
+        (StableVersion::parse_release(text).is_some() || Self::parse_candidate(text).is_some())
+            .then(|| Self(text.into()))
+    }
+
+    pub(crate) fn parse_semver(text: &str) -> Option<Self> {
         if StableVersion::parse(text).is_none() {
             candidate_parts(text)?;
         }
@@ -79,11 +84,23 @@ impl ReleaseVersion {
         &self.0
     }
     pub fn candidate_channel(&self) -> Option<CandidateChannel> {
-        Some(candidate_parts(&self.0)?.1)
+        Some(self.candidate()?.1)
     }
 
     pub fn candidate_base(&self) -> Option<StableVersion> {
-        Some(candidate_parts(&self.0)?.0)
+        Some(self.candidate()?.0)
+    }
+
+    fn candidate(&self) -> Option<(StableVersion, CandidateChannel, &str)> {
+        Self::parse_candidate(&self.0)
+    }
+
+    fn parse_candidate(text: &str) -> Option<(StableVersion, CandidateChannel, &str)> {
+        VersionScheme::ALL.into_iter().find_map(|scheme| {
+            let scheme = scheme.implementation();
+            let candidate = scheme.candidate_parts(text)?;
+            (scheme.prerelease_tag(text)?.as_ref() == text).then_some(candidate)
+        })
     }
 }
 
@@ -99,7 +116,7 @@ impl fmt::Display for ReleaseVersion {
     }
 }
 
-fn candidate_parts(text: &str) -> Option<(StableVersion, CandidateChannel, &str)> {
+pub(crate) fn candidate_parts(text: &str) -> Option<(StableVersion, CandidateChannel, &str)> {
     let (version, metadata) = text.split_at(text.find('+').unwrap_or(text.len()));
     let (base, pre) = version.split_once('-')?;
     let (channel, counter) = pre.split_once('.')?;
@@ -157,10 +174,14 @@ pub(crate) fn spell_candidate(
 ) -> String {
     let base = base.as_str();
     let (core, metadata) = base.split_at(base.find('+').unwrap_or(base.len()));
-    let counter = match previous {
+    let counter = candidate_counter(previous);
+    format!("{core}-{}.{counter}{metadata}", channel.as_str())
+}
+
+pub(crate) fn candidate_counter(previous: Option<(&str, bool)>) -> String {
+    match previous {
         Some((counter, true)) => crate::version::increment(counter),
         Some((counter, false)) => counter.to_owned(),
         None => "1".into(),
-    };
-    format!("{core}-{}.{counter}{metadata}", channel.as_str())
+    }
 }

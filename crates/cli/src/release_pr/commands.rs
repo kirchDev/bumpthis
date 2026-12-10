@@ -16,7 +16,7 @@ impl Commands {
     pub fn read(
         discussion: &Discussion<'_>,
         config: &Config,
-        validate_version: impl Fn(&StableVersion) -> Result<(), Diagnostic>,
+        validate_version: impl Fn(&str) -> Result<StableVersion, Diagnostic>,
     ) -> Result<Self, Diagnostic> {
         let comments = discussion.comments().map_err(forge_error)?;
         let mut result = Self::default();
@@ -62,19 +62,15 @@ impl Commands {
                             "Ignored prerelease command because it requires a channel or off."
                         }
                     },
-                    "release-as" => match StableVersion::parse(value) {
-                        Some(version) => match validate_version(&version) {
-                            Ok(()) => {
-                                result.instructions.version = Some(version);
-                                "Applied release-as command."
-                            }
-                            Err(reason) => {
-                                detail =
-                                    format!("Ignored release-as {version}. {}", reason.message);
-                                &detail
-                            }
-                        },
-                        None => "Ignored release-as command because it requires a stable version.",
+                    "release-as" => match validate_version(value) {
+                        Ok(version) => {
+                            result.instructions.version = Some(version);
+                            "Applied release-as command."
+                        }
+                        Err(reason) => {
+                            detail = format!("Ignored release-as {value}. {}", reason.message);
+                            &detail
+                        }
                     },
                     "notes" | "release-notes"
                         if !value.is_empty()

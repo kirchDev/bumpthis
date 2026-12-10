@@ -117,6 +117,7 @@ fn parse(root: &Path, revision: Option<&str>, files: &Files) -> Result<Config, D
         _ => unreachable!("only native config names are requested"),
     };
     let mut config = settings.resolve().map_err(|e| e.at(file()))?;
+    version_files::validate_schemes(root, revision, &config)?;
     config.commit_rules = commit_rules::CommitRules::select(&config.plugins, root, revision)?;
     Ok(config)
 }

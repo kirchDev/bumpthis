@@ -85,6 +85,9 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
     for note in &prediction.detection {
         println!("{note}");
     }
+    for diagnostic in &prediction.state.ignored_tags {
+        println!("{}", diagnostic.message);
+    }
     for (commit, decision) in prediction
         .state
         .commits
