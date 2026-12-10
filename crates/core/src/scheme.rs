@@ -59,6 +59,10 @@ pub trait ReleaseScheme: sealed::Sealed {
         StableVersion::parse(text)
     }
 
+    fn ignored_tag(&self, _text: &str) -> bool {
+        false
+    }
+
     fn initial_version(&self) -> &'static str {
         "0.1.0"
     }

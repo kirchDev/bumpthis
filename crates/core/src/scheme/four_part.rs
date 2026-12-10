@@ -13,6 +13,10 @@ impl ReleaseScheme for FourPart {
         StableVersion::parse_four_part(text)
     }
 
+    fn ignored_tag(&self, text: &str) -> bool {
+        self.parse_stable(text).is_none() && StableVersion::parse_any(text).is_some()
+    }
+
     fn initial_version(&self) -> &'static str {
         "0.1.0.1"
     }

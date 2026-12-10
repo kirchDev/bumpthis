@@ -536,7 +536,7 @@ fn release_tags(
             continue;
         };
         let version = scheme.parse_stable(text);
-        let other_scheme = version.is_none() && StableVersion::parse_any(text).is_some();
+        let other_scheme = version.is_none() && scheme.ignored_tag(text);
         if version.is_none()
             && !other_scheme
             && !text.contains("-nightly.")

@@ -192,6 +192,29 @@ fn four_part_uses_its_first_version_after_a_scheme_switch() {
     let explain = repo.run("explain", &[]);
     assert!(explain.status.success(), "{explain:?}");
     assert!(String::from_utf8_lossy(&explain.stdout).contains("Ignored tag 'v1.4.0'"));
+    let doctor = repo.run("doctor", &[]);
+    assert!(doctor.status.success(), "{doctor:?}");
+}
+
+#[test]
+fn legacy_schemes_keep_explain_silent_about_stray_four_part_tags() {
+    for scheme in ["semver", "calver"] {
+        let repo = Repo::new();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("version-scheme = '{scheme}'"),
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: base");
+        repo.git(&["tag", "v1.2.3.4"]);
+        repo.commit("fix: correct search");
+
+        let out = repo.run("explain", &["--json", "--date", "2026-03-01"]);
+        assert!(out.status.success(), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(doc["data"].get("ignoredTags").is_none(), "{doc}");
+    }
 }
 
 #[test]

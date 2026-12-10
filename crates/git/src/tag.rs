@@ -50,16 +50,17 @@ impl TagFormat {
         tag: &str,
         scheme: VersionScheme,
     ) -> Option<crate::Error> {
-        if self.version_for_scheme(tag, scheme).is_some() {
+        let scheme_impl = scheme.implementation();
+        let matching = self.version_text(tag);
+        if matching.is_some_and(|text| {
+            scheme_impl.parse_stable(text).is_some() || scheme_impl.ignored_tag(text)
+        }) {
             return None;
         }
-        let numeric = tag
-            .strip_prefix(&self.prefix)
-            .and_then(|v| v.strip_suffix(&self.suffix))
-            .is_some_and(|v| {
-                v.starts_with(|c: char| c.is_ascii_digit())
-                    && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-            });
+        let numeric = matching.is_some_and(|v| {
+            v.starts_with(|c: char| c.is_ascii_digit())
+                && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        });
         // A missing or extra "v" is also plausible inside a component namespace.
         let alternate = tag
             .strip_prefix(self.prefix.trim_end_matches('v'))
@@ -72,9 +73,9 @@ impl TagFormat {
             .unwrap_or(tag);
         if !numeric
             && alternate
-                .and_then(|text| scheme.implementation().parse_stable(text))
+                .and_then(|text| scheme_impl.parse_stable(text))
                 .is_none()
-            && scheme.implementation().parse_stable(bare).is_none()
+            && scheme_impl.parse_stable(bare).is_none()
         {
             return None;
         }

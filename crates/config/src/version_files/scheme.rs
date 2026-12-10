@@ -37,15 +37,17 @@ fn validate(
     ))
 }
 
-pub(super) fn validate_file(config: &Config, file: &VersionFile) -> Result<(), Diagnostic> {
+pub(super) fn file_scheme(config: &Config, file: &VersionFile) -> VersionScheme {
     let name = file
         .component
         .as_deref()
         .or_else(|| inferred_owner(config, Path::new(&file.path)));
-    let scheme = name
-        .and_then(|name| config.components.get(name))
-        .map_or(config.version_scheme, |component| component.version_scheme);
-    validate(scheme, &file.path, Some(file))
+    name.and_then(|name| config.components.get(name))
+        .map_or(config.version_scheme, |component| component.version_scheme)
+}
+
+pub(super) fn validate_file(config: &Config, file: &VersionFile) -> Result<(), Diagnostic> {
+    validate(file_scheme(config, file), &file.path, Some(file))
 }
 
 pub(crate) fn validate_scheme_updaters(
