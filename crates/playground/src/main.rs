@@ -1,12 +1,12 @@
 //! One prediction per WASI instance. The browser supplies memory-backed stdio.
 use bumpthis_core::{
-    BuildChannel, BumpRules, HistoryEffect, Prerelease, ReleaseVersion, RevertTarget,
-    StableVersion, UtcDate, VersionScheme, VersionStage, bump_history,
+    BuildChannel, Bump, BumpRules, CalVerPattern, HistoryEffect, Prerelease, ReleaseContext,
+    ReleaseScheme, ReleaseVersion, ReleaseVersionError, RevertTarget, StableVersion, UtcDate,
+    VersionScheme, VersionTarget, bump_history,
     changelog::render_grouped_changelog,
     parse,
     pull_request::{pull_request_trailer, squash_suffix},
     revert_markers::{is_object_id, revert_markers},
-    snapshot,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,6 +21,10 @@ struct Input {
     commits: Vec<Entry>,
     #[serde(default)]
     version_scheme: VersionScheme,
+    #[serde(default)]
+    calver_pattern: Option<String>,
+    #[serde(default)]
+    targets: Vec<VersionTarget>,
     #[serde(default)]
     prerelease: String,
     #[serde(default)]
@@ -67,14 +71,28 @@ fn predict(input: Input) -> Result<Value, String> {
         return Err("A playground input can contain at most 500 commits. Use a narrower range (<tag>..HEAD).".into());
     }
     let tag = input.base_tag.trim();
-    let scheme = input.version_scheme.implementation();
+    let pattern = match (input.version_scheme, input.calver_pattern.as_deref()) {
+        (VersionScheme::CalVer, Some(text)) => Some(
+            text.parse::<CalVerPattern>()
+                .map_err(|reason| format!("Invalid CalVer pattern '{text}': {reason}."))?,
+        ),
+        (VersionScheme::CalVer, None) => Some(CalVerPattern::default()),
+        _ => None,
+    };
+    let scheme = pattern.as_ref().map_or_else(
+        || input.version_scheme.implementation(),
+        |pattern| input.version_scheme.with_pattern(pattern),
+    );
     let baseline = if tag.is_empty() {
         None
     } else {
         Some(
-            scheme.parse_stable(tag.strip_prefix('v').unwrap_or(tag)).ok_or(
-                "Enter a stable base tag such as v1.2.3, or leave it empty for a first release.",
-            )?,
+            scheme
+                .parse_stable(tag.strip_prefix('v').unwrap_or(tag))
+                .ok_or(format!(
+                    "Enter a stable base tag such as {}, or leave it empty for a first release.",
+                    scheme.stable_example()
+                ))?,
         )
     };
     let mut rules = BumpRules::default();
@@ -107,23 +125,25 @@ fn predict(input: Input) -> Result<Value, String> {
         });
         (i, parse(&entry.message), effect)
     });
-    let stage = baseline
-        .as_ref()
-        .map_or(VersionStage::BelowOne, |version| scheme.stage(version));
+    let stage = scheme.stage(baseline.as_ref().unwrap_or(&scheme.zero()));
     let report = bump_history(history, stage, &rules);
-    // Calendar arithmetic also needs the date and tag history parsed below.
-    let initial = scheme.default_initial();
-    let version = if scheme.needs_date() {
-        StableVersion::next_release(baseline.as_ref(), &initial, report.bump)
-    } else {
-        scheme
-            .next_release(report.bump, baseline.as_ref(), &initial, Default::default())
-            .expect("a scheme without a required date needs no date")
-    };
-    let version = version
-        .map(|base| selected_version(&input, baseline.as_ref(), base))
-        .transpose()?;
+    let version = selected_version(&input, scheme, pattern, baseline.as_ref(), report.bump)?;
     let next = version.as_deref();
+    let mut version_targets = Vec::new();
+    if let Some(next) = next.filter(|_| !input.targets.is_empty()) {
+        let version = ReleaseVersion::parse_for_scheme(next, scheme)
+            .or_else(|| ReleaseVersion::parse_preview_with(next, scheme))
+            .ok_or("The scheme produced an invalid release version.")?;
+        let mapping = BTreeMap::new();
+        let mut targets = input.targets;
+        targets.sort_unstable();
+        targets.dedup();
+        version_targets.extend(
+            targets
+                .into_iter()
+                .map(|target| target.render(".", input.version_scheme, &version, &mapping)),
+        );
+    }
     let pulls = pull_requests(&input.commits);
     let notes = render_grouped_changelog(next, &report, |i| pulls[*i]);
     let commits: Vec<_> = report
@@ -132,7 +152,7 @@ fn predict(input: Input) -> Result<Value, String> {
         .map(|c| json!({"bump": c.bump.to_string(), "rule": c.rule.as_str()}))
         .collect();
     Ok(
-        json!({"nextVersion": next, "bump": report.bump.to_string(), "commits": commits, "markdown": notes.markdown}),
+        json!({"nextVersion": next, "bump": report.bump.to_string(), "commits": commits, "markdown": notes.markdown, "versionTargets": version_targets}),
     )
 }
 
@@ -142,23 +162,80 @@ fn full_object_id(id: &str) -> bool {
 
 fn selected_version(
     input: &Input,
+    scheme: &dyn ReleaseScheme,
+    pattern: Option<CalVerPattern>,
     baseline: Option<&StableVersion>,
-    mut base: StableVersion,
-) -> Result<String, String> {
+    bump: Bump,
+) -> Result<Option<String>, String> {
     let prerelease = input.prerelease.trim();
     let channel = (!prerelease.is_empty())
         .then(|| prerelease.parse::<BuildChannel>())
         .transpose()?;
-    let calver = input.version_scheme == VersionScheme::CalVer;
-    let version_tags = if calver
+    if let Some(channel) = &channel {
+        scheme
+            .validate_prerelease(channel, None)
+            .map_err(|error| error.message)?;
+    }
+    let needs_date = scheme.needs_date() || matches!(channel, Some(BuildChannel::Nightly));
+    let needs_tags = scheme.needs_date()
         || matches!(
             channel,
             Some(BuildChannel::Nightly | BuildChannel::Candidate(_))
-        ) {
-        input.version_tags.as_str()
+        );
+    let date = (bump != Bump::None && needs_date)
+        .then(|| {
+            input.date.trim().parse::<UtcDate>().map_err(
+                |_| "Enter a valid UTC date in YYYY-MM-DD format for CalVer or nightly builds.",
+            )
+        })
+        .transpose()?;
+    let mut tags = if bump != Bump::None && needs_tags {
+        parse_version_tags(scheme, &input.version_tags)?
     } else {
-        ""
+        Vec::new()
     };
+    if let Some(baseline) = baseline {
+        tags.push((scheme.version_text(baseline).to_owned(), String::new()));
+    }
+    let base = scheme
+        .next_release(
+            bump,
+            baseline,
+            &scheme.default_initial(),
+            ReleaseContext { date, tags: &tags },
+        )
+        .map_err(|error| match error {
+            ReleaseVersionError::MissingDate => "Enter a UTC date for CalVer.".into(),
+            ReleaseVersionError::ShortYear(date) => {
+                format!("The UTC date {date} has an effective year before 2000 for the YY token.")
+            }
+        })?;
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let Some(channel) = channel else {
+        let version = scheme.version_text(&base);
+        if pattern.is_some_and(|pattern| !pattern.has_counter())
+            && tags.iter().any(|(tag, _)| tag == version)
+        {
+            return Err(format!(
+                "CalVer version {version} for period {version} would reuse tag 'v{version}'. Wait for the next period or add a counter to calver-pattern."
+            ));
+        }
+        return Ok(Some(version.to_owned()));
+    };
+    scheme
+        .validate_prerelease(&channel, Some(&base))
+        .map_err(|error| error.message)?;
+    Ok(Some(selected_prerelease(
+        input, scheme, &base, channel, date, &tags,
+    )?))
+}
+
+fn parse_version_tags(
+    scheme: &dyn ReleaseScheme,
+    version_tags: &str,
+) -> Result<Vec<(String, String)>, String> {
     let mut tags = Vec::new();
     for line in version_tags
         .lines()
@@ -169,37 +246,33 @@ fn selected_version(
         let tag = fields.next().unwrap();
         let version = tag.strip_prefix('v').unwrap_or(tag);
         let id = fields.next().unwrap_or_default();
-        if (ReleaseVersion::parse(version).is_none()
-            && ReleaseVersion::parse_preview(version).is_none())
-            || (!id.is_empty() && !full_object_id(id))
-            || fields.next().is_some()
-        {
+        let parsed = scheme
+            .parse_stable(version)
+            .map(|stable| scheme.version_text(&stable).to_owned())
+            .or_else(|| scheme.prerelease_tag(version).map(|text| text.into_owned()))
+            .or_else(|| {
+                ReleaseVersion::parse_preview_with(version, scheme).map(|_| version.to_owned())
+            });
+        let Some(parsed) =
+            parsed.filter(|_| (id.is_empty() || full_object_id(id)) && fields.next().is_none())
+        else {
             return Err(format!(
                 "Enter a version and an optional full Git object ID for each tag. Invalid tag: {line}"
             ));
-        }
-        tags.push((version.to_owned(), id.to_ascii_lowercase()));
+        };
+        tags.push((parsed, id.to_ascii_lowercase()));
     }
-    let utc_date = || {
-        input.date.trim().parse::<UtcDate>().map_err(|_| {
-            "Enter a valid UTC date in YYYY-MM-DD format for CalVer or nightly builds.".to_owned()
-        })
-    };
-    if calver {
-        base = utc_date()?.next_calver(
-            baseline
-                .iter()
-                .map(|version| version.as_str())
-                .chain(tags.iter().map(|(version, _)| version.as_str())),
-        );
-    }
-    let Some(channel) = channel else {
-        return Ok(base.to_string());
-    };
-    let scheme = input.version_scheme.implementation();
-    scheme
-        .validate_prerelease(&channel, Some(&base))
-        .map_err(|error| error.message)?;
+    Ok(tags)
+}
+
+fn selected_prerelease(
+    input: &Input,
+    scheme: &dyn ReleaseScheme,
+    base: &StableVersion,
+    channel: BuildChannel,
+    date: Option<UtcDate>,
+    tags: &[(String, String)],
+) -> Result<String, String> {
     let explicit_target = match channel {
         BuildChannel::Nightly | BuildChannel::Snapshot => input.target_id.trim(),
         BuildChannel::Candidate(_) => "",
@@ -216,34 +289,30 @@ fn selected_version(
         }
     }
     .map(str::to_ascii_lowercase);
-    Ok(match channel {
+    let prerelease = match &channel {
         BuildChannel::Candidate(channel) => {
             let previous = scheme
-                .highest_candidate(&base, &channel, &tags)
+                .highest_candidate(base, channel, tags)
                 .map(|(counter, id)| {
                     (
                         counter,
                         input.candidate_changed.unwrap_or(true) && target.as_deref() != Some(id),
                     )
                 });
-            scheme.prerelease(
-                &base,
-                Prerelease::Candidate {
-                    channel: &channel,
-                    previous,
-                },
-            )
+            Prerelease::Candidate { channel, previous }
         }
-        BuildChannel::Nightly => {
-            utc_date()?.nightly(&base, target.as_deref().unwrap_or("-"), &tags)
-        }
-        BuildChannel::Snapshot => snapshot(
-            &base,
-            target.as_deref().ok_or(
+        BuildChannel::Nightly => Prerelease::Nightly {
+            date: date.expect("a nightly with a release needs a date"),
+            target: target.as_deref().unwrap_or("-"),
+            tags,
+        },
+        BuildChannel::Snapshot => Prerelease::Snapshot {
+            target: target.as_deref().ok_or(
                 "Enter the full Git object ID of the target commit to predict a snapshot.",
             )?,
-        ),
-    })
+        },
+    };
+    Ok(scheme.prerelease(base, prerelease))
 }
 
 fn main() {

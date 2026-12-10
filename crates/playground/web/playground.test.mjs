@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { inflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
 import { predict } from '../../../dist/playground/predict.js';
 import {
@@ -201,6 +201,99 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
     assert.equal(result.nextVersion, expected);
     assert.equal(result.nextVersion, cli('next', '--date', date).nextVersion);
   }
+
+  const targets = [
+    'npm',
+    'crates-io',
+    'pypi',
+    'oci',
+    'android',
+    'apple',
+    'maven',
+    'nuget',
+    'rubygems',
+    'go',
+    'helm',
+    'debian',
+    'vscode',
+    'chrome'
+  ];
+  const targetConfig = targets
+    .map((target) => `[version-targets.".".${target}]`)
+    .join('\n');
+  const projectFileChecks = {
+    go: 'go.mod has no readable module directive.',
+    debian: 'debian/changelog has no readable changelog version.'
+  };
+  const firstCommit = git('rev-list', '--max-parents=0', 'HEAD');
+  for (const [versionScheme, baseline, expected, calverPattern, prerelease] of [
+    ['semver', '1.3.0', '1.4.0-rc.1', undefined, 'rc'],
+    ['calver', '26.03', '26.03-rc.1', 'YY.0M', 'rc'],
+    ['calver', '2026.3.2.3', '2026.3.3.0', 'YYYY.M.MINOR.MICRO'],
+    ['calver', '2026.09.2', '2026.10.0', 'YYYY.0W.MICRO'],
+    ['pep440', '1.3.0.post1', '1.4.0a1', undefined, 'a'],
+    ['four-part', '1.3.0.7', '1.4.0.8'],
+    ['sequential', '42', '43']
+  ]) {
+    const tagPrefix = calverPattern ?? versionScheme;
+    writeFileSync(
+      join(repo, 'bumpthis.toml'),
+      `version-scheme = "${versionScheme}"\ntag-template = 'test-${tagPrefix}-{version}'\n` +
+        (calverPattern ? `calver-pattern = "${calverPattern}"\n` : '') +
+        targetConfig
+    );
+    git('tag', `test-${tagPrefix}-${baseline}`, firstCommit);
+    const compared = cli(
+      'explain',
+      '--date',
+      date,
+      ...(prerelease ? ['--prerelease', prerelease] : [])
+    );
+    const result = predict(wasm, {
+      ...base,
+      baseTag: `v${baseline}`,
+      versionScheme,
+      calverPattern,
+      prerelease,
+      date,
+      targets,
+      commits
+    });
+    assert.equal(result.nextVersion, expected);
+    assert.equal(result.nextVersion, compared.nextVersion);
+    const renderedTargets = compared.versionTargets.map((row) => {
+      const fileCheck = projectFileChecks[row.target];
+      if (!fileCheck || row.version === undefined) return row;
+      const { blocker, ...rendered } = row;
+      assert.ok(blocker?.message.endsWith(fileCheck));
+      return rendered;
+    });
+    assert.deepEqual(result.versionTargets, renderedTargets);
+    assert.equal(result.versionTargets.length, targets.length);
+    assert.ok(
+      result.versionTargets.every((target) => !('buildNumbers' in target))
+    );
+    if (calverPattern === 'YY.0M') {
+      const npm = result.versionTargets.find(
+        (target) => target.target === 'npm'
+      );
+      assert.match(npm.blocker.message, /require SemVer/);
+      assert.ok(npm.blocker.suggestion);
+      assert.equal('version' in npm, false);
+    }
+  }
+  assert.throws(
+    () =>
+      predict(wasm, {
+        ...base,
+        commits,
+        versionScheme: 'calver',
+        calverPattern: 'invalid',
+        date,
+        targets
+      }),
+    /the pattern must start with YYYY or YY/
+  );
 });
 
 test('pasted pager logs accept visible NUL separators and preserve commit text', async () => {
@@ -238,7 +331,7 @@ test('forecasts and shared links ignore fields hidden for the selected version f
   const { fragment } = await shareInput(stale);
   assert.deepEqual(
     JSON.parse(inflateRawSync(Buffer.from(fragment.slice(4), 'base64url'))),
-    candidate
+    { ...candidate, version: 2 }
   );
 
   const snapshot = {
@@ -261,25 +354,53 @@ test('forecasts and shared links ignore fields hidden for the selected version f
 test('shared examples round-trip ordered messages, IDs, options and Unicode', async () => {
   const input = {
     ...base,
-    version: 1,
+    version: 2,
     versionScheme: 'calver',
+    calverPattern: 'YY.0M.MICRO',
     prerelease: 'nightly',
     date: '2026-03-08',
     targetId: 'a'.repeat(40),
-    versionTags: 'v2026.3.0',
+    versionTags: 'v26.03.0',
+    targets: [
+      'pypi',
+      'oci',
+      'maven',
+      'nuget',
+      'rubygems',
+      'go',
+      'helm',
+      'debian',
+      'vscode',
+      'chrome'
+    ],
     commits: [
       { id: 'beef', message: 'feat: 100% 🎶 #2\n\nBody' },
       { message: 'revert: beef' }
     ]
   };
   const { fragment } = await shareInput(input);
-  assert.match(fragment, /^#v2\.[\w-]+$/);
+  assert.match(fragment, /^#v3\.[\w-]+$/);
   assert.deepEqual(await readFragment(fragment), input);
   const legacy = { ...base, version: 1, commits: input.commits };
   assert.deepEqual(
     await readFragment('#' + encodeURIComponent(JSON.stringify(legacy))),
     legacy
   );
+  const legacyCalver = {
+    ...legacy,
+    versionScheme: 'calver',
+    date: '2026-03-08'
+  };
+  const oldFragment =
+    '#v2.' + deflateRawSync(JSON.stringify(legacyCalver)).toString('base64url');
+  const restored = await readFragment(oldFragment);
+  assert.deepEqual(restored, legacyCalver);
+  const oldPreview = predict(wasm, {
+    ...restored,
+    commits: [{ message: 'fix: export' }]
+  });
+  assert.equal(oldPreview.nextVersion, '2026.3.0');
+  assert.deepEqual(oldPreview.versionTargets, []);
   assert.deepEqual(
     await readImport(`https://bumpthis.dev/playground${fragment}`, base),
     input
@@ -287,7 +408,7 @@ test('shared examples round-trip ordered messages, IDs, options and Unicode', as
   assert.deepEqual(await readImport(JSON.stringify(input), base), input);
   for (const bad of [
     '#%ZZ',
-    '#' + encodeURIComponent(JSON.stringify({ ...input, version: 2 })),
+    '#' + encodeURIComponent(JSON.stringify(input)),
     '#%7B%7D',
     '#' + 'x'.repeat(8000)
   ]) {
