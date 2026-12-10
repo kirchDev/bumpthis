@@ -506,7 +506,7 @@ async function submitTransfer() {
               class="grid items-start gap-3 rounded-md bg-muted/30 p-3 shadow-none sm:grid-cols-[minmax(0,1fr)_9rem]"
             >
               <div class="grid min-w-0 gap-2 text-sm">
-                <div class="flex items-center justify-between gap-2">
+                <div class="flex items-end justify-between gap-2">
                   <label
                     :for="`commit-message-${index + 1}`"
                     class="font-medium"
@@ -545,7 +545,7 @@ async function submitTransfer() {
               <div class="grid gap-2 text-sm">
                 <label
                   :for="`commit-id-${index + 1}`"
-                  class="font-medium sm:flex sm:min-h-8 sm:items-center sm:gap-1"
+                  class="font-medium sm:flex sm:min-h-8 sm:items-end sm:gap-1"
                 >
                   ID
                   <span class="font-normal text-muted-foreground"
