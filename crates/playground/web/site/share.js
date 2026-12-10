@@ -1,5 +1,14 @@
 const maxFragment = 8000;
 export const maxCommits = 500;
+export const defaultCalverPattern = 'YYYY.M.MICRO';
+const versionSchemes = [
+  'semver',
+  'calver',
+  'pep440',
+  'four-part',
+  'sequential'
+];
+const versionTargets = ['npm', 'crates-io', 'pypi', 'oci', 'android', 'apple'];
 const commitLimit = `A playground input can contain at most ${maxCommits} commits. Use a narrower range (<tag>..HEAD).`;
 const objectId = '[0-9a-f]{40}(?:[0-9a-f]{24})?';
 
@@ -13,6 +22,7 @@ export function visibleVersionFields({ versionScheme, prerelease = '' }) {
   const nightly = channel === 'nightly';
   const snapshot = channel === 'snapshot';
   return {
+    calverPattern: calver,
     date: calver || nightly,
     targetId: nightly || snapshot,
     versionTags: calver || (channel !== '' && !snapshot),
@@ -30,7 +40,10 @@ function activeVersionInput(input) {
 
 export async function shareInput(input) {
   checkCommitLimit(input.commits);
-  const text = JSON.stringify(activeVersionInput(input));
+  const active = activeVersionInput({ ...input, version: 2 });
+  if (active.versionScheme === 'calver')
+    active.calverPattern ??= defaultCalverPattern;
+  const text = JSON.stringify(active);
   const stream = new Blob([text])
     .stream()
     .pipeThrough(new CompressionStream('deflate-raw'));
@@ -38,14 +51,18 @@ export async function shareInput(input) {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   const fragment =
-    '#v2.' +
+    '#v3.' +
     btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
   return fragment.length <= maxFragment ? { fragment } : { text };
 }
 
-export function readInput(text) {
+export function readInput(text, expectedVersion) {
   const input = JSON.parse(text);
-  if (input?.version !== 1)
+  const version = input?.version;
+  if (
+    (version !== 1 && version !== 2) ||
+    (expectedVersion !== undefined && version !== expectedVersion)
+  )
     throw new Error('Unsupported playground input version.');
   if (
     typeof input.baseTag !== 'string' ||
@@ -58,17 +75,25 @@ export function readInput(text) {
     );
   }
   checkCommitLimit(input.commits);
+  const schemes = version === 1 ? ['semver', 'calver'] : versionSchemes;
   if (
     (input.versionScheme !== undefined &&
-      !['semver', 'calver'].includes(input.versionScheme)) ||
+      !schemes.includes(input.versionScheme)) ||
     (input.prerelease !== undefined && typeof input.prerelease !== 'string')
   )
     throw new Error('Invalid playground input. Check the version options.');
   const active = activeVersionInput(input);
+  if (version === 1) {
+    delete active.calverPattern;
+    delete active.targets;
+  }
   if (
-    !['date', 'targetId', 'versionTags'].every(
+    !['calverPattern', 'date', 'targetId', 'versionTags'].every(
       (key) => active[key] === undefined || typeof active[key] === 'string'
     ) ||
+    (active.targets !== undefined &&
+      (!Array.isArray(active.targets) ||
+        active.targets.some((target) => !versionTargets.includes(target)))) ||
     (active.candidateChanged !== undefined &&
       typeof active.candidateChanged !== 'boolean') ||
     !input.commits.every(
@@ -88,7 +113,8 @@ export async function readFragment(fragment) {
     throw new Error(
       'This link exceeds 8,000 characters of fragment data. Import the original input instead.'
     );
-  if (fragment.startsWith('#v2.')) {
+  const compressed = /^#v([23])\./.exec(fragment);
+  if (compressed) {
     const encoded = fragment.slice(4);
     if (!/^[\w-]+$/.test(encoded))
       throw new Error('Invalid compressed playground link.');
@@ -99,11 +125,14 @@ export async function readFragment(fragment) {
     const stream = new Blob([bytes])
       .stream()
       .pipeThrough(new DecompressionStream('deflate-raw'));
-    return readInput(await new Response(stream).text());
+    return readInput(
+      await new Response(stream).text(),
+      Number(compressed[1]) - 1
+    );
   }
   if (/^#v\d+\./.test(fragment))
     throw new Error('Unsupported playground link version.');
-  return readInput(decodeURIComponent(fragment.slice(1)));
+  return readInput(decodeURIComponent(fragment.slice(1)), 1);
 }
 
 function readGitLog(text) {

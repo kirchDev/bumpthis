@@ -10,16 +10,18 @@ import {
 import { playgroundExample as example } from '../../playground-example';
 
 interface Input {
-  version: 1;
+  version: 2;
   baseTag: string;
   breakingAsMinor: boolean;
   featureAsPatch: boolean;
-  versionScheme: 'semver' | 'calver';
+  versionScheme: VersionScheme;
+  calverPattern: string;
   prerelease: string;
   date: string;
   targetId: string;
   versionTags: string;
   candidateChanged: boolean;
+  targets: VersionTarget[];
   commits: { message: string; id?: string }[];
 }
 
@@ -28,9 +30,17 @@ interface Preview {
   bump: string;
   commits: { bump: string; rule: string }[];
   markdown: string;
+  versionTargets: {
+    target: VersionTarget;
+    version?: string;
+    suggestion?: string;
+    blocker?: { message: string; suggestion: string };
+  }[];
 }
 
 type ReleaseType = 'stable' | 'candidate' | 'nightly' | 'snapshot';
+type VersionScheme = (typeof schemeOptions)[number]['value'];
+type VersionTarget = keyof typeof targetLabels;
 
 declare const __PLAYGROUND_STARTING_PREVIEW__: Preview;
 
@@ -39,7 +49,10 @@ useSeoMeta({
   description: 'Try bumpthis release predictions and share runnable examples.'
 });
 
-const input = ref<Input>(structuredClone(example));
+const input = ref<Input>({
+  ...structuredClone(example),
+  targets: [...example.targets]
+});
 const startingInput = JSON.stringify(example);
 const route = useRoute();
 const forecast = shallowRef<(input: Input) => Preview>();
@@ -63,18 +76,73 @@ const releaseType = computed<ReleaseType>({
 });
 const schemeOptions = [
   { value: 'semver', label: 'SemVer', example: '1.4.0' },
-  { value: 'calver', label: 'CalVer', example: '2026.3.10' }
+  { value: 'calver', label: 'CalVer', example: '2026.3.10' },
+  { value: 'pep440', label: 'PEP 440', example: '1.4.0' },
+  { value: 'four-part', label: 'Four-part', example: '1.4.0.8' },
+  { value: 'sequential', label: 'Sequential', example: '43' }
 ] as const;
-const versionExample = computed(() =>
-  input.value.versionScheme === 'calver' ? '2026.3.10' : '1.4.0'
+const targetLabels = {
+  npm: 'npm',
+  'crates-io': 'crates.io',
+  pypi: 'PyPI',
+  oci: 'OCI images',
+  android: 'Android',
+  apple: 'iOS/macOS'
+} as const;
+const targetOptions = Object.keys(targetLabels) as VersionTarget[];
+const versionExample = computed(
+  () =>
+    schemeOptions.find(({ value }) => value === input.value.versionScheme)!
+      .example
 );
+const pep440 = computed(() => input.value.versionScheme === 'pep440');
+const stableOnly = computed(() =>
+  ['four-part', 'sequential'].includes(input.value.versionScheme)
+);
+
+function selectScheme(value: VersionScheme) {
+  input.value.versionScheme = value;
+  if (stableOnly.value || (pep440.value && versionFields.value.targetId)) {
+    input.value.prerelease = '';
+  } else if (releaseType.value === 'candidate') {
+    const channel = input.value.prerelease;
+    if (pep440.value && !['a', 'b', 'rc'].includes(channel)) {
+      input.value.prerelease = 'rc';
+    } else if (!pep440.value && ['a', 'b'].includes(channel)) {
+      input.value.prerelease = channel === 'a' ? 'alpha' : 'beta';
+    }
+  }
+  linkError.value = '';
+}
+
+function selectTarget(target: VersionTarget, selected: boolean) {
+  input.value.targets = targetOptions.filter((option) =>
+    option === target ? selected : input.value.targets.includes(option)
+  );
+  linkError.value = '';
+}
+
+function candidateExample(channel: string) {
+  return pep440.value
+    ? `${versionExample.value}${channel}1`
+    : `${versionExample.value}-${channel}.1`;
+}
+
 const releaseOptions = computed(() => {
   const base = versionExample.value;
+  const stable = { value: 'stable', label: 'Stable', example: base } as const;
+  if (stableOnly.value) return [stable];
   const channel =
     releaseType.value === 'candidate' ? input.value.prerelease.trim() : 'rc';
+  const candidate = {
+    value: 'candidate',
+    label: 'Candidate',
+    example: candidateExample(channel)
+  } as const;
+  if (pep440.value) return [stable, candidate];
   return [
-    { value: 'stable', label: 'Stable', example: base },
-    { value: 'candidate', label: 'Candidate', example: `${base}-${channel}.1` },
+    stable,
+    candidate,
     {
       value: 'nightly',
       label: 'Nightly',
@@ -88,10 +156,10 @@ const releaseOptions = computed(() => {
   ] as const;
 });
 const candidateOptions = computed(() =>
-  ['rc', 'beta', 'alpha'].map((value) => ({
+  (pep440.value ? ['rc', 'b', 'a'] : ['rc', 'beta', 'alpha']).map((value) => ({
     value,
     label: value,
-    example: `${versionExample.value}-${value}.1`
+    example: candidateExample(value)
   }))
 );
 
@@ -105,35 +173,12 @@ const transferStatus = ref('');
 const gitLogCommand =
   'git --no-pager log --no-color --format=medium <tag>..HEAD';
 
-const current = computed<Input>(() => {
-  const {
-    baseTag,
-    breakingAsMinor,
-    featureAsPatch,
-    versionScheme,
-    prerelease,
-    date,
-    targetId,
-    versionTags,
-    candidateChanged,
-    commits
-  } = input.value;
-  return {
-    version: 1,
-    baseTag,
-    breakingAsMinor,
-    featureAsPatch,
-    versionScheme,
-    prerelease,
-    date,
-    targetId,
-    versionTags,
-    candidateChanged,
-    commits: commits.map(({ message, id }) =>
-      id ? { message, id } : { message }
-    )
-  };
-});
+const current = computed<Input>(() => ({
+  ...input.value,
+  commits: input.value.commits.map(({ message, id }) =>
+    id ? { message, id } : { message }
+  )
+}));
 
 const release = computed<{ preview?: Preview; error?: string; pending?: true }>(
   () => {
@@ -157,6 +202,8 @@ function restoreInput(restored: Partial<Input>) {
   input.value = {
     ...example,
     ...restored,
+    version: 2,
+    targets: restored.targets ?? [],
     prerelease: restored.prerelease?.trim() ?? ''
   };
 }
@@ -183,7 +230,7 @@ onMounted(async () => {
       } catch (error) {
         if (active) {
           dismissDeletionToast();
-          input.value = { ...example, baseTag: '', commits: [] };
+          input.value = { ...example, baseTag: '', commits: [], targets: [] };
           linkError.value = String(error);
         }
       } finally {
@@ -300,13 +347,16 @@ function restoreTransferFocus(event: Event) {
 
 async function submitTransfer() {
   if (importing.value) {
+    const text = transferText.value;
     try {
-      const restored = await readImport(transferText.value, current.value);
+      const restored = await readImport(text, current.value);
+      if (!transferOpen.value || text !== transferText.value) return;
       restoreInput(restored);
       linkError.value = '';
       transferOpen.value = false;
     } catch (error) {
-      transferStatus.value = String(error);
+      if (transferOpen.value && text === transferText.value)
+        transferStatus.value = String(error);
     }
   } else {
     try {
@@ -355,16 +405,16 @@ async function submitTransfer() {
               id="playground-base-tag"
               v-model="input.baseTag"
               class="font-mono"
-              placeholder="No previous release"
+              :placeholder="`e.g. v${versionExample}`"
               spellcheck="false"
             />
           </div>
           <PlaygroundSelect
             id="playground-scheme"
-            v-model="input.versionScheme"
+            :model-value="input.versionScheme"
             label="Scheme"
             :options="schemeOptions"
-            @update:model-value="linkError = ''"
+            @update:model-value="selectScheme"
           />
           <PlaygroundSelect
             id="playground-release-type"
@@ -375,13 +425,29 @@ async function submitTransfer() {
           />
         </div>
         <div
-          v-if="
-            versionFields.date ||
-            versionFields.targetId ||
-            releaseType === 'candidate'
+          class="grid gap-3"
+          :class="
+            versionFields.calverPattern &&
+            (versionFields.targetId || releaseType === 'candidate')
+              ? 'sm:grid-cols-4'
+              : 'sm:grid-cols-3'
           "
-          class="grid gap-3 sm:grid-cols-2"
         >
+          <div
+            v-if="versionFields.calverPattern"
+            class="grid min-w-0 gap-2 text-sm"
+          >
+            <label for="playground-pattern" class="font-medium"
+              >CalVer pattern</label
+            >
+            <UiInput
+              id="playground-pattern"
+              v-model="input.calverPattern"
+              class="font-mono"
+              :placeholder="example.calverPattern"
+              spellcheck="false"
+            />
+          </div>
           <PlaygroundDatePicker
             v-if="versionFields.date"
             v-model="input.date"
@@ -406,6 +472,54 @@ async function submitTransfer() {
               placeholder="Uses last commit ID by default"
               spellcheck="false"
             />
+          </div>
+          <div class="grid min-w-0 gap-2 text-sm">
+            <label
+              id="playground-targets-label"
+              for="playground-targets"
+              class="font-medium"
+            >
+              Version targets
+            </label>
+            <UiPopover>
+              <UiPopoverTrigger as-child>
+                <UiButton
+                  id="playground-targets"
+                  variant="outline"
+                  class="w-full justify-between font-normal"
+                  aria-labelledby="playground-targets-label playground-targets-value"
+                >
+                  <span id="playground-targets-value"
+                    >{{ input.targets.length }} selected</span
+                  >
+                  <Icon
+                    name="lucide:chevron-down"
+                    class="size-4"
+                    aria-hidden="true"
+                  />
+                </UiButton>
+              </UiPopoverTrigger>
+              <UiPopoverContent
+                align="start"
+                aria-labelledby="playground-targets-label"
+                class="grid w-52 gap-3"
+              >
+                <div
+                  v-for="target in targetOptions"
+                  :key="target"
+                  class="flex items-center justify-between gap-2 text-sm"
+                >
+                  <label :for="`version-target-${target}`">{{
+                    targetLabels[target]
+                  }}</label>
+                  <UiSwitch
+                    :id="`version-target-${target}`"
+                    :model-value="input.targets.includes(target)"
+                    @update:model-value="selectTarget(target, $event)"
+                  />
+                </div>
+              </UiPopoverContent>
+            </UiPopover>
           </div>
         </div>
         <div v-if="versionFields.versionTags" class="grid gap-2 text-sm">
@@ -599,7 +713,64 @@ async function submitTransfer() {
           <UiAlert v-if="release.error" variant="destructive">
             <UiAlertDescription>{{ release.error }}</UiAlertDescription>
           </UiAlert>
-          <div>
+          <div v-if="release.preview?.versionTargets.length">
+            <h3 id="target-versions-title" class="font-medium">
+              Target versions
+            </h3>
+            <table
+              aria-labelledby="target-versions-title"
+              class="mt-2 w-full table-fixed text-start text-sm wrap-anywhere"
+            >
+              <thead>
+                <tr class="border-b border-border text-start">
+                  <th
+                    scope="col"
+                    class="w-[18%] pe-2 pb-2 text-start font-medium"
+                  >
+                    Target
+                  </th>
+                  <th
+                    scope="col"
+                    class="w-[26%] pe-2 pb-2 text-start font-medium"
+                  >
+                    Version
+                  </th>
+                  <th scope="col" class="pb-2 text-start font-medium">
+                    Verdict and suggestion
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in release.preview.versionTargets"
+                  :key="row.target"
+                  class="border-b border-border align-top"
+                >
+                  <th scope="row" class="py-2 pe-2 text-start font-medium">
+                    {{ targetLabels[row.target] }}
+                  </th>
+                  <td class="py-2 pe-2 font-mono">{{ row.version }}</td>
+                  <td class="py-2">
+                    <UiBadge
+                      :variant="row.blocker ? 'destructive' : 'secondary'"
+                    >
+                      {{ row.blocker ? 'Blocked' : 'Compatible' }}
+                    </UiBadge>
+                    <p v-if="row.blocker" class="mt-1">
+                      {{ row.blocker.message }}
+                    </p>
+                    <p
+                      v-if="row.blocker?.suggestion || row.suggestion"
+                      class="mt-1 text-muted-foreground"
+                    >
+                      {{ row.blocker?.suggestion ?? row.suggestion }}
+                    </p>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="release.preview">
             <h3 class="font-medium">Commit decisions</h3>
             <ol id="decisions" class="list-decimal ps-5 text-sm wrap-anywhere">
               <li
@@ -615,7 +786,7 @@ async function submitTransfer() {
               </li>
             </ol>
           </div>
-          <div>
+          <div v-if="release.preview">
             <h3 class="font-medium">Release notes</h3>
             <pre
               id="notes"
