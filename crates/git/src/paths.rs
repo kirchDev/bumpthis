@@ -228,7 +228,7 @@ impl<'a> ComponentHistory<'a> {
             &self.history,
             &self.tags,
             proposal,
-            scheme.implementation(),
+            scheme,
         )?;
         let child = proposal.and_then(|_| state.commits.pop());
         if let Some(root) = root {

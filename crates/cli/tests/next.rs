@@ -572,6 +572,114 @@ fn calendar_releases_count_only_matching_reachable_stable_tags() {
 }
 
 #[test]
+fn calendar_patterns_use_the_utc_iso_week_year() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-scheme = 'calver'\ncalver-pattern = 'YYYY.0W'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.git_with_env(
+        &["commit", "-qm", "feat: first release"],
+        &[("GIT_COMMITTER_DATE", "2027-01-04T00:30:00+02:00")],
+    );
+    for (flags, version) in [
+        (vec!["--json"], "2026.53"),
+        (vec!["--json", "--date", "2027-01-04"], "2027.01"),
+    ] {
+        let out = repo.run("next", &flags);
+        assert!(out.status.success(), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["data"]["nextVersion"], version);
+    }
+}
+
+#[test]
+fn calendar_pattern_changes_keep_the_stable_history_boundary() {
+    let repo = Repo::new();
+    repo.commit("feat: old release");
+    repo.git(&["tag", "v2026.3.8"]);
+    repo.commit("fix: first short release");
+    repo.git(&["tag", "v26.03.1.9"]);
+    repo.commit("feat: candidate feature");
+    repo.git(&["tag", "v26.03.2.0-rc.1"]);
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-scheme = 'calver'\ncalver-pattern = 'YY.0M.MINOR.MICRO'\n",
+    )
+    .unwrap();
+    repo.commit("fix: another correction");
+    let out = repo.run("next", &["--json", "--date", "2026-03-05"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["data"]["currentVersion"], "26.03.1.9");
+    assert_eq!(doc["data"]["nextVersion"], "26.03.2.0");
+    let out = repo.run("next", &["--json", "--date", "2026-04-01"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["data"]["nextVersion"], "26.04.0.0");
+}
+
+#[test]
+fn calendar_preview_suffixes_preserve_a_pattern_without_counters() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-scheme = 'calver'\ncalver-pattern = 'YY.0M'\n[version-targets.'.'.oci]\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("feat: preview this");
+    repo.git(&["tag", "v26.04-rc.3"]);
+    repo.git(&["tag", "v26.04-nightly.20260401.5"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    for (channel, version) in [
+        ("rc", "26.04-rc.3".to_owned()),
+        ("nightly", "26.04-nightly.20260401.5".to_owned()),
+        ("snapshot", format!("26.04-snapshot.g{head}")),
+    ] {
+        for command in ["next", "explain"] {
+            let out = repo.run(
+                command,
+                &["--json", "--date", "2026-04-01", "--prerelease", channel],
+            );
+            assert!(out.status.success(), "{out:?}");
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["data"]["nextVersion"], version);
+            if command == "explain" {
+                assert_eq!(doc["data"]["versionTargets"][0]["version"], version);
+            }
+        }
+    }
+}
+
+#[test]
+fn calendar_period_without_counters_cannot_reuse_a_stable_tag() {
+    let repo = Repo::new();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "version-scheme = 'calver'\ncalver-pattern = 'YY.0M'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("feat: already released");
+    repo.git(&["tag", "v26.04"]);
+    let retry = repo.run("next", &["--date", "2026-04-01"]);
+    assert!(retry.status.success(), "{retry:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&retry.stdout).trim(),
+        "No release pending."
+    );
+
+    repo.commit("fix: ready to ship");
+    let out = repo.run("next", &["--json", "--date", "2026-04-02"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["error"]["code"], "release.calver_tag_occupied");
+    assert!(doc["error"]["message"].as_str().unwrap().contains("26.04"));
+}
+
+#[test]
 fn nightly_series_use_the_component_base_utc_day_and_reachable_tags() {
     let repo = Repo::new();
     fs::write(repo.0.join("bumpthis.toml"), "[components.api]\nversion-scheme='calver'\ntag-template='r/{version}/api'\n[components.web]").unwrap();

@@ -191,9 +191,8 @@ pub(crate) fn preview_changes(
         let family = families.get(name);
         let baseline = family.or(last.get(name));
         let component = config.components.get(name);
-        let scheme = version_scheme(config, component);
         let patch = predict_version(
-            scheme.implementation(),
+            config.release_scheme(component),
             Bump::Patch,
             baseline,
             config.initial_version_for(component),
@@ -222,7 +221,7 @@ pub(crate) fn preview_changes(
                 component.map(|c| c.path.as_path()),
                 line.as_ref(),
                 Some((message, change)),
-                scheme,
+                version_scheme(config, component),
             )?;
             if is_correction {
                 let owns_path = component.map_or_else(

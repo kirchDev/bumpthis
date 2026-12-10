@@ -7,7 +7,13 @@ use std::{collections::BTreeMap, ops::Range, path::Path};
 
 fn marker_version(version: &str, scheme: VersionScheme) -> bool {
     match scheme {
-        VersionScheme::SemVer | VersionScheme::CalVer => semver(version),
+        VersionScheme::SemVer => semver(version),
+        VersionScheme::CalVer => {
+            let scheme = scheme.implementation();
+            semver(version)
+                || ReleaseVersion::parse_for_scheme(version, scheme).is_some()
+                || ReleaseVersion::parse_preview_with(version, scheme).is_some()
+        }
         _ => ReleaseVersion::parse_for_scheme(version, scheme.implementation()).is_some(),
     }
 }
@@ -417,8 +423,10 @@ fn plan_file<'a>(
             let target = config.and_then(|config| {
                 let name = crate::version_targets::file_owner(config, file)?;
                 let target = crate::version_targets::file_target(file.updater, path)?;
-                let version = bumpthis_core::ReleaseVersion::parse(main)
-                    .or_else(|| bumpthis_core::ReleaseVersion::parse_preview(main))?;
+                let version = bumpthis_core::ReleaseVersion::parse(main).or_else(|| {
+                    let scheme = config.release_scheme(config.components.get(name));
+                    bumpthis_core::ReleaseVersion::parse_preview_with(main, scheme)
+                })?;
                 crate::version_targets::render_one(config, name, target, &version)
             });
             if let Some(result) = target {

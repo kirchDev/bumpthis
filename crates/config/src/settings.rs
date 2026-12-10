@@ -6,7 +6,7 @@ use std::{
 };
 
 use bumpthis_core::changelog::ChangelogOptions;
-use bumpthis_core::{Bump, BumpRules, Diagnostic, VersionScheme};
+use bumpthis_core::{Bump, BumpRules, CalVerPattern, Diagnostic, ReleaseScheme, VersionScheme};
 use bumpthis_git::{StableVersion, TagFormat, VersionLine};
 use serde::{Deserialize, Serialize};
 
@@ -182,6 +182,7 @@ pub struct Config {
     pub maintenance_branches: BTreeMap<String, VersionLine>,
     pub api_minimum: bool,
     pub version_scheme: VersionScheme,
+    pub calver_pattern: Option<CalVerPattern>,
     pub version_files: Vec<VersionFile>,
     pub version_targets: crate::version_targets::SettingsByComponent,
     pub version_drift_exclude: BTreeSet<String>,
@@ -232,6 +233,7 @@ impl Default for Config {
             maintenance_branches: BTreeMap::new(),
             api_minimum: false,
             version_scheme: VersionScheme::default(),
+            calver_pattern: None,
             version_files: Vec::new(),
             version_targets: BTreeMap::new(),
             version_drift_exclude: BTreeSet::new(),
@@ -286,6 +288,7 @@ pub struct Component {
     pub changelog: ChangelogOptions,
     pub api_minimum: bool,
     pub version_scheme: VersionScheme,
+    pub calver_pattern: CalVerPattern,
     pub path: PathBuf,
     pub rules: Option<BumpRules>,
     pub tag_template: String,
@@ -437,6 +440,13 @@ pub(crate) struct Settings {
     /// Version numbering scheme for releases.
     #[serde(skip_serializing_if = "is_default")]
     version_scheme: VersionScheme,
+    /// CalVer fields: YYYY (full year) or YY (year minus 2000), optional M or 0M (month)
+    /// with optional D or 0D (day), or W or 0W (ISO week and week-year). A leading 0
+    /// pads the field to two digits. Optional MINOR and MICRO counters follow the date.
+    /// Examples: YYYY.M.MICRO (default), YY.0M, YYYY.0M.0D, YY.0W.MINOR.MICRO.
+    #[cfg_attr(test, schemars(regex(pattern = schema::CALVER_PATTERN)))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    calver_pattern: Option<String>,
     /// Literal version markers to update in each repository-relative file.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(test, schemars(extend("propertyNames" = {"minLength": 1})))]
@@ -500,6 +510,12 @@ pub(super) struct ComponentSettings {
     /// Version numbering scheme for releases.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) version_scheme: Option<VersionScheme>,
+    /// Override the inherited CalVer pattern for this component.
+    /// YYYY or YY, then optional M or 0M with optional D or 0D, or W or 0W,
+    /// then optional MINOR, MICRO, or MINOR.MICRO. Example: YYYY.0M.0D.MICRO.
+    #[cfg_attr(test, schemars(regex(pattern = schema::CALVER_PATTERN)))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) calver_pattern: Option<String>,
     /// Use the Rust API check to set the minimum release bump for this SemVer library.
     #[serde(default, skip_serializing_if = "is_default")]
     pub(super) api_minimum: bool,
@@ -579,6 +595,20 @@ fn initial_version(
     })
 }
 
+fn calver_pattern(value: &str, key: &str, enabled: bool) -> Result<CalVerPattern, Diagnostic> {
+    let invalid = |reason| {
+        Diagnostic::new(
+            "config.invalid_calver_pattern",
+            format!("{key}: invalid CalVer pattern '{value}': {reason}."),
+            "Use a CalVer pattern such as YYYY.M.MICRO or YY.0W.MINOR.MICRO.",
+        )
+    };
+    if !enabled {
+        return Err(invalid("calver-pattern requires version-scheme = 'calver'"));
+    }
+    value.parse().map_err(invalid)
+}
+
 impl Settings {
     /// Discovery and declarative imports supply release defaults and named components.
     pub(super) fn from_import(config: &Config) -> Self {
@@ -604,6 +634,7 @@ impl Settings {
             changelog: config.changelog.clone(),
             api_minimum: config.api_minimum,
             version_scheme: config.version_scheme,
+            calver_pattern: config.calver_pattern.map(|pattern| pattern.to_string()),
             release_as: config.release_as.as_ref().map(ToString::to_string),
             initial_version: Some(config.initial_version.to_string()),
             tag_template: Some(config.tag_template.clone()),
@@ -624,6 +655,9 @@ impl Settings {
                             api_minimum: c.api_minimum,
                             version_scheme: (c.version_scheme != config.version_scheme)
                                 .then_some(c.version_scheme),
+                            calver_pattern: (c.version_scheme == VersionScheme::CalVer
+                                && c.calver_pattern != config.calver_pattern.unwrap_or_default())
+                            .then(|| c.calver_pattern.to_string()),
                             path: Some(c.path.clone()),
                             tag_template: Some(c.tag_template.clone()),
                             breaking_as_minor_before_one: c
@@ -728,6 +762,17 @@ impl Settings {
             latest_release: self.latest_release,
             api_minimum: self.api_minimum,
             version_scheme: self.version_scheme,
+            calver_pattern: self
+                .calver_pattern
+                .as_deref()
+                .map(|pattern| {
+                    calver_pattern(
+                        pattern,
+                        "calver-pattern",
+                        self.version_scheme == VersionScheme::CalVer || !self.components.is_empty(),
+                    )
+                })
+                .transpose()?,
             version_drift_exclude: self.version_drift_exclude,
             version_markers: self.version_markers,
             version_files: self.version_files,
@@ -879,6 +924,21 @@ impl Settings {
                     initial_version(value, &format!("components.{name}.initial-version"), scheme)
                 })
                 .transpose()?;
+            let pattern = component
+                .calver_pattern
+                .as_deref()
+                .map(|pattern| {
+                    calver_pattern(
+                        pattern,
+                        &format!("components.{name}.calver-pattern"),
+                        scheme == VersionScheme::CalVer,
+                    )
+                })
+                .transpose()?
+                .or(config
+                    .calver_pattern
+                    .filter(|_| scheme == VersionScheme::CalVer))
+                .unwrap_or_default();
             if initial_version.is_none() && different_scheme {
                 initial_version = Some(scheme.implementation().default_initial());
             }
@@ -898,6 +958,7 @@ impl Settings {
                     path,
                     tag_template,
                     api_minimum: component.api_minimum,
+                    calver_pattern: pattern,
                     version_scheme: scheme,
                     rules,
                 },
@@ -1057,6 +1118,11 @@ impl Config {
                         "component '{name}' has a different version scheme"
                     )));
                 }
+                if component.calver_pattern != self.components[&members[0]].calver_pattern {
+                    return Err(invalid(format!(
+                        "component '{name}' has a different effective calver-pattern"
+                    )));
+                }
             }
         }
         Ok(())
@@ -1069,6 +1135,16 @@ impl Config {
         component
             .and_then(|c| c.initial_version.as_ref())
             .unwrap_or(&self.initial_version)
+    }
+
+    pub fn release_scheme<'a>(&'a self, component: Option<&'a Component>) -> &'a dyn ReleaseScheme {
+        match component {
+            Some(c) => c.version_scheme.with_pattern(&c.calver_pattern),
+            None => self.calver_pattern.as_ref().map_or_else(
+                || self.version_scheme.implementation(),
+                |pattern| self.version_scheme.with_pattern(pattern),
+            ),
+        }
     }
 
     pub fn rules_for<'a>(&'a self, component: Option<&'a Component>) -> &'a BumpRules {

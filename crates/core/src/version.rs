@@ -45,6 +45,7 @@ impl StableVersion {
                 .next()
                 .unwrap()
                 .split('.')
+                .map(|n| n.trim_start_matches('0'))
                 .map(|n| (n.len(), n))
         }
         numbers(&self.0).cmp(numbers(&other.0))

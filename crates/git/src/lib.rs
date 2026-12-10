@@ -16,7 +16,7 @@ pub use snapshot::{ApiSnapshots, ReleaseCheckout};
 mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;
-use bumpthis_core::{Location, ReleaseScheme, VersionScheme};
+use bumpthis_core::{Location, VersionScheme};
 pub use bumpthis_core::{StableVersion, VersionLine};
 pub use files::{
     RootFile, changeset_paths, directory_history, directory_renames, discover_worktree,
@@ -25,7 +25,7 @@ pub use files::{
 };
 pub use paths::{ComponentHistory, ProposedChange};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -311,6 +311,10 @@ fn history(path: &Path) -> Result<History, Error> {
     let Some(head) = head_commit(path)? else {
         return Ok(History::default());
     };
+    history_at(path, &head)
+}
+
+fn history_at(path: &Path, head: &str) -> Result<History, Error> {
     let mut command = git_command()?;
     let output = capture(
         path,
@@ -325,11 +329,11 @@ fn history(path: &Path) -> Result<History, Error> {
             "--encoding=UTF-8",
             "--date=format-local:%Y-%m-%d",
             "--format=%H%x00%cd%x00%h%x00%an%x00%P%x00%s%x00%B",
-            &head,
+            head,
             "--",
         ]),
     )?;
-    let bytes = output_bytes(output).map_err(|e| e.at(Location::Commit(head.clone())))?;
+    let bytes = output_bytes(output).map_err(|e| e.at(Location::Commit(head.into())))?;
     let text = String::from_utf8_lossy(&bytes);
     let mut fields = text.split_terminator('\0');
     let mut history = History::default();
@@ -339,7 +343,7 @@ fn history(path: &Path) -> Result<History, Error> {
             .ok_or_else(|| invalid_object("missing committer date", id))?;
         if id == head {
             history.target = Some(BuildTarget {
-                id: head.clone(),
+                id: head.into(),
                 utc_date: date.into(),
             });
         }
@@ -382,6 +386,16 @@ pub fn reachable_tags(path: &Path) -> Result<Vec<String>, Error> {
         return Ok(Vec::new());
     };
     reachable_tags_at(path, &head)
+}
+
+/// Check the exact tag ref, including tags outside the target's history.
+pub fn tag_exists(path: &Path, tag: &str) -> Result<bool, Error> {
+    let reference = format!("refs/tags/{tag}");
+    let result = git(path, &["show-ref", "--verify", "--quiet", &reference])?;
+    if result.output.status.code() == Some(1) {
+        return Ok(false);
+    }
+    output_bytes(result).map(|_| true)
 }
 
 /// List tags reachable from this commit, independently of the current checkout.
@@ -456,6 +470,14 @@ pub fn previous_release_tag_for_scheme(
     version: &StableVersion,
     scheme: VersionScheme,
 ) -> Result<Option<String>, Error> {
+    if scheme == VersionScheme::CalVer {
+        let history = history_at(path, &resolve_commit(path, commit)?)?;
+        return Ok(
+            release_tags(path, format, None, &tag_refs(path)?, &history, scheme)?
+                .last
+                .map(|release| release.tag),
+        );
+    }
     let scheme = scheme.implementation();
     Ok(reachable_tags_at(path, commit)?
         .into_iter()
@@ -550,9 +572,16 @@ fn release_tags(
     format: &TagFormat,
     line: Option<&VersionLine>,
     tags: &[u8],
-    graph: &HashMap<String, Commit>,
-    scheme: &dyn ReleaseScheme,
+    history: &History,
+    selector: VersionScheme,
 ) -> Result<ReleaseTags, Error> {
+    let graph = &history.graph;
+    let scheme = selector.implementation();
+    let distance = if selector == VersionScheme::CalVer {
+        distances(history)
+    } else {
+        HashMap::new()
+    };
     let mut result = ReleaseTags::default();
     let mut top: Vec<Release> = Vec::new();
     for record in tags.split(|b| *b == b'\n') {
@@ -600,7 +629,11 @@ fn release_tags(
             continue;
         }
         if let Some(best) = top.first() {
-            match scheme.compare(&version, &best.version) {
+            match distance
+                .get(best.commit.as_str())
+                .cmp(&distance.get(id.as_str()))
+                .then_with(|| scheme.compare(&version, &best.version))
+            {
                 Ordering::Less => continue,
                 Ordering::Greater => top.clear(),
                 Ordering::Equal => {}
@@ -627,6 +660,23 @@ fn release_tags(
     }
     result.last = top.into_iter().next();
     Ok(result)
+}
+
+fn distances(history: &History) -> HashMap<&str, usize> {
+    let mut distance = HashMap::new();
+    let mut queue = VecDeque::new();
+    if let Some(target) = &history.target {
+        queue.push_back((target.id.as_str(), 0));
+    }
+    while let Some((id, depth)) = queue.pop_front() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = distance.entry(id)
+            && let Some(commit) = history.graph.get(id)
+        {
+            entry.insert(depth);
+            queue.extend(commit.parents.iter().map(|p| (p.as_str(), depth + 1)));
+        }
+    }
+    distance
 }
 
 fn released_history(graph: &HashMap<String, Commit>, release: Option<&Release>) -> HashSet<String> {
@@ -743,11 +793,12 @@ fn checked_baseline(
     path: &Path,
     format: &TagFormat,
     line: Option<&VersionLine>,
-    graph: &HashMap<String, Commit>,
+    history: &History,
     tags: &[u8],
-    scheme: &dyn ReleaseScheme,
+    scheme: VersionScheme,
 ) -> Result<(ReleaseTags, HashSet<String>), Error> {
-    let tags = release_tags(path, format, line, tags, graph, scheme)?;
+    let tags = release_tags(path, format, line, tags, history, scheme)?;
+    let graph = &history.graph;
     let released = released_history(graph, tags.last.as_ref());
     check_shallow(path, graph, &released)?;
     if let Some(line) = line
@@ -787,9 +838,9 @@ pub fn read_release_baseline_for_scheme(
         path,
         format,
         line,
-        &history(path)?.graph,
+        &history(path)?,
         &tag_refs(path)?,
-        scheme.implementation(),
+        scheme,
     )?;
     Ok(release.last)
 }
@@ -838,10 +889,10 @@ fn read_range(
     history: &History,
     tags: &[u8],
     proposal: Option<(&str, ProposedChange<'_>)>,
-    scheme: &dyn ReleaseScheme,
+    scheme: VersionScheme,
 ) -> Result<ReleaseState, Error> {
     let graph = &history.graph;
-    let (tags, released) = checked_baseline(path, format, line, graph, tags, scheme)?;
+    let (tags, released) = checked_baseline(path, format, line, history, tags, scheme)?;
     let pending = graph
         .iter()
         .filter(|(id, _)| !released.contains(*id))
@@ -856,7 +907,7 @@ fn read_range(
     let mut state = ReleaseState {
         corrections: Default::default(),
         component: format.component.clone(),
-        zero_version: scheme.zero(),
+        zero_version: scheme.implementation().zero(),
         footer_commits: BTreeSet::new(),
         pull_requests,
         last_release: tags.last,

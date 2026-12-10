@@ -128,13 +128,12 @@ pub fn assess(
     if let Some(selected) = config.version_targets.get(name) {
         active.extend(selected.keys().copied());
     }
-    if config.components.values().filter(|c| c.path == dir).count() <= 1 {
-        active.extend(
-            graph::detected_package_manifests(root, head, dir)?
-                .iter()
-                .filter_map(|path| manifest_target(path)),
-        );
-    }
+    let manifests = if config.components.values().filter(|c| c.path == dir).count() <= 1 {
+        graph::detected_package_manifests(root, head, dir)?
+    } else {
+        Vec::new()
+    };
+    active.extend(manifests.iter().filter_map(|path| manifest_target(path)));
     if let Some(registry) = config.publish.get(name) {
         match registry {
             Registry::Npm => {
@@ -161,6 +160,13 @@ pub fn assess(
         let Some(mut result) = render_one(config, name, target, version) else {
             continue;
         };
+        if let Some(blocker) = &mut result.blocker
+            && let Some(path) = manifests
+                .iter()
+                .find(|path| manifest_target(path) == Some(target))
+        {
+            blocker.message = format!("{path}: {}", blocker.message);
+        }
         if check_builds {
             for (file, _) in fields.iter().filter(|(_, t)| *t == target) {
                 add_build(root, head, file, &mut result);

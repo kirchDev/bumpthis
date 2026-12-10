@@ -395,6 +395,7 @@ pub(super) fn import(
             release_as: package.release_as.filter(|s| !s.is_empty()),
             changelog: changelog(&overrides, Some((&path, &name)), &mut findings)?,
             version_scheme: None,
+            calver_pattern: None,
             path: Some(path.into()),
             tag_template: Some(template),
             breaking_as_minor_before_one: Some(package.bump_minor_pre_major),
