@@ -91,10 +91,8 @@ fn pep440_post_releases_are_explicit_and_outrank_the_final_release() {
     let out = repo.run("explain", &["--json"]);
     assert!(out.status.success(), "{out:?}");
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        doc["data"]["ignoredTags"][0]["location"]["value"],
-        "v1.4.0-01"
-    );
+    assert_eq!(doc["data"]["currentVersion"], "1.4.1");
+    assert!(doc["data"].get("ignoredTags").is_none());
 }
 
 #[test]

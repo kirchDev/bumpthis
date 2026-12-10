@@ -91,11 +91,8 @@ pub trait ReleaseScheme: sealed::Sealed {
             .then_some(Cow::Borrowed(text))
     }
 
-    fn ignored_tag(&self, text: &str) -> bool {
-        VersionScheme::ALL.into_iter().any(|scheme| {
-            let scheme = scheme.implementation();
-            scheme.parse_stable(text).is_some() || scheme.prerelease_tag(text).is_some()
-        })
+    fn ignored_tag(&self, _text: &str) -> bool {
+        false
     }
 
     fn candidate_parts<'a>(

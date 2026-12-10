@@ -20,7 +20,39 @@ pub(super) fn artifact_names(schema: &mut schemars::Schema) {
 
 fn document() -> Value {
     let generator = schemars::generate::SchemaSettings::draft07().into_generator();
-    serde_json::to_value(generator.into_root_schema_for::<Settings>()).unwrap()
+    let mut schema = serde_json::to_value(generator.into_root_schema_for::<Settings>()).unwrap();
+    let pep440 = json!({
+        "required": ["version-scheme"],
+        "properties": {"version-scheme": {"const": "pep440"}}
+    });
+    let without_build = json!({"properties": {"initial-version": {"pattern": "^[^+]*$"}}});
+    let component = &mut schema["definitions"]["ComponentSettings"];
+    component["if"] = pep440.clone();
+    component["then"] = without_build.clone();
+    schema["allOf"] = json!([
+        {
+            "if": pep440,
+            "then": {"properties": {
+                "initial-version": without_build["properties"]["initial-version"],
+                "components": {"additionalProperties": {
+                    "if": {"properties": {"version-scheme": {"type": "null"}}},
+                    "then": without_build
+                }}
+            }}
+        },
+        {
+            "if": {"required": ["initial-version"], "properties": {
+                "initial-version": {"type": "string", "pattern": "\\+"}
+            }},
+            "then": {"properties": {"components": {"additionalProperties": {
+                "if": pep440,
+                "then": {"required": ["initial-version"], "properties": {
+                    "initial-version": {"type": "string"}
+                }}
+            }}}}
+        }
+    ]);
+    schema
 }
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/bumpthis.schema.json");
@@ -132,6 +164,30 @@ fn schema_and_loader_agree_on_configuration_structure() {
         (
             true,
             json!({"version-scheme": "pep440", "release-as": "1.0.0.post1"}),
+        ),
+        (
+            true,
+            json!({"initial-version": "1.0.0+build", "components": {"api": {"version-scheme": "pep440", "initial-version": "1.0.0"}}}),
+        ),
+        (
+            false,
+            json!({"version-scheme": "pep440", "initial-version": "1.0.0+build"}),
+        ),
+        (
+            false,
+            json!({"components": {"api": {"version-scheme": "pep440", "initial-version": "1.0.0+build"}}}),
+        ),
+        (
+            false,
+            json!({"version-scheme": "pep440", "components": {"api": {"initial-version": "1.0.0+build"}}}),
+        ),
+        (
+            false,
+            json!({"initial-version": "1.0.0+build", "components": {"api": {"version-scheme": "pep440"}}}),
+        ),
+        (
+            true,
+            json!({"version-scheme": "pep440", "components": {"api": {"version-scheme": "semver", "initial-version": "1.0.0+build"}}}),
         ),
         (false, json!({"components": {"api": {"typo": false}}})),
         (false, json!({"type-bumps": {"docs": "small"}})),

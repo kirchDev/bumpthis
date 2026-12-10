@@ -1,6 +1,78 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "version-scheme": {
+            "const": "pep440"
+          }
+        },
+        "required": ["version-scheme"]
+      },
+      "then": {
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "if": {
+                "properties": {
+                  "version-scheme": {
+                    "type": "null"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "initial-version": {
+                    "pattern": "^[^+]*$"
+                  }
+                }
+              }
+            }
+          },
+          "initial-version": {
+            "pattern": "^[^+]*$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "initial-version": {
+            "pattern": "\\+",
+            "type": "string"
+          }
+        },
+        "required": ["initial-version"]
+      },
+      "then": {
+        "properties": {
+          "components": {
+            "additionalProperties": {
+              "if": {
+                "properties": {
+                  "version-scheme": {
+                    "const": "pep440"
+                  }
+                },
+                "required": ["version-scheme"]
+              },
+              "then": {
+                "properties": {
+                  "initial-version": {
+                    "type": "string"
+                  }
+                },
+                "required": ["initial-version"]
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "definitions": {
     "Bump": {
       "description": "Ordered by release impact, so ties never depend on input order.",
@@ -13,6 +85,14 @@
     },
     "ComponentSettings": {
       "additionalProperties": false,
+      "if": {
+        "properties": {
+          "version-scheme": {
+            "const": "pep440"
+          }
+        },
+        "required": ["version-scheme"]
+      },
       "properties": {
         "api-minimum": {
           "description": "Use the Rust API check to set the minimum release bump for this SemVer library.",
@@ -104,6 +184,13 @@
             }
           ],
           "description": "Version numbering scheme for releases."
+        }
+      },
+      "then": {
+        "properties": {
+          "initial-version": {
+            "pattern": "^[^+]*$"
+          }
         }
       },
       "type": "object"
