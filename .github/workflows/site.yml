@@ -118,7 +118,7 @@ jobs:
           cloud_region: eu
           set_env: false
           secrets: |
-            ${{ vars.CLOUDFLARE_API_TOKEN_BWS_ID }} > CLOUDFLARE_API_TOKEN
+            1c906de8-7fb1-4d43-9996-b4810165cacf > CLOUDFLARE_API_TOKEN
 
       - name: Upload to Cloudflare
         working-directory: apps/www
