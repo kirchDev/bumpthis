@@ -7,6 +7,11 @@ const released = process.env.DOCS_SOURCE === 'releases';
 export default defineAppConfig({
   duxt: {
     title: 'bumpthis',
+    logo: {
+      src: '/wordmark.svg',
+      srcDark: '/wordmark-dark.svg',
+      alt: 'bumpthis'
+    },
     locales: ['en-GB'],
     version,
     feedback: false,
