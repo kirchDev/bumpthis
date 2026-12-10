@@ -1,11 +1,24 @@
 //! Plan edits to explicitly requested marker files from the same commit as the manifests.
 use super::{Editor, StableVersion, invalid, semver};
 use crate::{Updater, VersionFile};
-use bumpthis_core::Diagnostic;
+use bumpthis_core::{Diagnostic, ReleaseVersion, VersionScheme};
 use bumpthis_git::{RootFile, read_root_files};
 use std::{collections::BTreeMap, ops::Range, path::Path};
 
-fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
+fn marker_version(version: &str, scheme: VersionScheme) -> bool {
+    match scheme {
+        VersionScheme::SemVer => semver(version),
+        VersionScheme::CalVer => {
+            let scheme = scheme.implementation();
+            semver(version)
+                || ReleaseVersion::parse_for_scheme(version, scheme).is_some()
+                || ReleaseVersion::parse_preview_with(version, scheme).is_some()
+        }
+        _ => ReleaseVersion::parse_for_scheme(version, scheme.implementation()).is_some(),
+    }
+}
+
+fn version_span(source: &str, marker: &str, scheme: VersionScheme) -> Result<Range<usize>, String> {
     if marker.trim().is_empty() || marker.contains(['\r', '\n']) {
         return Err("Expected a nonempty, single-line marker.".into());
     }
@@ -28,7 +41,7 @@ fn version_span(source: &str, marker: &str) -> Result<Range<usize>, String> {
     {
         let token = &prefix[token_start..end];
         let version = token.strip_prefix('v').unwrap_or(token);
-        if semver(version) {
+        if marker_version(version, scheme) {
             if span.is_some() {
                 return Err(format!("Multiple versions before marker '{marker}'."));
             }
@@ -54,6 +67,7 @@ impl VersionFile {
         version: &str,
         date: Option<&str>,
         tagged_build: Option<u64>,
+        scheme: VersionScheme,
     ) -> super::Result<Vec<(Range<usize>, String)>> {
         match self.updater {
             Updater::Sfdx | Updater::R
@@ -136,7 +150,16 @@ impl VersionFile {
                 );
             }
             Updater::Marker => {
-                version_span(source, self.key.as_deref().ok_or("Missing marker key.")?)
+                if !marker_version(version, scheme) {
+                    return Err(format!(
+                        "'{version}' does not match the marker's version scheme."
+                    ));
+                }
+                version_span(
+                    source,
+                    self.key.as_deref().ok_or("Missing marker key.")?,
+                    scheme,
+                )
             }
             Updater::Plain => {
                 if self.key.is_some() {
@@ -247,6 +270,9 @@ pub(super) fn configured_files(
         }
     }
     for (path, selectors) in &mut files {
+        for file in selectors.iter() {
+            super::scheme::validate_file(config, file)?;
+        }
         if selectors.iter().any(|f| f.updater == Updater::Plugin) {
             super::plugin::validate_assignment(config, path, selectors)?;
         }
@@ -263,9 +289,10 @@ pub fn plan_version_files(
     edits: &mut BTreeMap<String, String>,
 ) -> Result<(), Diagnostic> {
     let config = if targets.keys().any(|p| {
-        settings
-            .get(p)
-            .is_some_and(|fs| fs.iter().any(|f| f.updater == Updater::Plugin))
+        settings.get(p).is_some_and(|fs| {
+            fs.iter()
+                .any(|f| matches!(f.updater, Updater::Marker | Updater::Plugin))
+        })
     }) {
         Some(crate::load_at_revision(root, head)?)
     } else {
@@ -402,6 +429,7 @@ fn plan_file<'a>(
         input,
         selectors.into_iter(),
         Some(tagged_build),
+        config,
     )?;
     let editor = Editor {
         source: input,
@@ -426,6 +454,7 @@ pub(super) fn configured_replacements<'b>(
     source: &str,
     selectors: impl Iterator<Item = (&'b VersionFile, &'b str)>,
     tagged_build: Option<u64>,
+    config: Option<&crate::Config>,
 ) -> Result<Vec<FieldReplacement<'b>>, Diagnostic> {
     let mut changes = Vec::new();
     let mut spans = Vec::new();
@@ -437,8 +466,11 @@ pub(super) fn configured_replacements<'b>(
         {
             date = Some(bumpthis_git::commit_date(root, head)?);
         }
+        let scheme = config.map_or(VersionScheme::default(), |config| {
+            super::scheme::file_scheme(config, file)
+        });
         let edits = file
-            .replacements(source, version, date.as_deref(), tagged_build)
+            .replacements(source, version, date.as_deref(), tagged_build, scheme)
             .map_err(|why| invalid(path, why))?;
         let yaml = match file.updater {
             Updater::Yaml

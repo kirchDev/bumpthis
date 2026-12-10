@@ -1,9 +1,9 @@
 //! One prediction per WASI instance. The browser supplies memory-backed stdio.
 use bumpthis_core::{
-    BuildChannel, BumpRules, HistoryEffect, ReleaseVersion, RevertTarget, StableVersion, UtcDate,
-    VersionScheme, VersionStage, bump_history, candidate_version,
+    BuildChannel, BumpRules, HistoryEffect, Prerelease, ReleaseVersion, RevertTarget,
+    StableVersion, UtcDate, VersionScheme, VersionStage, bump_history,
     changelog::render_grouped_changelog,
-    highest_candidate, parse,
+    parse,
     pull_request::{pull_request_trailer, squash_suffix},
     revert_markers::{is_object_id, revert_markers},
     snapshot,
@@ -67,11 +67,12 @@ fn predict(input: Input) -> Result<Value, String> {
         return Err("A playground input can contain at most 500 commits. Use a narrower range (<tag>..HEAD).".into());
     }
     let tag = input.base_tag.trim();
+    let scheme = input.version_scheme.implementation();
     let baseline = if tag.is_empty() {
         None
     } else {
         Some(
-            StableVersion::parse(tag.strip_prefix('v').unwrap_or(tag)).ok_or(
+            scheme.parse_stable(tag.strip_prefix('v').unwrap_or(tag)).ok_or(
                 "Enter a stable base tag such as v1.2.3, or leave it empty for a first release.",
             )?,
         )
@@ -108,13 +109,17 @@ fn predict(input: Input) -> Result<Value, String> {
     });
     let stage = baseline
         .as_ref()
-        .map_or(VersionStage::BelowOne, StableVersion::stage);
+        .map_or(VersionStage::BelowOne, |version| scheme.stage(version));
     let report = bump_history(history, stage, &rules);
-    let version = StableVersion::next_release(
-        baseline.as_ref(),
-        &StableVersion::parse("0.1.0").unwrap(),
-        report.bump,
-    );
+    // Calendar arithmetic also needs the date and tag history parsed below.
+    let initial = scheme.default_initial();
+    let version = if scheme.needs_date() {
+        StableVersion::next_release(baseline.as_ref(), &initial, report.bump)
+    } else {
+        scheme
+            .next_release(report.bump, baseline.as_ref(), &initial, Default::default())
+            .expect("a scheme without a required date needs no date")
+    };
     let version = version
         .map(|base| selected_version(&input, baseline.as_ref(), base))
         .transpose()?;
@@ -191,6 +196,10 @@ fn selected_version(
     let Some(channel) = channel else {
         return Ok(base.to_string());
     };
+    let scheme = input.version_scheme.implementation();
+    scheme
+        .validate_prerelease(&channel, Some(&base))
+        .map_err(|error| error.message)?;
     let explicit_target = match channel {
         BuildChannel::Nightly | BuildChannel::Snapshot => input.target_id.trim(),
         BuildChannel::Candidate(_) => "",
@@ -209,13 +218,21 @@ fn selected_version(
     .map(str::to_ascii_lowercase);
     Ok(match channel {
         BuildChannel::Candidate(channel) => {
-            let previous = highest_candidate(&base, &channel, &tags).map(|(counter, id)| {
-                (
-                    counter,
-                    input.candidate_changed.unwrap_or(true) && target.as_deref() != Some(id),
-                )
-            });
-            candidate_version(&base, &channel, previous)
+            let previous = scheme
+                .highest_candidate(&base, &channel, &tags)
+                .map(|(counter, id)| {
+                    (
+                        counter,
+                        input.candidate_changed.unwrap_or(true) && target.as_deref() != Some(id),
+                    )
+                });
+            scheme.prerelease(
+                &base,
+                Prerelease::Candidate {
+                    channel: &channel,
+                    previous,
+                },
+            )
         }
         BuildChannel::Nightly => {
             utc_date()?.nightly(&base, target.as_deref().unwrap_or("-"), &tags)

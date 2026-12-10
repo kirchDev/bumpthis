@@ -303,12 +303,12 @@ pub(super) fn tagged_builds<'a>(
     )?;
     let mut formats = vec![(
         TagFormat::for_component(None, Some(&config.tag_template))?,
-        config.release_scheme(None),
+        config.version_scheme,
     )];
     for (name, component) in &config.components {
         formats.push((
             TagFormat::for_component(Some(name), Some(&component.tag_template))?,
-            config.release_scheme(Some(component)),
+            component.version_scheme,
         ));
     }
     let paths: Vec<_> = counters.keys().copied().collect();

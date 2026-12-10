@@ -1,5 +1,8 @@
-use crate::{Bump, ReleaseContext, ReleaseScheme, ReleaseVersionError, StableVersion, UtcDate};
-use std::{fmt, str::FromStr};
+use crate::{
+    Bump, ReleaseContext, ReleaseScheme, ReleaseVersion, ReleaseVersionError, StableVersion,
+    UtcDate,
+};
+use std::{borrow::Cow, fmt, str::FromStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Period {
@@ -81,7 +84,7 @@ impl CalVerPattern {
         let period = self.period(date)?;
         let count = self.counters.fields();
         if count == 0 {
-            return Ok(StableVersion::calendar(period));
+            return Ok(StableVersion(period));
         }
         let prefix = format!("{period}.");
         let best = versions
@@ -97,13 +100,11 @@ impl CalVerPattern {
                 let counters = core.strip_prefix(&prefix)?;
                 let fields = counters.split('.');
                 (fields.clone().count() == count && fields.into_iter().all(decimal))
-                    .then(|| StableVersion::calendar(core.to_owned()))
+                    .then(|| StableVersion(core.to_owned()))
             })
             .max_by(|a, b| self.compare(a, b));
         let Some(best) = best else {
-            return Ok(StableVersion::calendar(
-                prefix + if count == 2 { "0.0" } else { "0" },
-            ));
+            return Ok(StableVersion(prefix + if count == 2 { "0.0" } else { "0" }));
         };
         let counters = best.as_str().strip_prefix(&prefix).unwrap();
         let increment = crate::version::increment;
@@ -112,7 +113,7 @@ impl CalVerPattern {
             Some((minor, micro)) => format!("{minor}.{}", increment(micro)),
             None => increment(counters),
         };
-        Ok(StableVersion::calendar(prefix + &next))
+        Ok(StableVersion(prefix + &next))
     }
 
     /// Recognize stable tags across pattern changes. The component's tag template
@@ -139,7 +140,7 @@ impl CalVerPattern {
         (matches(0)
             || fields.first().is_some_and(|n| date(n, 53) && matches(1))
             || matches!(fields.as_slice(), [month, day, ..] if date(month, 12) && date(day, 31) && matches(2)))
-        .then(|| StableVersion::calendar(text.to_owned()))
+        .then(|| StableVersion(text.to_owned()))
     }
 }
 
@@ -246,6 +247,12 @@ impl ReleaseScheme for CalVerPattern {
 
     fn parse_stable(&self, text: &str) -> Option<StableVersion> {
         Self::parse_tag(text)
+    }
+
+    fn prerelease_tag<'a>(&self, text: &'a str) -> Option<Cow<'a, str>> {
+        (self.candidate_parts(text).is_some()
+            || ReleaseVersion::parse_preview_with(text, self).is_some())
+        .then_some(Cow::Borrowed(text))
     }
 
     fn next_release(

@@ -221,7 +221,8 @@ impl Instructions {
             api_checks: trailer(message, "Bumpthis-Api-Checks")
                 .and_then(|value| serde_json::from_str(value).ok())
                 .unwrap_or_default(),
-            version: trailer(message, "Release-As").and_then(bumpthis_core::StableVersion::parse),
+            version: trailer(message, "Release-As")
+                .and_then(bumpthis_core::StableVersion::parse_release),
             notes: Blocks::parse(message).notes.into_iter().next(),
             channel: trailer(message, "Bumpthis-Prerelease").and_then(|v| v.parse().ok()),
         }

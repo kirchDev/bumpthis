@@ -144,6 +144,7 @@ pub fn version_drift(
                 source,
                 selectors.iter().map(|f| (f, release.version.as_str())),
                 None,
+                Some(config),
             ) {
                 Ok(changes) => {
                     for (selector, span, expected) in changes {

@@ -392,6 +392,12 @@ fn errors_identify_the_file_and_the_invalid_setting() {
             "colliding tag namespaces",
             "distinct tag prefixes",
         ),
+        (
+            "bumpthis.toml",
+            "[components.api]\ntag-template='r/v{version}'\n[components.python]\nversion-scheme='pep440'\ntag-template='r/{version}'",
+            "colliding tag namespaces",
+            "distinct tag prefixes",
+        ),
     ] {
         let repo = Repository::new();
         fs::write(repo.0.join(name), contents).unwrap();

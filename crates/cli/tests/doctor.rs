@@ -3,6 +3,34 @@ mod support;
 use support::Repo;
 
 #[test]
+fn legacy_prerelease_tags_are_silent_for_semver_and_calver() {
+    for scheme in ["semver", "calver"] {
+        let repo = Repo::new();
+        std::fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("version-scheme = '{scheme}'"),
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("feat: preview");
+        repo.git(&["tag", "v1.0.0-beta"]);
+        repo.git(&["tag", "-am", "release candidate", "v1.0.0-rc1"]);
+        repo.commit("feat: release");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("fix: search");
+
+        let out = repo.run("doctor", &[]);
+        assert_eq!(out.status.code(), Some(0), "{scheme}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("All clear."));
+        let next = repo.run("next", &[]);
+        assert!(
+            next.status.success() && next.stderr.is_empty(),
+            "{scheme}: {next:?}"
+        );
+    }
+}
+
+#[test]
 fn first_quiet_and_pending_releases_are_healthy() {
     for (tag, message, notes) in [
         (None, "feat: begin", vec!["first release"]),

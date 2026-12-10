@@ -1,3 +1,4 @@
+use bumpthis_config::{Updater, VersionFile};
 use bumpthis_core::Diagnostic;
 use bumpthis_git::{StableVersion, head_commit, manifest_sources, stage_edits, worktree_root};
 use std::{
@@ -57,14 +58,14 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             group_plan = Some((config, components));
             (versions, BTreeMap::new())
         }
-        None => (
-            explicit_targets(args.targets)?,
-            bumpthis_config::version_files::version_files_for_component_at_revision(
+        None => {
+            let markers = bumpthis_config::version_files::version_files_for_component_at_revision(
                 &root,
                 &head,
                 args.component.as_deref(),
-            )?,
-        ),
+            )?;
+            (explicit_targets(args.targets, &markers)?, markers)
+        }
     };
     let marked = versions
         .extract_if(.., |path, _| markers.contains_key(path))
@@ -168,7 +169,10 @@ fn group_versions(
     Ok(versions)
 }
 
-fn explicit_targets(targets: Vec<String>) -> Result<BTreeMap<String, StableVersion>, Diagnostic> {
+fn explicit_targets(
+    targets: Vec<String>,
+    markers: &BTreeMap<String, Vec<VersionFile>>,
+) -> Result<BTreeMap<String, StableVersion>, Diagnostic> {
     let mut versions = BTreeMap::new();
     for input in targets {
         let invalid = || {
@@ -179,7 +183,16 @@ fn explicit_targets(targets: Vec<String>) -> Result<BTreeMap<String, StableVersi
             )
         };
         let (path, requested) = input.rsplit_once('=').ok_or_else(invalid)?;
-        let version = StableVersion::parse(requested).ok_or_else(invalid)?;
+        let parse = if markers.get(path).is_some_and(|files| {
+            files
+                .iter()
+                .all(|file| file.updater == Updater::Marker && file.key.is_some())
+        }) {
+            StableVersion::parse_release
+        } else {
+            StableVersion::parse
+        };
+        let version = parse(requested).ok_or_else(invalid)?;
         if versions.insert(path.to_owned(), version).is_some() {
             return Err(Diagnostic::new(
                 "manifest.duplicate_target",

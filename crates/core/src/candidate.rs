@@ -1,5 +1,5 @@
 //! Numbered release candidates keep the stable baseline separate from the published version.
-use crate::{CalVerPattern, Prerelease, ReleaseScheme, StableVersion, VersionScheme};
+use crate::{Prerelease, ReleaseScheme, StableVersion, VersionScheme};
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,25 +73,46 @@ impl ReleaseVersion {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        Self::parse_with(text, VersionScheme::SemVer.implementation())
+        (StableVersion::parse_release(text).is_some() || Self::parse_candidate(text).is_some())
+            .then(|| Self(text.into()))
     }
 
-    pub fn parse_with(text: &str, scheme: &dyn ReleaseScheme) -> Option<Self> {
-        if scheme.parse_stable(text).is_none() {
-            candidate_parts(text, |text| scheme.parse_stable(text))?;
+    pub(crate) fn parse_semver(text: &str) -> Option<Self> {
+        if StableVersion::parse(text).is_none() {
+            candidate_parts(text, StableVersion::parse)?;
         }
         Some(Self(text.into()))
+    }
+
+    pub fn parse_for_scheme(text: &str, scheme: &dyn ReleaseScheme) -> Option<Self> {
+        if let Some(version) = scheme.parse_stable(text) {
+            return (version.as_str() == text).then(|| version.into());
+        }
+        scheme.candidate_parts(text)?;
+        (scheme.prerelease_tag(text)?.as_ref() == text).then(|| Self(text.into()))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
     pub fn candidate_channel(&self) -> Option<CandidateChannel> {
-        Some(candidate_parts(&self.0, CalVerPattern::parse_tag)?.1)
+        Some(self.candidate()?.1)
     }
 
     pub fn candidate_base(&self) -> Option<StableVersion> {
-        Some(candidate_parts(&self.0, CalVerPattern::parse_tag)?.0)
+        Some(self.candidate()?.0)
+    }
+
+    fn candidate(&self) -> Option<(StableVersion, CandidateChannel, &str)> {
+        Self::parse_candidate(&self.0)
+    }
+
+    fn parse_candidate(text: &str) -> Option<(StableVersion, CandidateChannel, &str)> {
+        VersionScheme::ALL.into_iter().find_map(|scheme| {
+            let scheme = scheme.implementation();
+            let candidate = scheme.candidate_parts(text)?;
+            (scheme.prerelease_tag(text)?.as_ref() == text).then_some(candidate)
+        })
     }
 }
 
@@ -107,7 +128,7 @@ impl fmt::Display for ReleaseVersion {
     }
 }
 
-fn candidate_parts(
+pub(crate) fn candidate_parts(
     text: &str,
     parse: impl Fn(&str) -> Option<StableVersion>,
 ) -> Option<(StableVersion, CandidateChannel, &str)> {
@@ -169,10 +190,14 @@ pub(crate) fn spell_candidate(
 ) -> String {
     let base = base.as_str();
     let (core, metadata) = base.split_at(base.find('+').unwrap_or(base.len()));
-    let counter = match previous {
+    let counter = candidate_counter(previous);
+    format!("{core}-{}.{counter}{metadata}", channel.as_str())
+}
+
+pub(crate) fn candidate_counter(previous: Option<(&str, bool)>) -> String {
+    match previous {
         Some((counter, true)) => crate::version::increment(counter),
         Some((counter, false)) => counter.to_owned(),
         None => "1".into(),
-    };
-    format!("{core}-{}.{counter}{metadata}", channel.as_str())
+    }
 }
