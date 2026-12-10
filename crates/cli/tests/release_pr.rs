@@ -211,6 +211,104 @@ mod lifecycle {
         assert_eq!(oci["version"], "0.1.0-rc.1");
     }
 
+    #[test]
+    fn vscode_candidates_require_a_mapping_and_agree_with_explicit_npm() {
+        let repo = Repo::init(&["-b", "main"]);
+        let manifest = r#"{"name":"widget","version":"0.0.0","engines":{"vscode":"^1.90.0"}}"#;
+        fs::write(repo.0.join("package.json"), manifest).unwrap();
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let blocked = release_with(&repo, &path, &["--prerelease", "rc", "--dry-run", "--json"]);
+        assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
+        let doc: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+        let targets = doc["data"]["versionTargets"].as_array().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0]["target"], "vscode");
+        let suggestion = targets[0]["suggestion"].as_str().unwrap();
+        assert!(suggestion.contains("0.1.0"), "{suggestion}");
+        assert!(
+            suggestion.contains("vsce publish --pre-release"),
+            "{suggestion}"
+        );
+
+        let mapping = "[version-targets.\".\".vscode.mapping]\nrc = 'base'\n";
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("{mapping}[version-targets.\".\".npm]\n"),
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: select both targets");
+        let before = repo.git(&["show-ref"]);
+        let failed = release_with(&repo, &path, &["--prerelease", "rc", "--json"]);
+        assert!(!failed.status.success(), "{failed:?}");
+        let output = String::from_utf8_lossy(&failed.stdout);
+        assert!(
+            output.contains("0.1.0 for VS Code and 0.1.0-rc.1 for npm"),
+            "{failed:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert_eq!(repo.git(&["show", ":package.json"]), manifest);
+
+        fs::write(repo.0.join("bumpthis.toml"), mapping).unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: select VS Code candidates");
+        let out = release_with(&repo, &path, &["--prerelease", "rc"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:package.json"]),
+            manifest.replace("0.0.0", "0.1.0")
+        );
+    }
+
+    #[test]
+    fn managed_candidate_writes_platform_versions_to_their_own_fields() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-files = [{path='demo.gemspec', updater='ruby'}]\n[version-targets.\".\".chrome.mapping]\nrc = 'base'\n",
+        )
+        .unwrap();
+        for (path, contents) in [
+            (
+                "pom.xml",
+                "<project><artifactId>demo</artifactId><version>0.0.0</version></project>",
+            ),
+            (
+                "Chart.yaml",
+                "apiVersion: v2\nname: demo\nversion: 0.0.0\nappVersion: 5.0.0\n",
+            ),
+            (
+                "demo.gemspec",
+                "Gem::Specification.new do |s|\n  s.version = '0.0.0'\nend\n",
+            ),
+            (
+                "manifest.json",
+                r#"{"manifest_version":3,"name":"Demo","version":"0.0.1"}"#,
+            ),
+        ] {
+            fs::write(repo.0.join(path), contents).unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let out = release_with(&repo, &path, &["--prerelease", "rc"]);
+        assert!(out.status.success(), "{out:?}");
+        for (file, version) in [
+            ("pom.xml", "<version>0.1.0-RC1</version>"),
+            ("Chart.yaml", "version: 0.1.0-rc.1\nappVersion: 5.0.0"),
+            ("demo.gemspec", "s.version = '0.1.0.rc1'"),
+            ("manifest.json", r#""version":"0.1.0""#),
+        ] {
+            let prepared = repo.git(&["show", &format!("bumpthis/release/main:{file}")]);
+            assert!(prepared.contains(version), "{file}: {prepared}");
+        }
+    }
+
     fn direct_fixture() -> (Repo, std::ffi::OsString) {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(

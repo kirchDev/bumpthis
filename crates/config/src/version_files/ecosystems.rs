@@ -67,7 +67,16 @@ pub(super) fn literal(file: &VersionFile, source: &str) -> Result<Range<usize>> 
                 key(file, None)?
             )
         }
-        Updater::Ruby => r#"(?m)^[ \t]*VERSION[ \t]*=[ \t]*["'](<version>)["']"#.into(),
+        Updater::Ruby => {
+            let field = if file.path.ends_with(".gemspec") {
+                r"[A-Za-z_][A-Za-z0-9_]*\.version"
+            } else {
+                "VERSION"
+            };
+            format!(
+                r#"(?m)^[ \t]*{field}[ \t]*=[ \t]*["']([0-9]+(?:\.[0-9A-Za-z]+)*(?:[-+][A-Za-z0-9.+-]+)?)["']"#
+            )
+        }
         Updater::Python if file.path.ends_with("setup.cfg") => {
             let section = Regex::new(r"(?m)^\[metadata\][ \t]*\r?$")
                 .unwrap()

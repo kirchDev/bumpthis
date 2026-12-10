@@ -77,20 +77,16 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             .collect();
         crate::version_targets::assess_all(&root, &head, &config, &releases, true)?
     } else {
-        marked
-            .iter()
-            .flat_map(|(path, version)| {
-                let release = ReleaseVersion::from(version.clone());
-                markers[path]
-                    .iter()
-                    .filter_map(|file| {
-                        bumpthis_config::version_targets::assess_file(
-                            &root, &head, &config, file, &release,
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        let mut details = Vec::new();
+        for (path, version) in &marked {
+            let release = ReleaseVersion::from(version.clone());
+            for file in &markers[path] {
+                details.extend(bumpthis_config::version_targets::assess_file(
+                    &root, &head, &config, file, &release,
+                )?);
+            }
+        }
+        details
     };
     bumpthis_config::version_targets::require_valid(&details)?;
     if args.component.is_some()
@@ -109,22 +105,15 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let mut sources = manifest_sources(&root, &head, &formats)?;
     let mut manifests = crate::version_targets::ManifestVersions::default();
     for (path, version) in &versions {
-        let owner = bumpthis_config::version_targets::manifest_owner(&config, path);
-        let target = bumpthis_config::version_targets::manifest_target(path);
-        let row = owner.zip(target).and_then(|(owner, target)| {
-            bumpthis_config::version_targets::render_one(
-                &config,
-                owner,
-                target,
-                &version.clone().into(),
-            )
-        });
-        let rows = row.as_slice();
-        bumpthis_config::version_targets::require_valid(rows)?;
+        let target = bumpthis_config::version_targets::manifest_target_at(&root, &head, path)?;
+        let release = version.clone().into();
+        let rows =
+            bumpthis_config::version_targets::assess_manifest(&config, path, target, &release);
+        bumpthis_config::version_targets::require_valid(&rows)?;
         if group_plan.is_none() {
-            details.extend_from_slice(rows);
+            details.extend_from_slice(&rows);
         }
-        manifests.insert(path.clone(), &version.clone().into(), rows)?;
+        manifests.insert(path.clone(), target, &release, &rows)?;
     }
     let mut edits = bumpthis_config::version_files::plan_target_versions(
         &sources,

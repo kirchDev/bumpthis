@@ -195,6 +195,7 @@ pub fn version_files_for_component_at_revision(
             .iter()
             .copied()
             .filter(|name| *name == "go.mod" || super::presets::manifest(name).is_some())
+            .chain(std::iter::once("manifest.json"))
             .collect::<Vec<_>>();
         if read_root_files(root, head, &names)?.is_empty() {
             return Ok(BTreeMap::new());
@@ -260,6 +261,7 @@ pub(crate) fn configured_files(
                 .push(file.clone());
         }
     }
+    crate::version_targets::add_manifest_fields(config, root, head, &mut files)?;
     for (path, selectors) in &mut files {
         for file in selectors.iter() {
             super::scheme::validate_file(config, file)?;
@@ -283,7 +285,7 @@ pub fn plan_version_files(
         settings.get(p).is_some_and(|fs| {
             fs.iter().any(|f| {
                 matches!(f.updater, Updater::Marker | Updater::Plugin)
-                    || crate::version_targets::file_target(f.updater, &f.path).is_some()
+                    || crate::version_targets::file_target(f).is_some()
             })
         })
     }) {
@@ -416,7 +418,7 @@ fn plan_file<'a>(
         .map(|(file, main)| {
             let target = config.and_then(|config| {
                 let name = crate::version_targets::file_owner(config, file)?;
-                let target = crate::version_targets::file_target(file.updater, path)?;
+                let target = crate::version_targets::file_target(file)?;
                 let version = bumpthis_core::ReleaseVersion::parse(main)
                     .or_else(|| bumpthis_core::ReleaseVersion::parse_preview(main))?;
                 crate::version_targets::render_one(config, name, target, &version)

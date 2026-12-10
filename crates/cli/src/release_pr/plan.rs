@@ -688,7 +688,9 @@ pub(crate) fn version_edits(
             .cloned()
             .collect::<Vec<_>>();
         for manifest in version_files::release_manifests(root, target, config, name)? {
-            manifests.insert(manifest, version, &details)?;
+            let platform =
+                bumpthis_config::version_targets::manifest_target_at(root, target, &manifest)?;
+            manifests.insert(manifest, platform, version, &details)?;
         }
     }
     let formats = manifests

@@ -140,15 +140,14 @@ pub fn version_drift(
             let mut rendered = Vec::new();
             let component_name = component.map_or(".", |c| c.name.as_str());
             for file in selectors {
-                let target =
-                    crate::version_targets::file_target(file.updater, &path).and_then(|target| {
-                        crate::version_targets::render_one(
-                            config,
-                            component_name,
-                            target,
-                            &release.version.clone().into(),
-                        )
-                    });
+                let target = crate::version_targets::file_target(file).and_then(|target| {
+                    crate::version_targets::render_one(
+                        config,
+                        component_name,
+                        target,
+                        &release.version.clone().into(),
+                    )
+                });
                 if let Some(blocker) = target.as_ref().and_then(|t| t.blocker.clone()) {
                     findings.push(blocker);
                     continue;

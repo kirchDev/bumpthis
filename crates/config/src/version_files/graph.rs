@@ -1,7 +1,7 @@
 //! Map manifest package identities to the release components that own them.
 use super::{Document, cargo, invalid, python, string};
-use crate::{Config, Files, file_text};
-use bumpthis_core::{Diagnostic, VersionScheme};
+use crate::{Config, Files, file_text, version_targets};
+use bumpthis_core::{Diagnostic, VersionScheme, VersionTarget};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path},
@@ -82,12 +82,26 @@ pub fn release_manifests(
         .any(|file| crate::version_targets::file_owner(config, file) == Some(name));
     let mut manifests = discover_package_manifests(root, revision, dir)?;
     if manifests.is_empty() && !explicit && !owned && scheme != VersionScheme::Sequential {
-        return Err(missing_manifest(dir));
+        let paths = version_targets::check_paths(dir);
+        if bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?
+            .is_empty()
+        {
+            return Err(missing_manifest(dir));
+        }
     }
     if config.components.values().filter(|c| c.path == dir).count() > 1 {
-        manifests.retain(|path| {
-            crate::version_targets::manifest_owner(config, path).is_none_or(|owner| owner == name)
-        });
+        let mut owned = Vec::new();
+        for path in manifests {
+            let target = version_targets::manifest_target_at(root, revision, &path)?;
+            if version_targets::platform_owner(config, &path, target)
+                .is_none_or(|owner| owner == name)
+                || (target == Some(VersionTarget::Vscode)
+                    && version_targets::npm_named(config, name))
+            {
+                owned.push(path);
+            }
+        }
+        manifests = owned;
     }
     Ok(manifests)
 }

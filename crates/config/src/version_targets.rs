@@ -12,6 +12,9 @@ use std::{
     path::Path,
 };
 
+mod ecosystems;
+pub(crate) use ecosystems::{add_manifest_fields, check_paths};
+
 pub type SettingsByComponent = BTreeMap<String, BTreeMap<VersionTarget, Settings>>;
 
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -70,14 +73,72 @@ pub fn manifest_target(path: &str) -> Option<VersionTarget> {
     })
 }
 
-pub(crate) fn file_target(updater: Updater, path: &str) -> Option<VersionTarget> {
-    Some(match updater {
+pub(crate) fn file_target(file: &crate::VersionFile) -> Option<VersionTarget> {
+    let filename = file.path.rsplit('/').next()?;
+    Some(match file.updater {
         Updater::Android => VersionTarget::Android,
         Updater::Plist | Updater::Xcode => VersionTarget::Apple,
         Updater::DockerCompose | Updater::Kustomize => VersionTarget::Oci,
-        Updater::Python if path.rsplit('/').next() == Some("pyproject.toml") => VersionTarget::Pypi,
+        Updater::Python if filename == "pyproject.toml" => VersionTarget::Pypi,
+        Updater::Xml if filename == "pom.xml" => VersionTarget::Maven,
+        Updater::Xml
+            if matches!(
+                filename.rsplit_once('.'),
+                Some((_, "csproj" | "fsproj" | "vbproj" | "nuspec"))
+            ) =>
+        {
+            VersionTarget::Nuget
+        }
+        Updater::Ruby | Updater::GemfileLock => VersionTarget::Rubygems,
+        Updater::Yaml if filename == "Chart.yaml" && file.key.as_deref() == Some("$.version") => {
+            VersionTarget::Helm
+        }
+        Updater::Json
+            if filename == "manifest.json" && file.key.as_deref() == Some("$.version") =>
+        {
+            VersionTarget::Chrome
+        }
         _ => return None,
     })
+}
+
+pub fn manifest_target_at(
+    root: &Path,
+    head: &str,
+    path: &str,
+) -> Result<Option<VersionTarget>, Diagnostic> {
+    let target = manifest_target(path);
+    if target == Some(VersionTarget::Npm)
+        && let Some(file) = read_root_files(root, head, &[path])?.get(path)
+        && let Ok(source) = crate::file_text(path, file)
+        && let Ok(json) = serde_json::from_str::<serde_json::Value>(source)
+        && json.pointer("/engines/vscode").is_some()
+    {
+        return Ok(Some(VersionTarget::Vscode));
+    }
+    Ok(target)
+}
+
+pub(crate) fn npm_named(config: &Config, name: &str) -> bool {
+    settings(config, name, VersionTarget::Npm).is_some_and(|s| s.enabled)
+        || matches!(config.publish.get(name), Some(Registry::Npm))
+}
+
+fn check_shared_version(results: &mut [TargetVersion]) {
+    let Some(npm) = rendered(results, VersionTarget::Npm).map(str::to_owned) else {
+        return;
+    };
+    if let Some(vscode) = results
+        .iter_mut()
+        .find(|row| row.target == VersionTarget::Vscode)
+        && let Some(value) = &vscode.version
+        && *value != npm
+    {
+        vscode.block(
+            &format!("package.json version would be {value} for VS Code and {npm} for npm."),
+            "Use matching channel mappings or disable one target for this component.",
+        );
+    }
 }
 
 fn owner<'a>(config: &'a Config, path: &str) -> Option<&'a str> {
@@ -128,12 +189,26 @@ pub fn assess(
     if let Some(selected) = config.version_targets.get(name) {
         active.extend(selected.keys().copied());
     }
-    if config.components.values().filter(|c| c.path == dir).count() <= 1 {
-        active.extend(
-            graph::detected_package_manifests(root, head, dir)?
-                .iter()
-                .filter_map(|path| manifest_target(path)),
-        );
+    let mut vscode_manifest = false;
+    let roots = config.components.values().filter(|c| c.path == dir).count();
+    for path in graph::detected_package_manifests(root, head, dir)? {
+        let target = manifest_target_at(root, head, &path)?;
+        if roots <= 1 || platform_owner(config, &path, target) == Some(name) {
+            active.extend(target);
+            vscode_manifest |= target == Some(VersionTarget::Vscode);
+        }
+    }
+    let [module, changelog] = ecosystems::check_paths(dir);
+    let checked = read_root_files(root, head, &[&module, &changelog])?;
+    for (path, target) in [
+        (&module, VersionTarget::Go),
+        (&changelog, VersionTarget::Debian),
+    ] {
+        if checked.contains_key(path)
+            && (roots <= 1 || platform_owner(config, path, Some(target)) == Some(name))
+        {
+            active.insert(target);
+        }
     }
     if let Some(registry) = config.publish.get(name) {
         match registry {
@@ -152,7 +227,7 @@ pub fn assess(
         .flatten()
         .filter_map(|file| {
             let name_of_file = file_owner(config, file);
-            (name_of_file == Some(name)).then_some((file, file_target(file.updater, &file.path)?))
+            (name_of_file == Some(name)).then_some((file, file_target(file)?))
         })
         .collect::<Vec<_>>();
     active.extend(fields.iter().map(|(_, target)| *target));
@@ -161,6 +236,16 @@ pub fn assess(
         let Some(mut result) = render_one(config, name, target, version) else {
             continue;
         };
+        match target {
+            VersionTarget::Go => {
+                ecosystems::check_go(config, dir, &module, checked.get(&module), &mut result)?
+            }
+            VersionTarget::Debian => {
+                ecosystems::check_debian(&changelog, checked.get(&changelog), &mut result)
+            }
+            VersionTarget::Nuget => ecosystems::check_nuget(root, head, config, &mut result)?,
+            _ => {}
+        }
         if check_builds {
             for (file, _) in fields.iter().filter(|(_, t)| *t == target) {
                 add_build(root, head, file, &mut result);
@@ -171,7 +256,29 @@ pub fn assess(
         }
         results.push(result);
     }
+    if vscode_manifest {
+        check_shared_version(&mut results);
+    }
     Ok(results)
+}
+
+pub fn assess_manifest(
+    config: &Config,
+    path: &str,
+    target: Option<VersionTarget>,
+    version: &ReleaseVersion,
+) -> Vec<TargetVersion> {
+    let Some((owner, target)) = platform_owner(config, path, target).zip(target) else {
+        return Vec::new();
+    };
+    let mut results: Vec<_> = render_one(config, owner, target, version)
+        .into_iter()
+        .collect();
+    if target == VersionTarget::Vscode && npm_named(config, owner) {
+        results.extend(render_one(config, owner, VersionTarget::Npm, version));
+        check_shared_version(&mut results);
+    }
+    results
 }
 
 pub fn assess_file(
@@ -180,12 +287,18 @@ pub fn assess_file(
     config: &Config,
     file: &crate::VersionFile,
     version: &ReleaseVersion,
-) -> Option<TargetVersion> {
-    let owner = file_owner(config, file)?;
-    let target = file_target(file.updater, &file.path)?;
-    let mut result = render_one(config, owner, target, version)?;
+) -> Result<Option<TargetVersion>, Diagnostic> {
+    let Some((owner, target)) = file_owner(config, file).zip(file_target(file)) else {
+        return Ok(None);
+    };
+    let Some(mut result) = render_one(config, owner, target, version) else {
+        return Ok(None);
+    };
+    if target == VersionTarget::Nuget {
+        ecosystems::check_nuget(root, head, config, &mut result)?;
+    }
     add_build(root, head, file, &mut result);
-    Some(result)
+    Ok(Some(result))
 }
 
 fn add_build(root: &Path, head: &str, file: &crate::VersionFile, result: &mut TargetVersion) {
@@ -231,14 +344,10 @@ fn add_build(root: &Path, head: &str, file: &crate::VersionFile, result: &mut Ta
 pub(crate) fn file_owner<'a>(config: &'a Config, file: &'a crate::VersionFile) -> Option<&'a str> {
     file.component
         .as_deref()
-        .or_else(|| platform_owner(config, &file.path, file_target(file.updater, &file.path)))
+        .or_else(|| platform_owner(config, &file.path, file_target(file)))
 }
 
-pub fn manifest_owner<'a>(config: &'a Config, path: &str) -> Option<&'a str> {
-    platform_owner(config, path, manifest_target(path))
-}
-
-fn platform_owner<'a>(
+pub(crate) fn platform_owner<'a>(
     config: &'a Config,
     path: &str,
     target: Option<VersionTarget>,
