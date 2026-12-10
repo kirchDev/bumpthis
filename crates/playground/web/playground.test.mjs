@@ -2,9 +2,17 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { inflateRawSync } from 'node:zlib';
 import { test } from 'node:test';
 import { predict } from '../../../dist/playground/predict.js';
+import {
+  readFragment,
+  readImport,
+  readInput,
+  shareInput
+} from './site/share.js';
 
 const wasm = await WebAssembly.compile(
   readFileSync(
@@ -47,7 +55,7 @@ for (const [message, options, nextVersion, rule] of [
   });
 }
 
-test('Wasm agrees with CLI explanations and release notes across a revert chain', (t) => {
+test('Wasm agrees with CLI explanations and release notes across a revert chain', async (t) => {
   const repo = mkdtempSync(join(tmpdir(), 'bumpthis-playground-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args) =>
@@ -70,7 +78,7 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
         }
       }
     ).trim();
-  const cli = (command) =>
+  const cli = (command, ...options) =>
     JSON.parse(
       execFileSync(
         'cargo',
@@ -84,7 +92,8 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
           command,
           '--json',
           '--path',
-          repo
+          repo,
+          ...options
         ],
         { encoding: 'utf8' }
       )
@@ -114,32 +123,218 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
     );
     assert.equal(result.markdown, cli('changelog').markdown);
   }
+  for (const format of [
+    [],
+    ['--format=%H%n%B%x00'],
+    ['--no-color', '--format=medium']
+  ]) {
+    const restored = await readImport(
+      git('--no-pager', 'log', ...format, `${base.baseTag}..HEAD`),
+      base
+    );
+    assert.deepEqual(restored.commits, commits);
+  }
+
+  const date = '2026-03-08';
+  const head = git('rev-parse', 'HEAD');
+  const previous = git('rev-parse', 'HEAD^');
+  git('tag', 'v0.4.0-rc.2', previous);
+  git('tag', 'v0.4.0-nightly.20260308.3', head);
+  const versionTags = `v0.4.0-rc.2 ${previous}\nv0.4.0-nightly.20260308.3 ${head}`;
+  for (const [prerelease, expected] of [
+    ['rc', '0.4.0-rc.3'],
+    ['beta', '0.4.0-beta.1'],
+    ['alpha', '0.4.0-alpha.1'],
+    ['nightly', '0.4.0-nightly.20260308.3'],
+    ['snapshot', `0.4.0-snapshot.g${head}`]
+  ]) {
+    const result = predict(wasm, {
+      ...base,
+      commits,
+      prerelease,
+      date,
+      versionTags
+    });
+    const expectedByCli = cli(
+      'next',
+      '--prerelease',
+      prerelease,
+      '--date',
+      date
+    );
+    assert.equal(result.nextVersion, expected);
+    assert.equal(result.nextVersion, expectedByCli.nextVersion);
+    assert.ok(result.markdown.includes(expected));
+  }
+  assert.throws(
+    () =>
+      predict(wasm, {
+        ...base,
+        commits: [{ message: 'feat: export' }],
+        prerelease: 'snapshot'
+      }),
+    /full Git object ID/
+  );
+  assert.equal(
+    predict(wasm, {
+      ...base,
+      commits: [{ message: 'feat: export' }],
+      prerelease: 'snapshot',
+      targetId: head
+    }).nextVersion,
+    `0.4.0-snapshot.g${head}`
+  );
+
+  writeFileSync(join(repo, 'bumpthis.toml'), 'version-scheme = "calver"\n');
+  git('tag', 'v2026.3.2', git('rev-list', '--max-parents=0', 'HEAD'));
+  for (const [date, expected] of [
+    ['2026-03-08', '2026.3.3'],
+    ['2026-04-01', '2026.4.0']
+  ]) {
+    const result = predict(wasm, {
+      ...base,
+      baseTag: 'v2026.3.2',
+      commits,
+      versionScheme: 'calver',
+      date
+    });
+    assert.equal(result.nextVersion, expected);
+    assert.equal(result.nextVersion, cli('next', '--date', date).nextVersion);
+  }
+});
+
+test('pasted pager logs accept visible NUL separators and preserve commit text', async () => {
+  const commits = [
+    {
+      id: 'a'.repeat(40),
+      message: 'feat: add export\n\n^@\nKeep this literal.'
+    },
+    { id: 'b'.repeat(40), message: 'revert: aaaaaaaa' }
+  ];
+  const pasted = commits
+    .toReversed()
+    .map(({ id, message }) => `${id}\n${message}\n^@`)
+    .join('\n');
+  assert.deepEqual((await readImport(pasted, base)).commits, commits);
+});
+
+test('forecasts and shared links ignore fields hidden for the selected version form', async () => {
+  const previous = 'a'.repeat(40);
+  const head = 'b'.repeat(40);
+  const candidate = {
+    ...base,
+    version: 1,
+    versionScheme: 'semver',
+    prerelease: 'rc',
+    versionTags: `v0.4.0-rc.2 ${previous}`,
+    candidateChanged: true,
+    commits: [
+      { id: previous, message: 'feat: add export' },
+      { id: head, message: 'fix: preserve whitespace' }
+    ]
+  };
+  const stale = { ...candidate, targetId: previous, date: '2026-03-08' };
+  assert.equal(predict(wasm, stale).nextVersion, '0.4.0-rc.3');
+  const { fragment } = await shareInput(stale);
+  assert.deepEqual(
+    JSON.parse(inflateRawSync(Buffer.from(fragment.slice(4), 'base64url'))),
+    candidate
+  );
+
+  const snapshot = {
+    ...stale,
+    prerelease: 'snapshot',
+    targetId: head,
+    versionTags: 'invalid tag'
+  };
+  assert.equal(predict(wasm, snapshot).nextVersion, `0.4.0-snapshot.g${head}`);
+  const sharedSnapshot = await shareInput(snapshot);
+  const decoded = JSON.parse(
+    inflateRawSync(Buffer.from(sharedSnapshot.fragment.slice(4), 'base64url'))
+  );
+  for (const hidden of ['date', 'versionTags', 'candidateChanged']) {
+    assert.equal(Object.hasOwn(decoded, hidden), false);
+  }
+  assert.equal(decoded.targetId, head);
 });
 
 test('shared examples round-trip ordered messages, IDs, options and Unicode', async () => {
-  const { shareInput, readFragment, readInput } =
-    await import('./site/share.js');
   const input = {
     ...base,
     version: 1,
+    versionScheme: 'calver',
+    prerelease: 'nightly',
+    date: '2026-03-08',
+    targetId: 'a'.repeat(40),
+    versionTags: 'v2026.3.0',
     commits: [
       { id: 'beef', message: 'feat: 100% 🎶 #2\n\nBody' },
       { message: 'revert: beef' }
     ]
   };
-  const { fragment } = shareInput(input);
-  assert.deepEqual(readFragment(fragment), input);
+  const { fragment } = await shareInput(input);
+  assert.match(fragment, /^#v2\.[\w-]+$/);
+  assert.deepEqual(await readFragment(fragment), input);
+  const legacy = { ...base, version: 1, commits: input.commits };
+  assert.deepEqual(
+    await readFragment('#' + encodeURIComponent(JSON.stringify(legacy))),
+    legacy
+  );
+  assert.deepEqual(
+    await readImport(`https://bumpthis.dev/playground${fragment}`, base),
+    input
+  );
+  assert.deepEqual(await readImport(JSON.stringify(input), base), input);
   for (const bad of [
     '#%ZZ',
     '#' + encodeURIComponent(JSON.stringify({ ...input, version: 2 })),
     '#%7B%7D',
     '#' + 'x'.repeat(8000)
   ]) {
-    assert.throws(() => readFragment(bad));
+    await assert.rejects(() => readFragment(bad));
   }
   assert.throws(() => readInput(JSON.stringify({ ...input, commits: [null] })));
-  const large = { ...input, commits: [{ message: '文'.repeat(8000) }] };
-  const copy = shareInput(large);
+  const compressible = { ...input, commits: [{ message: '文'.repeat(8000) }] };
+  assert.deepEqual(
+    await readFragment((await shareInput(compressible)).fragment),
+    compressible
+  );
+  const large = {
+    ...input,
+    commits: [{ message: randomBytes(10_000).toString('hex') }]
+  };
+  const copy = await shareInput(large);
   assert.equal(copy.fragment, undefined);
   assert.deepEqual(readInput(copy.text), large);
+});
+
+test('links, pasted JSON and Git logs reject more than 500 commits', async () => {
+  const commits = Array.from({ length: 501 }, (_, i) => ({
+    id: i.toString(16).padStart(40, '0'),
+    message: 'fix: preserve this commit'
+  }));
+  const input = { ...base, version: 1, commits };
+  const encoded = await new Response(
+    new Blob([JSON.stringify(input)])
+      .stream()
+      .pipeThrough(new CompressionStream('deflate-raw'))
+  ).arrayBuffer();
+  const link = `https://bumpthis.dev/playground#v2.${Buffer.from(encoded).toString('base64url')}`;
+  const log = commits
+    .map(({ id, message }) => `${id}\n${message}\n\0`)
+    .join('\n');
+  const defaultLog = commits
+    .map(({ id, message }) => `commit ${id}\n\n    ${message}\n`)
+    .join('\n');
+  for (const text of [JSON.stringify(input), log, defaultLog, link]) {
+    await assert.rejects(
+      () => readImport(text, base),
+      /500 commits.*<tag>\.\.HEAD/
+    );
+  }
+  assert.equal(
+    readInput(JSON.stringify({ ...input, commits: commits.slice(1) })).commits
+      .length,
+    500
+  );
 });

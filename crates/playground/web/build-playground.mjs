@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const output = 'dist/playground';
@@ -14,4 +14,3 @@ copyFileSync(
   ),
   join(output, 'bumpthis.wasm')
 );
-writeFileSync(join(output, '.nojekyll'), '');

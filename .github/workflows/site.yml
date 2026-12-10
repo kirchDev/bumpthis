@@ -11,6 +11,13 @@ on:
     paths:
       - 'docs/**'
       - 'apps/www/**'
+      - 'crates/core/**'
+      - 'crates/playground/**'
+      - 'Cargo.*'
+      - 'rust-toolchain.toml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
       - '.github/workflows/site.yml'
   workflow_call:
     secrets:
@@ -41,7 +48,10 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      - name: Install dependencies
+      - name: Install playground dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install site dependencies
         working-directory: apps/www
         run: pnpm install --frozen-lockfile
 
