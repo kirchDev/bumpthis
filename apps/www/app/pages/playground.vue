@@ -29,6 +29,8 @@ interface Preview {
   markdown: string;
 }
 
+type ReleaseType = 'stable' | 'candidate' | 'nightly' | 'snapshot';
+
 declare const __PLAYGROUND_STARTING_PREVIEW__: Preview;
 
 useSeoMeta({
@@ -44,9 +46,56 @@ const loadError = ref('');
 const linkError = ref('');
 const readingLink = ref(false);
 const versionFields = computed(() => visibleVersionFields(input.value));
+const releaseType = computed<ReleaseType>({
+  get() {
+    const channel = input.value.prerelease.trim();
+    if (!channel) return 'stable';
+    return channel === 'nightly' || channel === 'snapshot'
+      ? channel
+      : 'candidate';
+  },
+  set(type) {
+    input.value.prerelease =
+      type === 'stable' ? '' : type === 'candidate' ? 'rc' : type;
+  }
+});
+const schemeOptions = [
+  { value: 'semver', label: 'SemVer', example: '1.4.0' },
+  { value: 'calver', label: 'CalVer', example: '2026.3.10' }
+] as const;
+const versionExample = computed(() =>
+  input.value.versionScheme === 'calver' ? '2026.3.10' : '1.4.0'
+);
+const releaseOptions = computed(() => {
+  const base = versionExample.value;
+  const channel =
+    releaseType.value === 'candidate' ? input.value.prerelease.trim() : 'rc';
+  return [
+    { value: 'stable', label: 'Stable', example: base },
+    { value: 'candidate', label: 'Candidate', example: `${base}-${channel}.1` },
+    {
+      value: 'nightly',
+      label: 'Nightly',
+      example: `${base}-nightly.20260308.1`
+    },
+    {
+      value: 'snapshot',
+      label: 'Snapshot',
+      example: `${base}-snapshot.g0123456789abcdef0123456789abcdef01234567`
+    }
+  ] as const;
+});
+const candidateOptions = computed(() =>
+  ['rc', 'beta', 'alpha'].map((value) => ({
+    value,
+    label: value,
+    example: `${versionExample.value}-${value}.1`
+  }))
+);
 
-const transfer = useTemplateRef<HTMLDialogElement>('transfer');
-const payload = useTemplateRef<HTMLTextAreaElement>('payload');
+const transferOpen = ref(false);
+const payload = useTemplateRef<{ $el: HTMLTextAreaElement }>('payload');
+let transferTrigger: HTMLElement | null = null;
 const importing = ref(false);
 const transferLabel = ref('');
 const transferText = ref('');
@@ -101,6 +150,14 @@ const release = computed<{ preview?: Preview; error?: string; pending?: true }>(
   }
 );
 
+function restoreInput(restored: Partial<Input>) {
+  input.value = {
+    ...example,
+    ...restored,
+    prerelease: restored.prerelease?.trim() ?? ''
+  };
+}
+
 onMounted(async () => {
   watch(
     () => route.hash,
@@ -109,7 +166,7 @@ onMounted(async () => {
       onCleanup(() => {
         active = false;
       });
-      transfer.value?.close();
+      transferOpen.value = false;
       linkError.value = '';
       // Nuxt restores the fragment after hydration. The full path preserves its encoding.
       const fragment = route.fullPath.indexOf('#');
@@ -119,7 +176,7 @@ onMounted(async () => {
           fragment !== -1
             ? await readFragment(route.fullPath.slice(fragment))
             : structuredClone(example);
-        if (active) input.value = { ...example, ...restored };
+        if (active) restoreInput(restored);
       } catch (error) {
         if (active) {
           input.value = { ...example, baseTag: '', commits: [] };
@@ -163,7 +220,8 @@ function removeCommit(index: number) {
   document.getElementById('add-commit')?.focus();
 }
 
-async function openTransfer(importInput: boolean) {
+async function openTransfer(importInput: boolean, event: MouseEvent) {
+  transferTrigger = event.currentTarget as HTMLElement;
   importing.value = importInput;
   transferStatus.value = '';
   if (importInput) {
@@ -182,25 +240,36 @@ async function openTransfer(importInput: boolean) {
       transferText.value = shared.text;
     }
   }
-  await nextTick();
-  transfer.value?.showModal();
-  payload.value?.focus();
-  if (!importInput) payload.value?.select();
+  transferOpen.value = true;
+}
+
+function focusPayload(event: Event) {
+  const field = payload.value?.$el;
+  if (!field) return;
+  event.preventDefault();
+  field.focus();
+  if (!importing.value) field.select();
+}
+
+function restoreTransferFocus(event: Event) {
+  if (!transferTrigger?.isConnected) return;
+  event.preventDefault();
+  transferTrigger.focus();
 }
 
 async function submitTransfer() {
   if (importing.value) {
     try {
       const restored = await readImport(transferText.value, current.value);
-      input.value = { ...example, ...restored };
+      restoreInput(restored);
       linkError.value = '';
-      transfer.value?.close();
+      transferOpen.value = false;
     } catch (error) {
       transferStatus.value = String(error);
     }
   } else {
     try {
-      payload.value?.select();
+      payload.value?.$el.select();
       await navigator.clipboard.writeText(transferText.value);
       transferStatus.value = 'Copied.';
     } catch {
@@ -217,122 +286,124 @@ async function submitTransfer() {
         Release playground
       </h1>
       <div class="flex flex-wrap gap-2">
-        <UiButton variant="outline" @click="openTransfer(true)">
+        <UiButton variant="outline" @click="openTransfer(true, $event)">
           Import input
         </UiButton>
-        <UiButton @click="openTransfer(false)">Share example</UiButton>
+        <UiButton @click="openTransfer(false, $event)">Share example</UiButton>
       </div>
     </div>
 
     <div class="grid items-start gap-4 md:grid-cols-2">
-      <section
+      <UiCard
+        role="region"
         aria-labelledby="input-title"
-        class="min-w-0 space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6"
+        class="min-w-0 gap-4 p-4 sm:p-6"
         @input="linkError = ''"
       >
         <h2 id="input-title" class="text-xl font-semibold">Release input</h2>
-        <label class="block space-y-1.5 text-sm font-medium">
-          <span>Last tag</span>
+        <div class="grid gap-2 text-sm">
+          <label for="playground-base-tag" class="font-medium">Last tag</label>
           <UiInput
+            id="playground-base-tag"
             v-model="input.baseTag"
             class="font-mono"
             placeholder="No previous release"
             spellcheck="false"
           />
-        </label>
-        <div class="grid gap-3 sm:grid-cols-2">
-          <label class="block space-y-1.5 text-sm font-medium">
-            <span>Version scheme</span>
-            <select
-              v-model="input.versionScheme"
-              class="h-9 w-full rounded-md border border-input bg-card px-3 focus-visible:outline-ring"
-            >
-              <option value="semver">SemVer</option>
-              <option value="calver">CalVer</option>
-            </select>
-          </label>
-          <label class="block space-y-1.5 text-sm font-medium">
-            <span>Prerelease channel</span>
-            <UiInput
-              v-model="input.prerelease"
-              list="prerelease-channels"
-              placeholder="None"
-              spellcheck="false"
-            />
-            <datalist id="prerelease-channels">
-              <option value="rc" />
-              <option value="beta" />
-              <option value="alpha" />
-              <option value="nightly" />
-              <option value="snapshot" />
-            </datalist>
-          </label>
-          <label
-            v-if="versionFields.date"
-            class="block space-y-1.5 text-sm font-medium"
-          >
-            <span>UTC date</span>
-            <UiInput v-model="input.date" type="date" />
-          </label>
-          <label
-            v-if="versionFields.targetId"
-            class="block space-y-1.5 text-sm font-medium"
-          >
-            <span>Target commit ID</span>
-            <UiInput
-              v-model="input.targetId"
-              class="font-mono"
-              placeholder="Uses last commit ID by default"
-              spellcheck="false"
-            />
-          </label>
         </div>
-        <details v-if="versionFields.versionTags" class="space-y-2 text-sm">
-          <summary class="cursor-pointer font-medium">
-            Reachable version tags
-          </summary>
-          <p id="playground-tags-help" class="text-muted-foreground">
-            Enter one version per line. Add its full commit ID after a space to
-            reuse a prerelease at that commit.
-          </p>
+        <PlaygroundSelect
+          id="playground-scheme"
+          v-model="input.versionScheme"
+          label="Scheme"
+          :options="schemeOptions"
+          @update:model-value="linkError = ''"
+        />
+        <div v-if="input.versionScheme === 'calver'" class="grid gap-2 text-sm">
+          <label for="playground-date" class="font-medium">UTC date</label>
+          <UiInput id="playground-date" v-model="input.date" type="date" />
+        </div>
+        <PlaygroundSelect
+          id="playground-release-type"
+          v-model="releaseType"
+          label="Release type"
+          :options="releaseOptions"
+          @update:model-value="linkError = ''"
+        />
+        <PlaygroundSelect
+          v-if="releaseType === 'candidate'"
+          id="playground-candidate-channel"
+          v-model="input.prerelease"
+          label="Candidate channel"
+          :options="candidateOptions"
+          @update:model-value="linkError = ''"
+        />
+        <div
+          v-if="versionFields.date && input.versionScheme === 'semver'"
+          class="grid gap-2 text-sm"
+        >
+          <label for="playground-date" class="font-medium">UTC date</label>
+          <UiInput id="playground-date" v-model="input.date" type="date" />
+        </div>
+        <div v-if="versionFields.targetId" class="grid gap-2 text-sm">
+          <label for="playground-target" class="font-medium"
+            >Target commit ID</label
+          >
+          <UiInput
+            id="playground-target"
+            v-model="input.targetId"
+            class="font-mono"
+            placeholder="Uses last commit ID by default"
+            spellcheck="false"
+          />
+        </div>
+        <div v-if="versionFields.versionTags" class="grid gap-2 text-sm">
+          <label for="playground-tags" class="font-medium"
+            >Reachable version tags</label
+          >
           <UiTextarea
+            id="playground-tags"
             v-model="input.versionTags"
-            aria-label="Reachable version tags"
             aria-describedby="playground-tags-help"
             class="font-mono"
             rows="3"
             spellcheck="false"
           />
-          <label
-            v-if="versionFields.candidateChanged"
-            class="flex items-center gap-2"
-          >
-            <input
-              v-model="input.candidateChanged"
-              type="checkbox"
-              class="accent-primary"
-            />
+          <p id="playground-tags-help" class="text-muted-foreground">
+            Enter one version per line. Add its full commit ID after a space to
+            reuse a prerelease at that commit.
+          </p>
+        </div>
+        <div
+          v-if="versionFields.candidateChanged"
+          class="flex items-center justify-between gap-2 text-sm"
+        >
+          <label for="playground-candidate-changed">
             Candidate inputs changed since the previous tag
           </label>
-        </details>
-        <fieldset class="space-y-2 rounded-md border border-border px-3 py-2">
+          <UiSwitch
+            id="playground-candidate-changed"
+            v-model="input.candidateChanged"
+            @update:model-value="linkError = ''"
+          />
+        </div>
+        <fieldset class="grid gap-2 rounded-md border border-border px-3 py-2">
           <legend class="px-1 text-sm font-medium">Before 1.0</legend>
-          <label class="flex items-center gap-2 text-sm">
-            <input
+          <div class="flex items-center justify-between gap-2 text-sm">
+            <label for="playground-breaking">Breaking changes bump minor</label>
+            <UiSwitch
+              id="playground-breaking"
               v-model="input.breakingAsMinor"
-              type="checkbox"
-              class="accent-primary"
+              @update:model-value="linkError = ''"
             />
-            Breaking changes bump minor
-          </label>
-          <label class="flex items-center gap-2 text-sm">
-            <input
+          </div>
+          <div class="flex items-center justify-between gap-2 text-sm">
+            <label for="playground-features">Features bump patch</label>
+            <UiSwitch
+              id="playground-features"
               v-model="input.featureAsPatch"
-              type="checkbox"
-              class="accent-primary"
+              @update:model-value="linkError = ''"
             />
-            Features bump patch
-          </label>
+          </div>
         </fieldset>
         <div>
           <h3 class="font-medium">Commits</h3>
@@ -341,12 +412,12 @@ async function submitTransfer() {
             revert.
           </p>
         </div>
-        <div
+        <UiCard
           v-for="(commit, index) in input.commits"
           :key="index"
-          class="space-y-2 rounded-md border border-border bg-muted/30 p-3"
+          class="gap-2 rounded-md bg-muted/30 p-3 shadow-none"
         >
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex items-end justify-between gap-2">
             <label
               :for="`commit-message-${index + 1}`"
               class="text-sm font-medium"
@@ -364,21 +435,24 @@ async function submitTransfer() {
             rows="3"
             spellcheck="false"
           />
-          <label class="flex items-center justify-between gap-2 text-sm">
-            <span
-              >ID <span class="text-muted-foreground">(optional)</span></span
-            >
+          <div class="grid gap-2 text-sm">
+            <label :for="`commit-id-${index + 1}`" class="font-medium">
+              ID
+              <span class="font-normal text-muted-foreground">(optional)</span>
+            </label>
             <UiInput
+              :id="`commit-id-${index + 1}`"
               v-model="commit.id"
-              class="w-1/2 font-mono"
+              class="font-mono"
               placeholder="e.g. abc1234"
               spellcheck="false"
             />
-          </label>
-        </div>
+          </div>
+        </UiCard>
         <UiButton
           id="add-commit"
           variant="outline"
+          class="self-start"
           :disabled="input.commits.length >= maxCommits"
           @click="addCommit"
         >
@@ -391,12 +465,13 @@ async function submitTransfer() {
           This input has reached the {{ maxCommits }}-commit limit. Use a
           narrower range (<code>&lt;tag&gt;..HEAD</code>).
         </p>
-      </section>
+      </UiCard>
 
-      <section
+      <UiCard
+        role="region"
         aria-labelledby="output-title"
         tabindex="0"
-        class="h-[36rem] min-w-0 space-y-4 overflow-y-auto rounded-xl border border-border bg-card p-4 sm:p-6"
+        class="h-[36rem] min-w-0 gap-4 overflow-y-auto p-4 sm:p-6 [&>*]:shrink-0"
       >
         <h2 id="output-title" class="text-xl font-semibold">Release preview</h2>
         <p
@@ -407,7 +482,7 @@ async function submitTransfer() {
           Calculating release preview…
         </p>
         <template v-else>
-          <div class="rounded-lg border border-border bg-muted/50 p-4">
+          <UiCard class="gap-1 rounded-lg bg-muted/50 p-4 shadow-none">
             <h3 class="text-sm font-medium">Next version</h3>
             <output
               class="mt-1 block font-mono text-2xl font-semibold wrap-anywhere sm:text-3xl"
@@ -427,10 +502,10 @@ async function submitTransfer() {
             >
               {{ release.preview.bump }} bump
             </p>
-          </div>
-          <p v-if="release.error" role="alert" class="text-sm text-destructive">
-            {{ release.error }}
-          </p>
+          </UiCard>
+          <UiAlert v-if="release.error" variant="destructive">
+            <UiAlertDescription>{{ release.error }}</UiAlertDescription>
+          </UiAlert>
           <div>
             <h3 class="font-medium">Commit decisions</h3>
             <ol id="decisions" class="list-decimal ps-5 text-sm wrap-anywhere">
@@ -455,49 +530,62 @@ async function submitTransfer() {
               >{{ release.preview?.markdown }}</pre>
           </div>
         </template>
-      </section>
+      </UiCard>
     </div>
 
-    <dialog
-      ref="transfer"
-      aria-labelledby="transfer-title"
-      class="m-auto w-[min(34rem,calc(100%-2rem))] space-y-3 rounded-xl border border-border bg-card p-5 text-card-foreground backdrop:bg-black/50"
-    >
-      <h2 id="transfer-title" class="text-lg font-semibold">
-        {{ importing ? 'Import input' : 'Share example' }}
-      </h2>
-      <label for="transfer-payload" class="block text-sm">{{
-        transferLabel
-      }}</label>
-      <p
-        v-if="importing"
-        id="playground-import-help"
-        class="text-sm text-muted-foreground"
+    <UiDialog v-model:open="transferOpen">
+      <UiDialogContent
+        :show-close-button="false"
+        class="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+        @open-auto-focus="focusPayload"
+        @close-auto-focus="restoreTransferFocus"
       >
-        For Git logs, set the last tag above and paste plain
-        <code>git log</code> output or use
-        <code class="wrap-anywhere">{{ gitLogCommand }}</code>.
-      </p>
-      <textarea
-        id="transfer-payload"
-        ref="payload"
-        v-model="transferText"
-        :readonly="!importing"
-        :aria-describedby="importing ? 'playground-import-help' : undefined"
-        rows="6"
-        spellcheck="false"
-        class="w-full resize-y rounded-md border border-input bg-background p-3 font-mono text-sm focus-visible:outline-ring"
-      ></textarea>
-      <p v-if="transferStatus" role="status" class="text-sm">
-        {{ transferStatus }}
-      </p>
-      <div class="flex flex-wrap justify-end gap-2">
-        <UiButton variant="outline" @click="transfer?.close()">Close</UiButton>
-        <UiButton @click="submitTransfer">{{
-          importing ? 'Load input' : 'Copy'
-        }}</UiButton>
-      </div>
-    </dialog>
+        <UiDialogHeader>
+          <UiDialogTitle>{{
+            importing ? 'Import input' : 'Share example'
+          }}</UiDialogTitle>
+        </UiDialogHeader>
+        <div class="grid gap-2">
+          <UiDialogDescription
+            as="label"
+            for="transfer-payload"
+            class="font-medium text-foreground"
+          >
+            {{ transferLabel }}
+          </UiDialogDescription>
+          <UiTextarea
+            id="transfer-payload"
+            ref="payload"
+            v-model="transferText"
+            :readonly="!importing"
+            :aria-describedby="importing ? 'playground-import-help' : undefined"
+            rows="6"
+            spellcheck="false"
+            class="resize-y font-mono"
+          />
+          <p
+            v-if="importing"
+            id="playground-import-help"
+            class="text-sm text-muted-foreground"
+          >
+            For Git logs, set the last tag above and paste plain
+            <code>git log</code> output or use
+            <code class="wrap-anywhere">{{ gitLogCommand }}</code>.
+          </p>
+          <p v-if="transferStatus" role="status" class="text-sm">
+            {{ transferStatus }}
+          </p>
+        </div>
+        <UiDialogFooter>
+          <UiDialogClose as-child>
+            <UiButton variant="outline">Close</UiButton>
+          </UiDialogClose>
+          <UiButton @click="submitTransfer">{{
+            importing ? 'Load input' : 'Copy'
+          }}</UiButton>
+        </UiDialogFooter>
+      </UiDialogContent>
+    </UiDialog>
     <noscript
       >Enable JavaScript to edit the example or open a shared preview.</noscript
     >
