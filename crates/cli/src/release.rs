@@ -390,7 +390,12 @@ fn publications(
             );
         }
         for manifest in manifests {
-            targets.insert(manifest, &section.version, &version_targets)?;
+            let platform = bumpthis_config::version_targets::manifest_target_at(
+                root,
+                snapshot.commit.as_str(),
+                &manifest,
+            )?;
+            targets.insert(manifest, platform, &section.version, &version_targets)?;
         }
         releases.push(Publication {
             attachments: config.attachments.get(&name).cloned().unwrap_or_default(),

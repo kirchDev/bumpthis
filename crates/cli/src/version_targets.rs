@@ -1,6 +1,6 @@
 use crate::prediction::Prediction;
 use bumpthis_config::{Config, version_targets};
-use bumpthis_core::{Diagnostic, ReleaseVersion, TargetVersion};
+use bumpthis_core::{Diagnostic, ReleaseVersion, TargetVersion, VersionTarget};
 use std::path::Path;
 
 pub(crate) fn assess_prediction(
@@ -50,11 +50,17 @@ impl ManifestVersions {
     pub fn insert(
         &mut self,
         manifest: String,
+        target: Option<VersionTarget>,
         main: &ReleaseVersion,
         targets: &[TargetVersion],
     ) -> Result<(), Diagnostic> {
-        use bumpthis_core::VersionTarget;
-        let target = version_targets::manifest_target(&manifest);
+        let target = if target == Some(VersionTarget::Vscode)
+            && version_targets::rendered(targets, VersionTarget::Vscode).is_none()
+        {
+            Some(VersionTarget::Npm)
+        } else {
+            target
+        };
         let rendered = target.and_then(|t| version_targets::rendered(targets, t));
         let version = match (target, rendered) {
             (Some(VersionTarget::Pypi), Some(rendered)) => {

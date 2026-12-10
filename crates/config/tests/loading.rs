@@ -987,7 +987,19 @@ fn ecosystem_presets_discover_and_import() {
         )
         .unwrap();
         let imported = bumpthis_config::load_preview(&repo.0).unwrap().config;
-        assert_eq!(imported.version_files, config.version_files);
+        if kind == "maven" {
+            let [file] = config.version_files.as_slice() else {
+                panic!("expected one automatic Maven selector");
+            };
+            assert_eq!(file.path, path);
+            assert_eq!(file.updater, bumpthis_config::Updater::Xml);
+            assert_eq!(
+                file.key.as_deref(),
+                Some("/*[local-name()='project']/*[local-name()='version']")
+            );
+        } else {
+            assert_eq!(imported.version_files, config.version_files);
+        }
         assert_eq!(imported.version_files[0].key.as_deref(), Some(selector));
         ecosystem_fixture(path, updater, Some(selector), source, after);
     }
@@ -1099,19 +1111,16 @@ fn ecosystem_detection_pairs_mobile_and_go_manifests() {
 }
 
 #[test]
-fn discovered_maven_child_uses_its_parent_version() {
+fn discovers_an_inherited_maven_version_without_an_automatic_write() {
     let source = "<project><parent><version>1.0.0</version></parent><artifactId>child</artifactId><dependencies><dependency><version>1.0.0</version></dependency></dependencies></project>";
     let repo = Repository::new();
     fs::write(repo.0.join("pom.xml"), source).unwrap();
     let config = bumpthis_config::load_preview(&repo.0).unwrap().config;
     assert!(config.detection.iter().any(|e| e.contains("version 1.0.0")));
-    ecosystem_fixture(
-        "pom.xml",
-        "xml",
-        config.version_files[0].key.as_deref(),
-        source,
-        "<project><parent><version>2.3.4</version></parent><artifactId>child</artifactId><dependencies><dependency><version>1.0.0</version></dependency></dependencies></project>",
-    );
+    repo.git(&["add", "pom.xml"]);
+    repo.git(&["commit", "-qm", "fixture"]);
+    let files = bumpthis_config::version_files::version_files_at_revision(&repo.0, "HEAD").unwrap();
+    assert!(!files.contains_key("pom.xml"));
 }
 
 #[test]
