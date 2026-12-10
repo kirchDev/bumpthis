@@ -29,6 +29,8 @@ struct Step {
 pub(crate) struct Plan {
     pub revision: Option<String>,
     steps: Vec<Step>,
+    #[serde(rename = "versionTargets", skip_serializing_if = "Vec::is_empty")]
+    version_targets: Vec<bumpthis_core::TargetVersion>,
 }
 
 impl Plan {
@@ -72,6 +74,18 @@ impl Plan {
                 .require(required)
                 .map_err(crate::release_pr::forge_error)
         }
+    }
+
+    pub fn version_targets(&mut self, targets: &[bumpthis_core::TargetVersion]) {
+        for target in targets {
+            let state = if target.blocker.is_some() {
+                State::Blocked
+            } else {
+                State::Planned
+            };
+            self.add(state, target.summary());
+        }
+        self.version_targets.extend_from_slice(targets);
     }
 
     pub fn blocker(&self) -> Option<&str> {

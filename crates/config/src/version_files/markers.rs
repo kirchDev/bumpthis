@@ -60,7 +60,7 @@ impl VersionFile {
         source: &str,
         version: &str,
         date: Option<&str>,
-        tagged_build: Option<u64>,
+        build: (Option<u64>, bool),
         scheme: VersionScheme,
     ) -> super::Result<Vec<(Range<usize>, String)>> {
         match self.updater {
@@ -140,7 +140,8 @@ impl VersionFile {
                     source,
                     version,
                     self.key.as_deref(),
-                    tagged_build,
+                    build.0,
+                    build.1,
                 );
             }
             Updater::Marker => {
@@ -210,20 +211,16 @@ pub fn version_files_for_component_at_revision(
                 format!("Unknown component '{name}'."),
             ));
         }
-        for (path, selectors) in &mut files {
-            selectors.retain(|file| {
-                file.component
-                    .as_deref()
-                    .or_else(|| super::drift::inferred_owner(&config, Path::new(path)))
-                    == Some(name)
-            });
+        for selectors in files.values_mut() {
+            selectors
+                .retain(|file| crate::version_targets::file_owner(&config, file) == Some(name));
         }
         files.retain(|_, selectors| !selectors.is_empty());
     }
     Ok(files)
 }
 
-pub(super) fn configured_files(
+pub(crate) fn configured_files(
     config: &crate::Config,
     root: &Path,
     head: &str,
@@ -284,8 +281,10 @@ pub fn plan_version_files(
 ) -> Result<(), Diagnostic> {
     let config = if targets.keys().any(|p| {
         settings.get(p).is_some_and(|fs| {
-            fs.iter()
-                .any(|f| matches!(f.updater, Updater::Marker | Updater::Plugin))
+            fs.iter().any(|f| {
+                matches!(f.updater, Updater::Marker | Updater::Plugin)
+                    || crate::version_targets::file_target(f.updater, &f.path).is_some()
+            })
         })
     }) {
         Some(crate::load_at_revision(root, head)?)
@@ -360,11 +359,7 @@ pub fn plan_release_version_files<V: AsRef<str>>(
     for (path, files) in configured_files(config, root, head)? {
         let mut selectors = Vec::new();
         for file in &files {
-            let owner = file
-                .component
-                .as_deref()
-                .or_else(|| super::drift::inferred_owner(config, Path::new(&path)))
-                .or_else(|| config.components.is_empty().then_some("."))
+            let owner = crate::version_targets::file_owner(config, file)
                 .ok_or_else(|| invalid(&path, "Specify a component for this version file."))?;
             if let Some(version) = versions.get(owner) {
                 selectors.push((file, version.as_ref()));
@@ -416,12 +411,42 @@ fn plan_file<'a>(
     let tagged_builds =
         super::mobile::tagged_builds(root, head, selectors.iter().map(|(file, _)| *file))?;
     let tagged_build = tagged_builds.get(path).copied().unwrap_or(0);
+    let values = selectors
+        .iter()
+        .map(|(file, main)| {
+            let target = config.and_then(|config| {
+                let name = crate::version_targets::file_owner(config, file)?;
+                let target = crate::version_targets::file_target(file.updater, path)?;
+                let version = bumpthis_core::ReleaseVersion::parse(main)
+                    .or_else(|| bumpthis_core::ReleaseVersion::parse_preview(main))?;
+                crate::version_targets::render_one(config, name, target, &version)
+            });
+            if let Some(result) = target {
+                if let Some(blocker) = result.blocker {
+                    return Err(blocker);
+                }
+                let value = result.version.unwrap();
+                let force = head == date_revision
+                    && matches!(
+                        result.target,
+                        bumpthis_core::VersionTarget::Apple | bumpthis_core::VersionTarget::Android
+                    )
+                    && value != *main;
+                Ok((value, force))
+            } else {
+                Ok(((*main).to_owned(), false))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let fields = configured_replacements(
         root,
         date_revision,
         path,
         input,
-        selectors.into_iter(),
+        selectors
+            .into_iter()
+            .zip(&values)
+            .map(|((f, _), (value, force))| (f, value.as_str(), *force)),
         Some(tagged_build),
         config,
     )?;
@@ -446,14 +471,14 @@ pub(super) fn configured_replacements<'b>(
     head: &str,
     path: &str,
     source: &str,
-    selectors: impl Iterator<Item = (&'b VersionFile, &'b str)>,
+    selectors: impl Iterator<Item = (&'b VersionFile, &'b str, bool)>,
     tagged_build: Option<u64>,
     config: Option<&crate::Config>,
 ) -> Result<Vec<FieldReplacement<'b>>, Diagnostic> {
     let mut changes = Vec::new();
     let mut spans = Vec::new();
     let mut date = None;
-    for (file, version) in selectors {
+    for (file, version, force_build) in selectors {
         if date.is_none()
             && source.contains("-date")
             && matches!(file.updater, Updater::Generic | Updater::ReleasePlease)
@@ -464,7 +489,13 @@ pub(super) fn configured_replacements<'b>(
             super::scheme::file_scheme(config, file)
         });
         let edits = file
-            .replacements(source, version, date.as_deref(), tagged_build, scheme)
+            .replacements(
+                source,
+                version,
+                date.as_deref(),
+                (tagged_build, force_build),
+                scheme,
+            )
             .map_err(|why| invalid(path, why))?;
         let yaml = match file.updater {
             Updater::Yaml

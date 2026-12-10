@@ -10,6 +10,7 @@ pub mod init;
 pub mod plugins;
 mod settings;
 pub mod version_files;
+pub mod version_targets;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

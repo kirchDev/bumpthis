@@ -46,7 +46,7 @@ pub(super) fn check_dist_tag(
         let series = |v: &bumpthis_core::ReleaseVersion| {
             v.as_str().split_once("-nightly.").unwrap().1[..8].to_owned()
         };
-        if series(&previous) > series(&pkg.version) {
+        if series(&previous) > series(&pkg.main_version) {
             return Err(pkg.error("The npm dist-tag has a later nightly date."));
         }
     }

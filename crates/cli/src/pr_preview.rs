@@ -27,6 +27,7 @@ struct Event {
 enum State {
     Success,
     Failure,
+    TargetBlocked,
     Error,
 }
 
@@ -35,6 +36,7 @@ impl State {
         match self {
             Self::Success => ("success", "PR title passes bumpthis lint"),
             Self::Failure => ("failure", "Invalid PR title"),
+            Self::TargetBlocked => ("failure", "A version target blocks the release"),
             Self::Error => ("error", "Unable to evaluate the PR preview"),
         }
     }
@@ -44,6 +46,12 @@ impl State {
 struct Report {
     state: State,
     summary: String,
+    #[serde(
+        default,
+        rename = "versionTargets",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    version_targets: Vec<serde_json::Value>,
 }
 
 fn escape(text: &str) -> String {
@@ -84,6 +92,7 @@ fn forecast(
     if lint_failure && !changes.is_empty() {
         result = calculate(false);
     }
+    let mut version_targets = Vec::new();
     let (state, summary) = match result {
         Err(err) if matches!(err.code, "lint.invalid_message" | "lint.unknown_type") =>
             (State::Failure, "The title fails Conventional Commit lint. Edit it and the preview will refresh.".into()),
@@ -93,9 +102,15 @@ fn forecast(
         Ok(rows) if rows.is_empty() => (State::Success, "No configured component is affected.".into()),
         Ok(rows) => {
             let mut summary = String::new();
+            let mut target_blocked = false;
             for row in rows {
                 let forecast = row.after_next_version.map_or_else(|| "No release pending".into(), |v| format!("next version {v} (proposed bump: {})", row.bump));
-                let line = format!("- <code>{}</code>: {forecast}", escape(&row.name));
+                let mut line = format!("- <code>{}</code>: {forecast}", escape(&row.name));
+                for target in row.version_targets {
+                    version_targets.push(serde_json::json!(&target));
+                    target_blocked |= target.blocker.is_some();
+                    line.push_str(&format!("\n  - {}", escape(&target.summary())));
+                }
                 if summary.len() + line.len() > 60000 {
                     summary.push_str("\n… (additional components omitted)");
                     break;
@@ -105,10 +120,16 @@ fn forecast(
             }
             if lint_failure {
                 (State::Failure, format!("The title fails Conventional Commit lint.\n\n{summary}"))
+            } else if target_blocked {
+                (State::TargetBlocked, summary)
             } else { (State::Success, summary) }
         }
     };
-    Report { state, summary }
+    Report {
+        state,
+        summary,
+        version_targets,
+    }
 }
 
 type Failure = Box<dyn std::error::Error>;
@@ -125,7 +146,7 @@ fn append(key: &str, record: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn execute(mode: Mode) -> Result<String, Failure> {
+fn execute(mode: Mode) -> Result<(String, Vec<serde_json::Value>), Failure> {
     let event: Event = serde_json::from_slice(&fs::read(std::env::var("GITHUB_EVENT_PATH")?)?)?;
     let pr = event.pull_request;
     let server = std::env::var("GITHUB_SERVER_URL")?;
@@ -140,7 +161,7 @@ fn execute(mode: Mode) -> Result<String, Failure> {
     match mode {
         Mode::Calculate => {
             let Some(live) = github.current_preview(&pr)? else {
-                return Ok("stale".into());
+                return Ok(("stale".into(), Vec::new()));
             };
             if bumpthis_git::head_commit(Path::new("."))?.as_deref() != Some(&live.base.sha) {
                 return Err("Checked-out revision differs from PR base".into());
@@ -176,19 +197,22 @@ fn execute(mode: Mode) -> Result<String, Failure> {
                 None
             };
             if github.current_preview(&pr)?.is_none() {
-                return Ok("stale".into());
+                return Ok(("stale".into(), Vec::new()));
             }
             let report = forecast(&pr, &config, paths, &changes);
             append(
                 "GITHUB_OUTPUT",
                 &format!("report={}", serde_json::to_string(&report)?),
             )?;
-            Ok("calculated".into())
+            Ok(("calculated".into(), report.version_targets))
         }
         Mode::Publish => {
             let report: Report = serde_json::from_str(&std::env::var("PREVIEW_REPORT")?)?;
             let (state, description) = report.state.status();
-            Ok(github.publish_preview(&pr, &report.summary, state, description)?)
+            Ok((
+                github.publish_preview(&pr, &report.summary, state, description)?,
+                report.version_targets,
+            ))
         }
     }
 }
@@ -201,11 +225,15 @@ pub fn run(mode: Mode, json: bool) -> Result<(), Diagnostic> {
             "Check the GitHub Actions environment, base checkout and token permissions.",
         )
     };
-    let outcome = execute(mode).map_err(diagnostic)?;
+    let (outcome, version_targets) = execute(mode).map_err(diagnostic)?;
     let message = format!("PR preview: {outcome}");
     append("GITHUB_STEP_SUMMARY", &message).map_err(diagnostic)?;
     if json {
-        crate::output::success("pr-preview", serde_json::json!({"outcome":outcome}));
+        let mut data = serde_json::json!({"outcome": outcome});
+        if !version_targets.is_empty() {
+            data["versionTargets"] = serde_json::json!(version_targets);
+        }
+        crate::output::success("pr-preview", data);
     } else {
         println!("{message}");
     }

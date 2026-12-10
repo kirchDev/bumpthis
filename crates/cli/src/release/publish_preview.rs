@@ -38,9 +38,9 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
 
 pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     let source = bumpthis_git::worktree_root(&args.path)?;
-    let checkout = PreviewCheckout::new(&source).map_err(forge_error)?;
-    let root = checkout.path();
-    let head = checkout.source.as_str();
+    let root = source.as_path();
+    let head = &bumpthis_git::head_commit(root)?
+        .ok_or_else(|| invalid("The repository has no source commit."))?;
     let config = bumpthis_config::load_at_revision(root, head)?;
     let build = BuildArgs {
         check_api: false,
@@ -83,6 +83,15 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         }
         versions.insert(name.clone(), version);
     }
+    let targets = crate::version_targets::assess_all(root, head, &config, &versions, true)?;
+    bumpthis_config::version_targets::require_valid(&targets)?;
+    let checkout = PreviewCheckout::new(&source).map_err(forge_error)?;
+    if checkout.source.as_str() != head {
+        return Err(invalid(
+            "The source changed while planning the preview. Rerun the command.",
+        ));
+    }
+    let root = checkout.path();
     let (sources, edits) = version_edits(root, head, &config, &versions, None, &published_npm)?;
     let packages = registry::plan(root, head, head, &config, pending, &sources)?;
     if !packages.is_empty() {
@@ -95,10 +104,17 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         .map(|(name, version)| (name, version.as_str()))
         .collect();
     if json {
-        crate::output::success("publish-preview", serde_json::json!({"versions": versions}));
+        let mut data = serde_json::json!({"versions": versions});
+        if !targets.is_empty() {
+            data["versionTargets"] = serde_json::json!(targets);
+        }
+        crate::output::success("publish-preview", data);
     } else if versions.is_empty() {
         println!("No release pending.");
     } else {
+        for target in &targets {
+            println!("{}", target.summary());
+        }
         for (name, version) in versions {
             println!("{name} {version}");
         }

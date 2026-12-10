@@ -144,6 +144,73 @@ mod lifecycle {
         assert!(String::from_utf8_lossy(&again.stdout).contains("[done]"));
     }
 
+    #[test]
+    fn candidate_platform_mapping_keeps_the_release_tag_and_updates_the_file() {
+        let repo = Repo::init(&["-b", "main"]);
+        let config = "version-files = [{path='Info.plist', updater='plist'}]\n";
+        fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+        fs::write(
+            repo.0.join("Info.plist"),
+            "<plist><dict><key>CFBundleShortVersionString</key><string>0.0.0</string><key>CFBundleVersion</key><string>1</string></dict></plist>",
+        ).unwrap();
+        fs::write(
+            repo.0.join("pyproject.toml"),
+            "[project]\nname='widget'\nversion='0.0.0'\n",
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("feat: first release");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        let before = repo.git(&["show-ref"]);
+        let blocked = release_with(&repo, &path, &["--prerelease", "rc", "--dry-run", "--json"]);
+        assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
+        let doc: Value = serde_json::from_slice(&blocked.stdout).unwrap();
+        assert_eq!(doc["data"]["versionTargets"][1]["target"], "apple");
+        assert!(
+            doc["data"]["versionTargets"][1]["blocker"]["suggestion"]
+                .as_str()
+                .unwrap()
+                .contains("mapping")
+        );
+        let failed = release_with(&repo, &path, &["--prerelease", "rc"]);
+        assert!(!failed.status.success(), "{failed:?}");
+        assert_eq!(repo.git(&["show-ref"]), before);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("{config}[version-targets.\".\".apple.mapping]\nrc='base'\n[version-targets.\".\".oci]\n"),
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure Apple candidates");
+        let out = release_with(&repo, &path, &["--prerelease", "rc"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:Info.plist"])
+                .contains("<string>0.1.0</string><key>CFBundleVersion</key><string>2</string>")
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:pyproject.toml"])
+                .contains("version='0.1.0rc1'")
+        );
+        assert!(
+            repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"])
+                .contains("0.1.0-rc.1")
+        );
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        let release = publish_with(&repo, &path, "17", &["--json"]);
+        assert!(release.status.success(), "{release:?}");
+        assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0-rc.1");
+        let doc: Value = serde_json::from_slice(&release.stdout).unwrap();
+        let oci = doc["data"]["versionTargets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|target| target["target"] == "oci")
+            .unwrap();
+        assert_eq!(oci["version"], "0.1.0-rc.1");
+    }
+
     fn direct_fixture() -> (Repo, std::ffi::OsString) {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(

@@ -201,6 +201,7 @@ struct Publication {
     body: String,
     latest: Option<bool>,
     section: Section,
+    version_targets: Vec<bumpthis_core::TargetVersion>,
 }
 
 impl Publication {
@@ -274,10 +275,19 @@ fn publications(
             "Merged version file '{path}' disagrees with the dated release notes."
         )));
     }
-    let mut targets = BTreeMap::new();
+    let mut targets = crate::version_targets::ManifestVersions::default();
     let mut releases = Vec::new();
     let mut packages = BTreeMap::new();
     for (name, section) in sections {
+        let version_targets = bumpthis_config::version_targets::assess(
+            root,
+            snapshot.commit.as_str(),
+            &config,
+            &name,
+            &section.version,
+            false,
+        )?;
+        bumpthis_config::version_targets::require_valid(&version_targets)?;
         let component = config.components.get(&name);
         let scheme = crate::repository::version_scheme(&config, component);
         let implementation = scheme.implementation();
@@ -380,7 +390,7 @@ fn publications(
             );
         }
         for manifest in manifests {
-            targets.insert(manifest, section.version.clone());
+            targets.insert(manifest, &section.version, &version_targets)?;
         }
         releases.push(Publication {
             attachments: config.attachments.get(&name).cloned().unwrap_or_default(),
@@ -392,14 +402,27 @@ fn publications(
             body,
             latest,
             section,
+            version_targets,
         });
     }
     let formats = targets
+        .versions
         .keys()
         .filter_map(|path| path.rsplit('/').next())
         .collect();
     let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
-    version_files::verify_versions(&sources, &targets)?;
+    let discrepancies = version_files::plan_target_versions(
+        &sources,
+        &targets.versions,
+        None,
+        &BTreeMap::new(),
+        &targets.python,
+    )?;
+    if let Some(path) = discrepancies.keys().next() {
+        return Err(invalid(format!(
+            "Merged manifest '{path}' disagrees with the dated release notes."
+        )));
+    }
     let packages = registry::plan(
         root,
         snapshot.commit.as_str(),
@@ -477,10 +500,18 @@ fn publish(
         let releases: Vec<_> = release.releases.iter().map(|p| serde_json::json!({
             "component": p.name, "version": p.section.version.as_str(), "tag": p.tag.as_str()
         })).collect();
-        let document = crate::output::success_document(
-            "release",
-            serde_json::json!({"number":release.number,"commit":commit,"tags":tags,"releases":releases,"notifications":notifications}),
-        );
+        let mut data = serde_json::json!({
+            "number": release.number, "commit": commit, "tags": tags, "releases": releases, "notifications": notifications,
+        });
+        let version_targets: Vec<_> = release
+            .releases
+            .iter()
+            .flat_map(|p| &p.version_targets)
+            .collect();
+        if !version_targets.is_empty() {
+            data["versionTargets"] = serde_json::json!(version_targets);
+        }
+        let document = crate::output::success_document("release", data);
         if let Some(provider) = runner {
             provider.release_result(&document)?;
         }

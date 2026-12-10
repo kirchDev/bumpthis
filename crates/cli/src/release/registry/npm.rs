@@ -182,7 +182,7 @@ pub(super) fn publish(
             .arg(artifacts.join(filename))
             .args(&registry_args)
             .args(["--ignore-scripts", "--workspaces=false"]);
-        if let Some(channel) = pkg.version.preview_channel() {
+        if let Some(channel) = pkg.main_version.preview_channel() {
             let response = pkg.output(
                 registry_command("view")
                     .arg(format!("{}@{channel}", pkg.name))
@@ -197,7 +197,7 @@ pub(super) fn publish(
             )?;
             super::preview::check_dist_tag(pkg, &dir, channel, response)?;
             upload.arg(format!("--tag={channel}"));
-        } else if let Some(channel) = pkg.version.candidate_channel() {
+        } else if let Some(channel) = pkg.main_version.candidate_channel() {
             upload.arg(format!("--tag={}", channel.as_str()));
         }
         pkg.checked(&mut upload).map_err(|err| {

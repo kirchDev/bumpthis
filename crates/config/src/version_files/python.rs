@@ -36,7 +36,10 @@ fn requirements(list: &Spanned<DeValue>, versions: &Versions, edit: &mut Editor)
         let end = spec
             .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
             .unwrap_or(spec.len());
-        let Some(new) = versions.get(&normalized(&spec[..end])).map(|t| t.version) else {
+        let Some(new) = versions
+            .get(&normalized(&spec[..end]))
+            .map(|t| t.rendered.unwrap_or(t.version.as_str()))
+        else {
             continue;
         };
         let mut rest = spec[end..].trim();
@@ -63,13 +66,13 @@ fn requirements(list: &Spanned<DeValue>, versions: &Versions, edit: &mut Editor)
             .map(str::trim)
             .filter(|s| version_token(s))
             .ok_or_else(|| format!("Cannot preserve internal dependency constraint '{value}'."))?;
-        if rest.starts_with("~=") && new.as_str().contains('+') {
+        if rest.starts_with("~=") && new.contains('+') {
             return Err(format!(
                 "Cannot preserve a compatible-release requirement with local version {new}."
             ));
         }
         let start = old.as_ptr() as usize - value.as_ptr() as usize;
-        edit.replace(node.span(), value, start..start + old.len(), new.as_str())?;
+        edit.replace(node.span(), value, start..start + old.len(), new)?;
     }
     Ok(())
 }
