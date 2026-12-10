@@ -1,6 +1,11 @@
 <div align="center">
 
-# 🧰 bumpthis
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/_assets/brand/wordmark-dark.svg">
+    <img src="docs/_assets/brand/wordmark.svg" alt="bumpthis" height="48">
+  </picture>
+</h1>
 
 **Releases that explain themselves: the version, the reason, the notes, the release**
 
