@@ -51,7 +51,14 @@ export default defineAppConfig({
         icon: 'lucide:rocket'
       },
       { label: 'Concepts', to: '/concepts', icon: 'lucide:compass' },
-      { label: 'Guides', to: '/guides', icon: 'lucide:book-open' },
+      { label: 'Predict', to: '/predict', icon: 'lucide:telescope' },
+      {
+        label: 'Prepare',
+        to: '/prepare',
+        icon: 'lucide:git-pull-request-arrow'
+      },
+      { label: 'Publish', to: '/publish', icon: 'lucide:package-check' },
+      { label: 'Integrate', to: '/integrate', icon: 'lucide:plug' },
       { label: 'Reference', to: '/reference', icon: 'lucide:list' },
       {
         label: 'Contributing',
