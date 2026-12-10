@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{
-    Bump, BumpReport, CommitDecision, Diagnostic, Location, Rule, StableVersion, overrides::Blocks,
+    Bump, BumpReport, CommitDecision, Diagnostic, Location, ReleaseScheme, Rule, StableVersion,
+    VersionStage, overrides::Blocks,
 };
 use bumpthis_git::{Commit, CommitKind, ReleaseState};
 
@@ -33,10 +34,11 @@ impl Overrides {
         report: &mut BumpReport<String>,
         config: &Config,
         component: Option<&Component>,
-        current: &StableVersion,
+        stage: VersionStage,
         files: &bumpthis_config::changesets::ChangeHistory,
     ) -> Result<Self, Diagnostic> {
         let mut result = Self::default();
+        let scheme = crate::repository::version_scheme(config, component).implementation();
         result
             .evidence
             .extend(state.corrections.evidence.iter().cloned());
@@ -113,7 +115,7 @@ impl Overrides {
                     )
                     .at(Location::Commit(commit.id.clone()))
                 })?;
-                result.add_version(version, &commit.id, state)?;
+                result.add_version(version, &commit.id, state, scheme)?;
                 versions.insert(value.to_owned());
             }
             if commit.kind == CommitKind::OverrideOnly || covered.contains(commit.id.as_str()) {
@@ -144,7 +146,7 @@ impl Overrides {
                 let changes = crate::commit_rules::replacement_entries(
                     &lines,
                     &commit.id,
-                    current.stage(),
+                    stage,
                     config.rules_for(component),
                 )
                 .map_err(|e| e.at(Location::Commit(commit.id.clone())))?;
@@ -173,7 +175,7 @@ impl Overrides {
             } else {
                 "release-as configuration".into()
             };
-            result.add_version(version.clone(), &source, state)?;
+            result.add_version(version.clone(), &source, state, scheme)?;
             versions.insert(version.to_string());
         }
         result.conflict = versions.len() > 1;
@@ -221,9 +223,10 @@ impl Overrides {
         version: StableVersion,
         source: &str,
         state: &ReleaseState,
+        scheme: &dyn ReleaseScheme,
     ) -> Result<(), Diagnostic> {
         if let Some(last) = &state.last_release
-            && !version.precedence(&last.version).is_gt()
+            && !scheme.compare(&version, &last.version).is_gt()
         {
             return Err(Diagnostic::new(
                 "release.invalid_override",
@@ -239,7 +242,7 @@ impl Overrides {
         if self
             .forced
             .as_ref()
-            .is_none_or(|old| version.precedence(&old.version).is_gt())
+            .is_none_or(|old| scheme.compare(&version, &old.version).is_gt())
         {
             self.forced = Some(ForcedVersion {
                 version,

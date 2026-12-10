@@ -5,6 +5,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use bumpthis_core::VersionScheme;
+
 use crate::{
     Commit, CommitKind, Error, ReleaseState, TagFormat, VersionLine, git, merges::MergeReader,
     output_bytes, read_range,
@@ -208,6 +210,17 @@ impl<'a> ComponentHistory<'a> {
         line: Option<&VersionLine>,
         proposal: Option<(&str, ProposedChange<'_>)>,
     ) -> Result<ReleaseState, Error> {
+        self.read_with_scheme(format, root, line, proposal, VersionScheme::SemVer)
+    }
+
+    pub fn read_with_scheme(
+        &mut self,
+        format: &TagFormat,
+        root: Option<&Path>,
+        line: Option<&VersionLine>,
+        proposal: Option<(&str, ProposedChange<'_>)>,
+        scheme: VersionScheme,
+    ) -> Result<ReleaseState, Error> {
         let mut state = read_range(
             self.directory,
             format,
@@ -215,6 +228,7 @@ impl<'a> ComponentHistory<'a> {
             &self.history,
             &self.tags,
             proposal,
+            scheme.implementation(),
         )?;
         let child = proposal.and_then(|_| state.commits.pop());
         if let Some(root) = root {

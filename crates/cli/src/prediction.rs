@@ -2,9 +2,12 @@ pub mod linked;
 mod overrides;
 
 use bumpthis_config::{Component, Config};
-use bumpthis_core::{BuildChannel, Bump, BumpReport, Diagnostic, Location, UtcDate, VersionScheme};
+use bumpthis_core::{
+    BuildChannel, Bump, BumpReport, Diagnostic, Location, Prerelease, ReleaseContext,
+    ReleaseScheme, UtcDate, VersionScheme,
+};
 use bumpthis_git::{
-    ReleaseState, StableVersion, TagFormat, VersionLine, read_release_state_in_line,
+    ReleaseState, StableVersion, TagFormat, VersionLine, read_release_state_for_scheme,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -138,7 +141,7 @@ pub(crate) fn release_states<'a>(
 ) -> Result<ReleaseStates<'a>, Diagnostic> {
     if config.components.is_empty() {
         let format = TagFormat::for_component(None, Some(&config.tag_template))?;
-        let state = read_release_state_in_line(path, &format, line)?;
+        let state = read_release_state_for_scheme(path, &format, line, config.version_scheme)?;
         return Ok((BTreeMap::from([(".", state)]), BTreeSet::new()));
     }
     let mut history = component_history(path, config)?;
@@ -147,7 +150,13 @@ pub(crate) fn release_states<'a>(
         let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
         states.insert(
             name.as_str(),
-            history.read_in_line(&format, &settings.path, line)?,
+            history.read_with_scheme(
+                &format,
+                Some(&settings.path),
+                line,
+                None,
+                settings.version_scheme,
+            )?,
         );
     }
     Ok((states, history.unassigned().clone()))
@@ -200,16 +209,16 @@ pub(crate) fn finish_predictions(
         for name in pending.components.difference(&direct) {
             let prediction = predictions.get_mut(name).expect("known dependent");
             prediction.bump = Bump::Patch;
-            let patch = StableVersion::next_release(
+            prediction.version = predict_version(
+                prediction.scheme.implementation(),
+                Bump::Patch,
                 prediction.baseline.as_ref(),
                 config.initial_version_for(config.components.get(name)),
-                Bump::Patch,
-            );
-            prediction.version = version_for_scheme(
-                patch,
                 &prediction.state,
-                config.components[name].version_scheme,
-                build.date,
+                ReleaseContext {
+                    date: build.date,
+                    tags: &prediction.state.version_tags,
+                },
             )?;
         }
     }
@@ -317,33 +326,37 @@ pub struct Prediction {
     pub bump: Bump,
     pub report: BumpReport<String>,
     pub version: Option<StableVersion>,
+    pub(crate) scheme: VersionScheme,
     candidate: Option<SelectedBuild>,
 }
 
-pub fn version_for_scheme(
-    proposed: Option<StableVersion>,
+pub(crate) fn predict_version(
+    scheme: &dyn ReleaseScheme,
+    bump: Bump,
+    baseline: Option<&StableVersion>,
+    initial: &StableVersion,
     state: &ReleaseState,
-    scheme: VersionScheme,
-    date: Option<UtcDate>,
+    mut context: ReleaseContext<'_>,
 ) -> Result<Option<StableVersion>, Diagnostic> {
-    if proposed.is_none() || scheme == VersionScheme::SemVer {
-        return Ok(proposed);
+    if bump != Bump::None && scheme.needs_date() {
+        context.date = Some(target_date(state, context.date)?);
     }
-    let date = target_date(state, date)?;
-    Ok(Some(date.next_calver(
-        state.version_tags.iter().map(|(version, _)| version),
-    )))
+    scheme
+        .next_release(bump, baseline, initial, context)
+        .map_err(|_| missing_target_date())
 }
 
 fn target_date(state: &ReleaseState, date: Option<UtcDate>) -> Result<UtcDate, Diagnostic> {
     date.or_else(|| state.target.as_ref()?.utc_date.parse().ok())
-        .ok_or_else(|| {
-            Diagnostic::new(
-                "release.missing_date",
-                "The target has no usable UTC committer date.",
-                "Supply an explicit UTC date using --date YYYY-MM-DD.",
-            )
-        })
+        .ok_or_else(missing_target_date)
+}
+
+fn missing_target_date() -> Diagnostic {
+    Diagnostic::new(
+        "release.missing_date",
+        "The target has no usable UTC committer date.",
+        "Supply an explicit UTC date using --date YYYY-MM-DD.",
+    )
 }
 
 #[derive(Clone)]
@@ -359,6 +372,7 @@ fn build_candidate<'a>(
     base: Option<&StableVersion>,
     state: &ReleaseState,
     tags: &[(String, String)],
+    scheme: &dyn ReleaseScheme,
 ) -> Result<Option<SelectedBuild>, Diagnostic> {
     let (Some(channel), Some(base), Some(target)) =
         (build.prerelease.as_ref(), base, state.target.as_ref())
@@ -366,9 +380,9 @@ fn build_candidate<'a>(
         return Ok(None);
     };
     let mut reason = None;
-    let version = match channel {
+    let prerelease = match channel {
         BuildChannel::Candidate(channel) => {
-            let previous = bumpthis_core::highest_candidate(base, channel, tags);
+            let previous = scheme.highest_candidate(base, channel, tags);
             let previous = if let Some((counter, commit)) = previous {
                 let changed = bumpthis_git::changed_since_candidate(
                     path,
@@ -392,11 +406,16 @@ fn build_candidate<'a>(
                 reason = Some(format!("First {} candidate for {base}.", channel.as_str()));
                 None
             };
-            bumpthis_core::candidate_version(base, channel, previous)
+            Prerelease::Candidate { channel, previous }
         }
-        BuildChannel::Snapshot => bumpthis_core::snapshot(base, &target.id),
-        BuildChannel::Nightly => target_date(state, build.date)?.nightly(base, &target.id, tags),
+        BuildChannel::Snapshot => Prerelease::Snapshot { target: &target.id },
+        BuildChannel::Nightly => Prerelease::Nightly {
+            date: target_date(state, build.date)?,
+            target: &target.id,
+            tags,
+        },
     };
+    let version = scheme.prerelease(base, prerelease);
     Ok(Some(SelectedBuild { version, reason }))
 }
 
@@ -418,10 +437,11 @@ pub fn score_range(
     current: &StableVersion,
     files: &bumpthis_config::changesets::ChangeHistory,
 ) -> Result<(BumpReport<String>, overrides::Overrides), Diagnostic> {
-    let mut report =
-        crate::commit_rules::score(state, current.stage(), config.rules_for(component), config)?;
+    let scheme = crate::repository::version_scheme(config, component).implementation();
+    let stage = scheme.stage(current);
+    let mut report = crate::commit_rules::score(state, stage, config.rules_for(component), config)?;
     let overrides =
-        overrides::Overrides::apply(state, &mut report, config, component, current, files)?;
+        overrides::Overrides::apply(state, &mut report, config, component, stage, files)?;
     Ok((report, overrides))
 }
 
@@ -440,11 +460,17 @@ impl Prediction {
                     return Err(evidence.invalid_override());
                 }
                 self.bump = evidence.required;
-                self.version = StableVersion::next_release(
+                self.version = predict_version(
+                    self.scheme.implementation(),
+                    self.bump,
                     self.baseline.as_ref(),
                     config.initial_version_for(component),
-                    self.bump,
-                );
+                    &self.state,
+                    ReleaseContext {
+                        date: build.date,
+                        tags: &self.state.version_tags,
+                    },
+                )?;
             }
             self.api_evidence = Some(evidence);
         }
@@ -465,9 +491,11 @@ impl Prediction {
         let current = baseline.clone().unwrap_or_else(|| {
             StableVersion::parse(state.current_version()).expect("validated release version")
         });
+        let scheme = crate::repository::version_scheme(config, component);
+        let implementation = scheme.implementation();
         let (report, overrides) = score_range(&state, config, component, &current, files)?;
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
-            && !forced.version.precedence(highest).is_gt()
+            && !implementation.compare(&forced.version, highest).is_gt()
         {
             return Err(Diagnostic::new(
                 "release.invalid_override",
@@ -478,20 +506,24 @@ impl Prediction {
                 "Use a stable version higher than every release in the family.",
             ));
         }
-        let version = StableVersion::next_release(
-            baseline.as_ref(),
-            config.initial_version_for(component),
-            report.bump,
-        );
-        let scheme = component.map_or(config.version_scheme, |c| c.version_scheme);
         let (version, bump) = if let Some(forced) = &overrides.forced {
             (
                 Some(forced.version.clone()),
-                current.bump_to(&forced.version),
+                implementation.bump_to(&current, &forced.version),
             )
         } else {
             (
-                version_for_scheme(version, &state, scheme, build.date)?,
+                predict_version(
+                    implementation,
+                    report.bump,
+                    baseline.as_ref(),
+                    config.initial_version_for(component),
+                    &state,
+                    ReleaseContext {
+                        date: build.date,
+                        tags: &state.version_tags,
+                    },
+                )?,
                 report.bump,
             )
         };
@@ -526,6 +558,7 @@ impl Prediction {
             bump,
             report,
             version,
+            scheme,
         })
     }
 
@@ -581,6 +614,7 @@ impl Prediction {
             self.version.as_ref(),
             &self.state,
             &self.state.version_tags,
+            self.scheme.implementation(),
         )?;
         Ok(())
     }
@@ -593,12 +627,16 @@ impl Prediction {
         self.candidate
             .as_ref()
             .map(|b| b.version.as_str())
-            .or_else(|| self.version.as_ref().map(StableVersion::as_str))
+            .or_else(|| {
+                self.version
+                    .as_ref()
+                    .map(|version| self.scheme.implementation().version_text(version))
+            })
     }
 
     pub fn check_line(&self, line: Option<&VersionLine>) -> Result<(), Diagnostic> {
         if let (Some(line), Some(next)) = (line, &self.version)
-            && !line.contains(next)
+            && !line.contains_with(next, self.scheme.implementation())
         {
             let deciding = self
                 .report

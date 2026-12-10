@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bumpthis_config::Config;
-use bumpthis_core::{Diagnostic, StableVersion};
+use bumpthis_core::{Diagnostic, ReleaseContext, StableVersion};
 use bumpthis_git::TagFormat;
 use serde::Serialize;
 
@@ -37,10 +37,13 @@ pub fn family_baselines<'c, 'v>(
 ) -> BTreeMap<&'c str, StableVersion> {
     let mut baselines = BTreeMap::new();
     for members in config.version_families.values() {
+        let scheme = config.components[&members[0]]
+            .version_scheme
+            .implementation();
         let highest = members
             .iter()
             .filter_map(|name| last(name))
-            .max_by(|a, b| a.precedence(b));
+            .max_by(|a, b| scheme.compare(a, b));
         if let Some(highest) = highest {
             baselines.extend(members.iter().map(|name| (name.as_str(), highest.clone())));
         }
@@ -70,6 +73,7 @@ pub(super) fn apply(
         if members.is_empty() {
             continue;
         }
+        let scheme = predictions[members[0]].scheme.implementation();
         let forced = members
             .iter()
             .rev()
@@ -80,7 +84,7 @@ pub(super) fn apply(
                     .as_ref()
                     .map(|version| (name, version))
             })
-            .max_by(|(_, a), (_, b)| a.version.precedence(&b.version))
+            .max_by(|(_, a), (_, b)| scheme.compare(&a.version, &b.version))
             .map(|(name, _)| name);
         let deciding = forced
             .or_else(|| {
@@ -96,22 +100,27 @@ pub(super) fn apply(
         if bump == Bump::None {
             continue;
         }
-        let calendar =
-            config.components[deciding].version_scheme == bumpthis_core::VersionScheme::CalVer;
         let build = winner.effective_build(build);
         let mut tags = Vec::new();
-        if calendar || build.prerelease.is_some() {
+        if forced.is_none() || build.prerelease.is_some() {
             for name in all {
                 tags.extend_from_slice(&predictions[name].state.version_tags);
             }
         }
-        let version = if calendar && forced.is_none() {
-            Some(
-                super::target_date(&winner.state, build.date)?
-                    .next_calver(tags.iter().map(|(v, _)| v)),
-            )
-        } else {
+        let version = if forced.is_some() {
             winner.version.clone()
+        } else {
+            super::predict_version(
+                scheme,
+                bump,
+                winner.baseline.as_ref(),
+                config.initial_version_for(config.components.get(deciding)),
+                &winner.state,
+                ReleaseContext {
+                    date: build.date,
+                    tags: &tags,
+                },
+            )?
         };
         let candidate = super::build_candidate(
             path,
@@ -122,6 +131,7 @@ pub(super) fn apply(
             version.as_ref(),
             &winner.state,
             &tags,
+            scheme,
         )?;
         let winning_override = winner.overrides.forced.clone();
         let conflicting = members.iter().any(|name| {

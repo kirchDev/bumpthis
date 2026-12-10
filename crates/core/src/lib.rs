@@ -27,7 +27,10 @@ mod candidate;
 pub use candidate::{CandidateChannel, ReleaseVersion, candidate_version, highest_candidate};
 
 mod calendar;
-pub use calendar::{BuildChannel, UtcDate, VersionScheme, snapshot};
+pub use calendar::{BuildChannel, UtcDate, snapshot};
+
+mod scheme;
+pub use scheme::{MissingReleaseDate, Prerelease, ReleaseContext, ReleaseScheme, VersionScheme};
 
 mod version;
 pub use version::{StableVersion, VersionLine};

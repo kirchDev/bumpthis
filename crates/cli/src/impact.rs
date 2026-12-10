@@ -1,5 +1,7 @@
 use bumpthis_config::Config;
-use bumpthis_core::{Bump, ChangeImpact, Diagnostic, StableVersion, pending_releases};
+use bumpthis_core::{
+    Bump, ChangeImpact, Diagnostic, ReleaseContext, StableVersion, pending_releases,
+};
 use bumpthis_git::{ComponentHistory, ProposedChange, ReleaseState, TagFormat, VersionLine};
 use bumpthis_mcp::ImpactRequest;
 use serde_json::{Value, json};
@@ -10,8 +12,8 @@ use std::{
 
 use crate::{
     lint, output,
-    prediction::{Prediction, linked},
-    repository::{RepositoryArgs, component_history, report_import},
+    prediction::{Prediction, linked, predict_version},
+    repository::{RepositoryArgs, component_history, report_import, version_scheme},
 };
 
 pub fn document(request: ImpactRequest) -> Result<Value, Value> {
@@ -184,12 +186,18 @@ pub(crate) fn preview_changes(
         let family = families.get(name);
         let baseline = family.or(last.get(name));
         let component = config.components.get(name);
-        let initial_version = config.initial_version_for(component);
-        let patch = StableVersion::next_release(baseline, initial_version, Bump::Patch);
-        let scheme = component.map_or(config.version_scheme, |c| c.version_scheme);
-        let projected =
-            |version| crate::prediction::version_for_scheme(version, &state, scheme, None);
-        let patch = projected(patch)?;
+        let scheme = version_scheme(config, component);
+        let patch = predict_version(
+            scheme.implementation(),
+            Bump::Patch,
+            baseline,
+            config.initial_version_for(component),
+            &state,
+            ReleaseContext {
+                date: None,
+                tags: &state.version_tags,
+            },
+        )?;
         let baseline = baseline.cloned();
         let current = Prediction::from_state(
             state,
@@ -204,11 +212,12 @@ pub(crate) fn preview_changes(
         let (after_version, bump, forced_after) = if let Some(change) = change {
             let template = component.map_or(&config.tag_template, |c| &c.tag_template);
             let format = TagFormat::for_component(component.map(|_| name), Some(template))?;
-            let state = history.read_with_proposal(
+            let state = history.read_with_scheme(
                 &format,
                 component.map(|c| c.path.as_path()),
                 line.as_ref(),
                 Some((message, change)),
+                scheme,
             )?;
             if is_correction {
                 let owns_path = component.map_or_else(
@@ -305,9 +314,12 @@ pub(crate) fn preview_changes(
         .values()
         .map(|members| (members, false));
     for (members, lockstep) in groups.chain(families) {
+        let scheme = config.components[&members[0]]
+            .version_scheme
+            .implementation();
         let group = || members.iter().map(|name| &forecasts[name.as_str()]);
         let highest = |a: &(bool, &StableVersion), b: &(bool, &StableVersion)| {
-            a.0.cmp(&b.0).then_with(|| a.1.precedence(b.1))
+            a.0.cmp(&b.0).then_with(|| scheme.compare(a.1, b.1))
         };
         let before = group()
             .filter_map(|f| Some((f.forced_before, f.impact.before.as_ref()?)))
@@ -338,12 +350,13 @@ pub(crate) fn preview_changes(
     let mut rows = Vec::new();
     for (name, forecast) in forecasts {
         let impact = forecast.impact;
+        let scheme = version_scheme(config, config.components.get(name)).implementation();
         if !forecast.touched && !proposal.contains(name) && impact.before == impact.after {
             continue;
         }
         if let Some(line) = &line {
             for version in impact.before.iter().chain(&impact.after) {
-                if !line.contains(version) {
+                if !line.contains_with(version, scheme) {
                     return Err(Diagnostic::new(
                         "release.out_of_line",
                         format!("Predicted version {version} for '{name}' is outside {line}."),
@@ -354,8 +367,8 @@ pub(crate) fn preview_changes(
         }
         rows.push(ComponentImpact {
             name: name.to_owned(),
-            before_next_version: impact.before.map(|v| v.to_string()),
-            after_next_version: impact.after.map(|v| v.to_string()),
+            before_next_version: impact.before.map(|v| scheme.version_text(&v).to_owned()),
+            after_next_version: impact.after.map(|v| scheme.version_text(&v).to_owned()),
             bump: impact.bump.to_string(),
         });
     }
@@ -415,7 +428,13 @@ fn affected_history<'a>(
                     continue;
                 }
                 let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
-                let state = history.read_in_line(&format, &settings.path, line)?;
+                let state = history.read_with_scheme(
+                    &format,
+                    Some(&settings.path),
+                    line,
+                    None,
+                    settings.version_scheme,
+                )?;
                 if change.is_none() && revert {
                     change = state.proposed_footer_revert(&args.path, message)?;
                 }
@@ -430,7 +449,8 @@ fn affected_history<'a>(
             }
         } else {
             let format = TagFormat::for_component(None, Some(&config.tag_template))?;
-            let state = history.read_with_proposal(&format, None, line, None)?;
+            let state =
+                history.read_with_scheme(&format, None, line, None, config.version_scheme)?;
             let ordinary = !paths.is_empty()
                 || bumpthis_core::overrides::trailer(message, "Release-As").is_some();
             let change = ProposedChange::for_component(message, ".", !paths.is_empty(), ordinary);
@@ -463,11 +483,12 @@ fn affected_history<'a>(
         if !has_related_components(config) {
             rows.push(ComponentProposal {
                 name,
-                state: history.read_with_proposal(
+                state: history.read_with_scheme(
                     &format,
                     component.map(|c| c.path.as_path()),
                     line,
                     None,
+                    version_scheme(config, component),
                 )?,
                 change: ProposedChange::for_component(message, name, false, true),
             });
@@ -475,7 +496,13 @@ fn affected_history<'a>(
             for (candidate, settings) in &config.components {
                 let format =
                     TagFormat::for_component(Some(candidate), Some(&settings.tag_template))?;
-                let state = history.read_in_line(&format, &settings.path, line)?;
+                let state = history.read_with_scheme(
+                    &format,
+                    Some(&settings.path),
+                    line,
+                    None,
+                    settings.version_scheme,
+                )?;
                 let change = match ProposedChange::for_component(
                     message,
                     candidate,
