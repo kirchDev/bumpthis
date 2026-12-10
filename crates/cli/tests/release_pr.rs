@@ -83,6 +83,43 @@ mod lifecycle {
     }
 
     #[test]
+    fn four_part_writes_a_managed_release_and_plans_the_tag() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("VERSION"), "1.4.0.57\n").unwrap();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-scheme = 'four-part'\n[[version-files]]\npath = 'VERSION'\nupdater = 'plain'\n",
+        ).unwrap();
+        repo.git(&["add", "VERSION", "bumpthis.toml"]);
+        repo.commit("chore: base");
+        repo.git(&["tag", "v1.4.0.57"]);
+        repo.commit("fix: correct search");
+        let path = mock_forge(&repo);
+
+        let rejected = release_with(&repo, &path, &["--dry-run", "--json", "--prerelease", "rc"]);
+        assert!(!rejected.status.success(), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stdout).contains("release.unsupported_prerelease"),
+            "{rejected:?}"
+        );
+
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:VERSION"]),
+            "1.4.1.58"
+        );
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+
+        let preview = publish_with(&repo, &path, "17", &["--dry-run"]);
+        assert!(preview.status.success(), "{preview:?}");
+        assert!(
+            String::from_utf8_lossy(&preview.stdout).contains("v1.4.1.58"),
+            "{preview:?}"
+        );
+    }
+
+    #[test]
     fn dry_run_previews_the_managed_files_without_creating_a_branch() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(

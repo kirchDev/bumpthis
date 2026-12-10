@@ -327,6 +327,122 @@ fn json_predictions_preserve_the_current_version_even_without_a_release() {
 }
 
 #[test]
+fn four_part_uses_its_first_version_after_a_scheme_switch() {
+    let repo = Repo::new();
+    repo.commit("chore: previously released");
+    repo.git(&["tag", "v1.4.0"]);
+    fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'four-part'").unwrap();
+    repo.commit("fix: ready to ship");
+
+    let out = repo.run("next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "0.1.0.1 (patch)"
+    );
+    let explain = repo.run("explain", &[]);
+    assert!(explain.status.success(), "{explain:?}");
+    assert!(String::from_utf8_lossy(&explain.stdout).contains("Tag 'v1.4.0' is ignored"));
+    let doctor = repo.run("doctor", &[]);
+    assert!(doctor.status.success(), "{doctor:?}");
+}
+
+#[test]
+fn legacy_schemes_keep_explain_silent_about_stray_four_part_tags() {
+    for scheme in ["semver", "calver"] {
+        let repo = Repo::new();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("version-scheme = '{scheme}'"),
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: base");
+        repo.git(&["tag", "v1.2.3.4"]);
+        repo.commit("fix: correct search");
+
+        let out = repo.run("explain", &["--json", "--date", "2026-03-01"]);
+        assert!(out.status.success(), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(doc["data"].get("ignoredTags").is_none(), "{doc}");
+    }
+}
+
+#[test]
+fn four_part_advances_the_revision_for_each_effective_bump() {
+    for (message, expected) in [
+        ("fix: correct search", "1.4.1.58 (patch)"),
+        ("feat: add search", "1.5.0.58 (minor)"),
+        ("feat!: replace API", "2.0.0.58 (major)"),
+    ] {
+        let repo = Repo::new();
+        repo.commit("chore: base");
+        repo.git(&["tag", "v1.4.0.9"]);
+        repo.git(&["tag", "v1.4.0.57"]);
+        fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'four-part'").unwrap();
+        repo.commit(message);
+
+        let out = repo.run("next", &[]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+}
+
+#[test]
+fn four_part_rejects_prerelease_even_without_a_pending_release() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'four-part'").unwrap();
+    repo.commit("chore: configure release");
+
+    let out = repo.run("next", &["--prerelease", "rc"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("release.unsupported_prerelease"), "{out:?}");
+    assert!(stderr.contains("Remove --prerelease"), "{out:?}");
+}
+
+#[test]
+fn four_part_checks_the_inherited_initial_version_and_manifest_updater() {
+    let repo = Repo::new();
+    let config = repo.0.join("bumpthis.toml");
+    fs::write(
+        &config,
+        "version-scheme = 'four-part'\n[components.app]\ninitial-version = '2.0.0.16'",
+    )
+    .unwrap();
+    fs::create_dir(repo.0.join("app")).unwrap();
+    fs::write(repo.0.join("app/README.md"), "App\n").unwrap();
+    repo.git(&["add", "app", "bumpthis.toml"]);
+    repo.commit("feat: add app");
+    let out = repo.run("next", &["--component", "app"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2.0.0.16"));
+
+    fs::write(
+        &config,
+        "version-scheme = 'four-part'\n[components.app]\ninitial-version = '2.0.0'",
+    )
+    .unwrap();
+    let out = repo.run("next", &["--component", "app"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("components.app.initial-version"));
+
+    fs::write(&config, "version-scheme = 'four-part'\n[components.app]").unwrap();
+    fs::write(
+        repo.0.join("app/package.json"),
+        r#"{"name":"app","version":"2.0.0"}"#,
+    )
+    .unwrap();
+    let out = repo.run("next", &["--component", "app"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("package.json") && stderr.contains("four-part"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn calendar_releases_count_only_matching_reachable_stable_tags() {
     for (date, expected) in [("2026-03-01", "2026.3.11"), ("2026-04-01", "2026.4.0")] {
         let repo = Repo::new();

@@ -27,7 +27,13 @@ impl TagFormat {
     }
 
     pub fn version(&self, tag: &str) -> Option<StableVersion> {
-        StableVersion::parse(self.version_text(tag)?)
+        self.version_for_scheme(tag, VersionScheme::SemVer)
+    }
+
+    pub fn version_for_scheme(&self, tag: &str, scheme: VersionScheme) -> Option<StableVersion> {
+        scheme
+            .implementation()
+            .parse_stable(self.version_text(tag)?)
     }
 
     /// Extract the text between this format's prefix and suffix.
@@ -36,16 +42,25 @@ impl TagFormat {
     }
     /// Diagnose plausible stable release tags, ignoring labels and prereleases.
     pub fn unexpected_tag(&self, tag: &str) -> Option<crate::Error> {
-        if self.version(tag).is_some() {
+        self.unexpected_tag_for_scheme(tag, VersionScheme::SemVer)
+    }
+
+    pub fn unexpected_tag_for_scheme(
+        &self,
+        tag: &str,
+        scheme: VersionScheme,
+    ) -> Option<crate::Error> {
+        let scheme_impl = scheme.implementation();
+        let matching = self.version_text(tag);
+        if matching.is_some_and(|text| {
+            scheme_impl.parse_stable(text).is_some() || scheme_impl.ignored_tag(text)
+        }) {
             return None;
         }
-        let numeric = tag
-            .strip_prefix(&self.prefix)
-            .and_then(|v| v.strip_suffix(&self.suffix))
-            .is_some_and(|v| {
-                v.starts_with(|c: char| c.is_ascii_digit())
-                    && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-            });
+        let numeric = matching.is_some_and(|v| {
+            v.starts_with(|c: char| c.is_ascii_digit())
+                && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        });
         // A missing or extra "v" is also plausible inside a component namespace.
         let alternate = tag
             .strip_prefix(self.prefix.trim_end_matches('v'))
@@ -57,12 +72,18 @@ impl TagFormat {
             .or_else(|| tag.strip_prefix("release/"))
             .unwrap_or(tag);
         if !numeric
-            && alternate.and_then(StableVersion::parse).is_none()
-            && StableVersion::parse(bare).is_none()
+            && alternate
+                .and_then(|text| scheme_impl.parse_stable(text))
+                .is_none()
+            && scheme_impl.parse_stable(bare).is_none()
         {
             return None;
         }
-        let example = format!("{}1.2.3{}", self.prefix, self.suffix);
+        let version = match scheme {
+            VersionScheme::SemVer | VersionScheme::CalVer => "1.2.3",
+            _ => scheme_impl.stable_example(),
+        };
+        let example = self.tag(version);
         Some(crate::Error::new(
             "doctor.unexpected_tag",
             format!("Tag '{tag}' does not match the stable release format and is ignored when choosing the last release."),
@@ -210,6 +231,7 @@ impl Pattern {
         }
         end = match scheme {
             VersionScheme::Pep440 => pattern.pep440(end),
+            VersionScheme::FourPart => pattern.numeric_fields(end, 4),
             VersionScheme::SemVer | VersionScheme::CalVer => pattern.semver(end),
         };
         for b in format.suffix.bytes() {
@@ -219,8 +241,8 @@ impl Pattern {
         pattern
     }
 
-    fn semver(&mut self, mut end: usize) -> usize {
-        for field in 0..3 {
+    fn numeric_fields(&mut self, mut end: usize, count: usize) -> usize {
+        for field in 0..count {
             if field > 0 {
                 end = self.append(end, Some(Symbol::Byte(b'.')));
             }
@@ -229,13 +251,18 @@ impl Pattern {
             end = self.append(end, Some(Symbol::Byte(b'0')));
             self.0[digits].push((None, end));
         }
+        end
+    }
+
+    fn semver(&mut self, end: usize) -> usize {
+        let end = self.numeric_fields(end, 3);
         let build = self.append(end, Some(Symbol::Byte(b'+')));
         let identifier = self.append(build, Some(Symbol::Build));
         self.0[identifier].extend([
             (Some(Symbol::Build), identifier),
             (Some(Symbol::Byte(b'.')), build),
         ]);
-        end = self.append(end, None);
+        let end = self.append(end, None);
         self.0[identifier].push((None, end));
         end
     }

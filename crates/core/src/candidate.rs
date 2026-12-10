@@ -1,5 +1,5 @@
 //! Numbered release candidates keep the stable baseline separate from the published version.
-use crate::{Prerelease, StableVersion, VersionScheme};
+use crate::{Prerelease, ReleaseScheme, StableVersion, VersionScheme};
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,6 +78,14 @@ impl ReleaseVersion {
             candidate_parts(text)?;
         }
         Some(Self(text.into()))
+    }
+
+    pub fn parse_for_scheme(text: &str, scheme: &dyn ReleaseScheme) -> Option<Self> {
+        if let Some(version) = scheme.parse_stable(text) {
+            return (version.as_str() == text).then(|| version.into());
+        }
+        scheme.candidate_parts(text)?;
+        (scheme.prerelease_tag(text)?.as_ref() == text).then(|| Self(text.into()))
     }
 
     pub fn as_str(&self) -> &str {

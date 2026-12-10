@@ -191,9 +191,7 @@ impl Plan {
             crate::prediction::component_inputs(root, &config, line, &build)?;
         for (name, prediction) in &predictions {
             prediction
-                .state
-                .ignored_tags
-                .iter()
+                .ignored_tag_warnings()
                 .for_each(crate::lint::print_warning);
             require_published_changeset_release(
                 root,
@@ -359,7 +357,8 @@ pub(super) fn edits(
         let Some(text) = prediction.version_text() else {
             continue;
         };
-        let version = ReleaseVersion::parse(text).expect("stable or numbered candidate");
+        let version = ReleaseVersion::parse_for_scheme(text, prediction.scheme.implementation())
+            .expect("stable or numbered candidate");
         let path = &files[&name];
         versions.insert(name.clone(), version.clone());
         let date = prediction.note_date.as_deref().unwrap_or(date);
@@ -486,7 +485,10 @@ fn latest_section(
         } else {
             Some(label)
         };
-        let Some(version) = label.and_then(ReleaseVersion::parse) else {
+        let scheme = crate::repository::version_scheme(config, config.components.get(name));
+        let Some(version) =
+            label.and_then(|text| ReleaseVersion::parse_for_scheme(text, scheme.implementation()))
+        else {
             continue;
         };
         if bumpthis_config::changelog::read_date(date, config.changelog_date_format(name)).is_none()
@@ -613,7 +615,11 @@ pub(crate) fn release_edits(
                     component.map(|_| name.as_str()),
                     Some(template),
                 )?;
-                if !tags.iter().any(|tag| format.version(tag).is_some()) {
+                let scheme = crate::repository::version_scheme(config, component);
+                if !tags
+                    .iter()
+                    .any(|tag| format.version_for_scheme(tag, scheme).is_some())
+                {
                     pending = true;
                     break;
                 }

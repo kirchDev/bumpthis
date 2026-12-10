@@ -6,6 +6,14 @@ pub(super) const STABLE_VERSION: &str =
 pub(super) const INITIAL_VERSION: &str = r"^(?:(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}\s*)$";
 pub(super) const RELEASE_AS: &str = r"^(?:(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\s*)$";
 
+const FOUR_PART_VERSION: &str = r"^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){3}$";
+
+pub(super) fn configured_version_pattern(pattern: &str) -> String {
+    let existing = pattern.trim_matches(['^', '$']);
+    let four_part = FOUR_PART_VERSION.trim_matches(['^', '$']);
+    format!(r"^(?:{existing}|{four_part})$")
+}
+
 pub(super) fn maintenance_range_pattern() -> String {
     let version = STABLE_VERSION.trim_matches(['^', '$']);
     format!(r"^\s*\[\s*{version}\s*,\s*{version}\s*\)\s*$")
@@ -26,9 +34,18 @@ fn document() -> Value {
         "properties": {"version-scheme": {"const": "pep440"}}
     });
     let without_build = json!({"properties": {"initial-version": {"pattern": "^[^+]*$"}}});
+    let four_part = json!({
+        "required": ["version-scheme"],
+        "properties": {"version-scheme": {"const": "four-part"}}
+    });
+    let four_part_fields = json!({"properties": {
+        "initial-version": {"pattern": FOUR_PART_VERSION},
+        "release-as": {"pattern": FOUR_PART_VERSION}
+    }});
     let component = &mut schema["definitions"]["ComponentSettings"];
     component["if"] = pep440.clone();
     component["then"] = without_build.clone();
+    component["allOf"] = json!([{ "if": four_part, "then": four_part_fields }]);
     schema["allOf"] = json!([
         {
             "if": pep440,
@@ -50,6 +67,17 @@ fn document() -> Value {
                     "initial-version": {"type": "string"}
                 }}
             }}}}
+        },
+        {
+            "if": four_part,
+            "then": {"properties": {
+                "initial-version": four_part_fields["properties"]["initial-version"],
+                "release-as": four_part_fields["properties"]["release-as"],
+                "components": {"additionalProperties": {
+                    "if": {"properties": {"version-scheme": {"type": "null"}}},
+                    "then": four_part_fields
+                }}
+            }}
         }
     ]);
     schema
@@ -164,6 +192,14 @@ fn schema_and_loader_agree_on_configuration_structure() {
         (
             true,
             json!({"version-scheme": "pep440", "release-as": "1.0.0.post1"}),
+        ),
+        (
+            true,
+            json!({"version-scheme": "four-part", "initial-version": "1.0.0.1", "components": {"api": {"release-as": "1.0.1.2"}}}),
+        ),
+        (
+            false,
+            json!({"version-scheme": "four-part", "components": {"api": {"initial-version": "1.0.0"}}}),
         ),
         (
             true,

@@ -93,9 +93,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     } else {
         for (name, prediction) in list.predictions {
             prediction
-                .state
-                .ignored_tags
-                .iter()
+                .ignored_tag_warnings()
                 .for_each(crate::lint::print_warning);
             let current = prediction.state.current_version();
             let bump = prediction.bump;

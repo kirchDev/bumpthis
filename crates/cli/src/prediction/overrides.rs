@@ -228,6 +228,15 @@ impl Overrides {
         state: &ReleaseState,
         scheme: &dyn ReleaseScheme,
     ) -> Result<(), Diagnostic> {
+        if scheme.parse_stable(version.as_str()).is_none() {
+            return Err(Diagnostic::new(
+                "release.invalid_override",
+                format!(
+                    "Release-As {version} from {source} does not match the configured version scheme."
+                ),
+                format!("Use a stable version such as {}.", scheme.stable_example()),
+            ));
+        }
         if let Some(last) = &state.last_release
             && !scheme.compare(&version, &last.version).is_gt()
         {

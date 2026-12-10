@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
+mod four_part;
+
 #[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -15,16 +17,19 @@ pub enum VersionScheme {
     SemVer,
     CalVer,
     Pep440,
+    #[serde(rename = "four-part")]
+    FourPart,
 }
 
 impl VersionScheme {
-    pub(crate) const ALL: [Self; 3] = [Self::SemVer, Self::CalVer, Self::Pep440];
+    pub(crate) const ALL: [Self; 4] = [Self::SemVer, Self::CalVer, Self::Pep440, Self::FourPart];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SemVer => "semver",
             Self::CalVer => "calver",
             Self::Pep440 => "pep440",
+            Self::FourPart => "four-part",
         }
     }
 
@@ -33,6 +38,7 @@ impl VersionScheme {
             Self::SemVer => &SemVer,
             Self::CalVer => &CalVer,
             Self::Pep440 => &pep440::Pep440,
+            Self::FourPart => &four_part::FourPart,
         }
     }
 }
@@ -106,6 +112,14 @@ pub trait ReleaseScheme: sealed::Sealed {
         &self,
         _channel: &BuildChannel,
         _base: Option<&StableVersion>,
+    ) -> Result<(), Diagnostic> {
+        Ok(())
+    }
+
+    fn validate_release_as(
+        &self,
+        _version: &StableVersion,
+        _baseline: Option<&StableVersion>,
     ) -> Result<(), Diagnostic> {
         Ok(())
     }

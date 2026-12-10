@@ -65,6 +65,9 @@ fn json_data(prediction: &Prediction) -> Value {
     if !prediction.detection.is_empty() {
         data["detection"] = json!(prediction.detection);
     }
+    if !prediction.state.ignored_tags.is_empty() {
+        data["ignoredTags"] = json!(prediction.state.ignored_tags);
+    }
     data["commits"] = Value::Array(commits);
     data["decidingCommit"] = json!(deciding_commit(prediction).map(|commit| &commit.id));
     data
