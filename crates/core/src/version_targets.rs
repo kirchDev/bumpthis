@@ -2,6 +2,8 @@ use crate::{Diagnostic, ReleaseVersion, StableVersion, VersionScheme};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod ecosystems;
+
 #[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -12,6 +14,14 @@ pub enum VersionTarget {
     Oci,
     Android,
     Apple,
+    Maven,
+    Nuget,
+    Rubygems,
+    Go,
+    Helm,
+    Debian,
+    Vscode,
+    Chrome,
 }
 
 #[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
@@ -33,6 +43,14 @@ impl VersionTarget {
             Self::Oci => "oci",
             Self::Android => "android",
             Self::Apple => "apple",
+            Self::Maven => "maven",
+            Self::Nuget => "nuget",
+            Self::Rubygems => "rubygems",
+            Self::Go => "go",
+            Self::Helm => "helm",
+            Self::Debian => "debian",
+            Self::Vscode => "vscode",
+            Self::Chrome => "chrome",
         }
     }
 
@@ -122,6 +140,21 @@ impl VersionTarget {
                 Self::Apple if mapped != base || StableVersion::parse(&mapped).is_none() => {
                     Err("Apple short versions require three dot-separated integers.")
                 }
+                Self::Maven | Self::Rubygems | Self::Debian => ecosystems::qualifier_version(
+                    self,
+                    &mapped,
+                    version.preview_channel().filter(|_| rule.is_none()),
+                ),
+                Self::Go | Self::Nuget | Self::Helm => ecosystems::package_version(self, mapped),
+                Self::Vscode if channel.is_some() && rule.is_none() => {
+                    Err("VS Code requires an explicit mapping for a prerelease.")
+                }
+                Self::Vscode if mapped != base || StableVersion::parse(&mapped).is_none() => {
+                    Err("VS Code requires three dot-separated numbers without a suffix.")
+                }
+                Self::Chrome if !ecosystems::chrome_version(&mapped) => Err(
+                    "Chrome requires one to four integers from 0 to 65535, with at least one nonzero.",
+                ),
                 _ => Ok(mapped),
             }
         });
@@ -132,13 +165,19 @@ impl VersionTarget {
             version: None,
             mapping: rule.copied(),
             build_numbers: BTreeMap::new(),
-            suggestion: None,
+            suggestion: (self == Self::Vscode && channel.is_some()).then(|| {
+                let base = candidate.as_ref().map_or_else(
+                    || text.split(['+', '-']).next().unwrap(),
+                    |(base, _, _)| scheme.version_text(base),
+                );
+                ecosystems::vscode_suggestion(base)
+            }),
             blocker: None,
         };
         match rendered {
             Ok(value) => {
                 let candidate = value.split('+').next().unwrap().split_once('-');
-                result.suggestion = match self {
+                let suggestion = match self {
                     Self::Npm => candidate.map(|(_, suffix)| {
                         let channel = suffix.split('.').next().unwrap();
                         let tag = if channel.eq_ignore_ascii_case("latest") || digits(channel) {
@@ -158,6 +197,7 @@ impl VersionTarget {
                     }
                     _ => None,
                 };
+                result.suggestion = suggestion.or(result.suggestion);
                 result.version = Some(value);
             }
             Err(reason) => {
@@ -166,7 +206,11 @@ impl VersionTarget {
                 } else {
                     "Configure a compatible channel mapping, or disable this version target."
                 };
-                result.block(reason, remedy);
+                let remedy = result.suggestion.as_ref().map_or_else(
+                    || remedy.to_owned(),
+                    |suggestion| format!("{remedy} {suggestion}"),
+                );
+                result.block(reason, &remedy);
             }
         }
         result

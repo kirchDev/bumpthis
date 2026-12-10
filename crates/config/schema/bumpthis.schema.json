@@ -1092,16 +1092,40 @@
           "apple": {
             "$ref": "#/definitions/Settings"
           },
+          "chrome": {
+            "$ref": "#/definitions/Settings"
+          },
           "crates-io": {
             "$ref": "#/definitions/Settings"
           },
+          "debian": {
+            "$ref": "#/definitions/Settings"
+          },
+          "go": {
+            "$ref": "#/definitions/Settings"
+          },
+          "helm": {
+            "$ref": "#/definitions/Settings"
+          },
+          "maven": {
+            "$ref": "#/definitions/Settings"
+          },
           "npm": {
+            "$ref": "#/definitions/Settings"
+          },
+          "nuget": {
             "$ref": "#/definitions/Settings"
           },
           "oci": {
             "$ref": "#/definitions/Settings"
           },
           "pypi": {
+            "$ref": "#/definitions/Settings"
+          },
+          "rubygems": {
+            "$ref": "#/definitions/Settings"
+          },
+          "vscode": {
             "$ref": "#/definitions/Settings"
           }
         },
