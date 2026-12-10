@@ -1,0 +1,29 @@
+{
+  "project": "bumpthis",
+  "primary": "#047857",
+  "primaryDark": "#34d399",
+  "ink": "#15171e",
+  "inkDark": "#e8ebf2",
+  "bg": "#ffffff",
+  "bgDark": "#0b0f17",
+  "accent": null,
+  "contrast": {
+    "primaryOnBg": 5.48,
+    "primaryDarkOnBgDark": 9.98,
+    "inkOnBg": 17.9,
+    "inkDarkOnBgDark": 16.07
+  },
+  "fonts": {
+    "wordmark": "DejaVu Sans Mono Bold (outlined to paths, no font file needed)",
+    "cssFallback": "\"DejaVu Sans Mono\", Menlo, \"Bitstream Vera Sans Mono\", ui-monospace, monospace",
+    "cssWeight": 700,
+    "note": "Menlo and DejaVu Sans Mono share the Bitstream Vera design."
+  },
+  "terminal": {
+    "truecolor": "38;2;52;211;153",
+    "ansi256": "38;5;43",
+    "lightTerminalTruecolor": "38;2;4;120;87",
+    "lightTerminalAnsi256": "38;5;29"
+  },
+  "rationale": "The emerald exclamation mark comes from Conventional Commits syntax such as feat! for a breaking change. The letters stay in ink in both b! and bumpthis!."
+}
