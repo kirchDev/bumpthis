@@ -31,7 +31,11 @@ use clap::{
     Parser, Subcommand,
     error::{ContextKind, ErrorKind},
 };
-use std::process::ExitCode;
+use std::{
+    env,
+    io::{self, IsTerminal},
+    process::ExitCode,
+};
 
 /// Predicts and explains the next release version from Conventional Commits.
 #[derive(Parser)]
@@ -98,7 +102,23 @@ fn failure(command: &str, diagnostic: Diagnostic, json: bool) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    run(std::env::args_os().collect(), None)
+    run(env::args_os().collect(), None)
+}
+
+fn version_color_enabled() -> bool {
+    io::stdout().is_terminal()
+        && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+        && env::var("TERM").as_deref() != Ok("dumb")
+        && env::var("CLICOLOR").as_deref() != Ok("0")
+}
+
+fn branded_version(colorterm: Option<&str>) -> String {
+    let emerald = match colorterm {
+        Some("truecolor" | "24bit") => "38;2;52;211;153",
+        _ => "38;5;43",
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    format!("\x1b[1mbumpthis\x1b[{emerald}m!\x1b[0m {version}")
 }
 
 fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -> ExitCode {
@@ -125,6 +145,10 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
                         _ => serde_json::json!({"help": error.to_string()}),
                     };
                     output::success("bumpthis", data);
+                    return ExitCode::SUCCESS;
+                }
+                if error.kind() == ErrorKind::DisplayVersion && version_color_enabled() {
+                    println!("{}", branded_version(env::var("COLORTERM").ok().as_deref()));
                     return ExitCode::SUCCESS;
                 }
                 error.exit();
@@ -280,5 +304,20 @@ mod tests {
     #[test]
     fn command_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn version_wordmark_resets_emerald_and_bold_before_the_version() {
+        let version = env!("CARGO_PKG_VERSION");
+        for colorterm in ["truecolor", "24bit"] {
+            assert_eq!(
+                super::branded_version(Some(colorterm)),
+                format!("\x1b[1mbumpthis\x1b[38;2;52;211;153m!\x1b[0m {version}")
+            );
+        }
+        assert_eq!(
+            super::branded_version(None),
+            format!("\x1b[1mbumpthis\x1b[38;5;43m!\x1b[0m {version}")
+        );
     }
 }

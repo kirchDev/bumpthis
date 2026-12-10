@@ -22,6 +22,8 @@ Use `b!` for the mark and `bumpthis!` for the wordmark in plain text. The exclam
 | Light | `#047857`        | `#15171e` | `#ffffff`  | `38;2;4;120;87`   | `38;5;29` |
 | Dark  | `#34d399`        | `#e8ebf2` | `#0b0f17`  | `38;2;52;211;153` | `38;5;43` |
 
+`bumpthis --version` and `-V` show the bold wordmark with an emerald bang on a color terminal and print plain `bumpthis <version>` when stdout is redirected, `NO_COLOR` is nonempty, `TERM=dumb`, or `CLICOLOR=0`.
+
 Use `wordmark.svg` for the full name and `mark.svg` for the compact mark. Both have a `-dark.svg` variant. The favicon follows the color scheme, and `favicon-small.svg` is tuned for 16 px. The [brand directory](docs/_assets/brand/) contains the artwork and [theme.json](docs/_assets/brand/theme.json). When updating the artwork, copy the favicon and both wordmarks to `apps/www/public/` for the docs site.
 
 ## Branching & PRs
