@@ -280,8 +280,12 @@ async function submitTransfer() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
-    <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
+  <div
+    class="release-playground mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 sm:py-6"
+  >
+    <div
+      class="mb-4 flex shrink-0 flex-wrap items-center justify-between gap-3"
+    >
       <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">
         Release playground
       </h1>
@@ -293,68 +297,74 @@ async function submitTransfer() {
       </div>
     </div>
 
-    <div class="grid items-start gap-4 md:grid-cols-2">
+    <div class="playground-panels grid items-start gap-4 lg:grid-cols-2">
       <UiCard
         role="region"
         aria-labelledby="input-title"
-        class="min-w-0 gap-4 p-4 sm:p-6"
+        class="playground-input min-w-0 gap-3 p-4 sm:p-5"
         @input="linkError = ''"
       >
         <h2 id="input-title" class="text-xl font-semibold">Release input</h2>
-        <div class="grid gap-2 text-sm">
-          <label for="playground-base-tag" class="font-medium">Last tag</label>
-          <UiInput
-            id="playground-base-tag"
-            v-model="input.baseTag"
-            class="font-mono"
-            placeholder="No previous release"
-            spellcheck="false"
+        <div class="grid gap-3 sm:grid-cols-3">
+          <div class="grid min-w-0 gap-2 text-sm">
+            <label for="playground-base-tag" class="font-medium"
+              >Last tag</label
+            >
+            <UiInput
+              id="playground-base-tag"
+              v-model="input.baseTag"
+              class="font-mono"
+              placeholder="No previous release"
+              spellcheck="false"
+            />
+          </div>
+          <PlaygroundSelect
+            id="playground-scheme"
+            v-model="input.versionScheme"
+            label="Scheme"
+            :options="schemeOptions"
+            @update:model-value="linkError = ''"
+          />
+          <PlaygroundSelect
+            id="playground-release-type"
+            v-model="releaseType"
+            label="Release type"
+            :options="releaseOptions"
+            @update:model-value="linkError = ''"
           />
         </div>
-        <PlaygroundSelect
-          id="playground-scheme"
-          v-model="input.versionScheme"
-          label="Scheme"
-          :options="schemeOptions"
-          @update:model-value="linkError = ''"
-        />
-        <div v-if="input.versionScheme === 'calver'" class="grid gap-2 text-sm">
-          <label for="playground-date" class="font-medium">UTC date</label>
-          <UiInput id="playground-date" v-model="input.date" type="date" />
-        </div>
-        <PlaygroundSelect
-          id="playground-release-type"
-          v-model="releaseType"
-          label="Release type"
-          :options="releaseOptions"
-          @update:model-value="linkError = ''"
-        />
-        <PlaygroundSelect
-          v-if="releaseType === 'candidate'"
-          id="playground-candidate-channel"
-          v-model="input.prerelease"
-          label="Candidate channel"
-          :options="candidateOptions"
-          @update:model-value="linkError = ''"
-        />
         <div
-          v-if="versionFields.date && input.versionScheme === 'semver'"
-          class="grid gap-2 text-sm"
+          v-if="
+            versionFields.date ||
+            versionFields.targetId ||
+            releaseType === 'candidate'
+          "
+          class="grid gap-3 sm:grid-cols-2"
         >
-          <label for="playground-date" class="font-medium">UTC date</label>
-          <UiInput id="playground-date" v-model="input.date" type="date" />
-        </div>
-        <div v-if="versionFields.targetId" class="grid gap-2 text-sm">
-          <label for="playground-target" class="font-medium"
-            >Target commit ID</label
-          >
-          <UiInput
-            id="playground-target"
-            v-model="input.targetId"
-            class="font-mono"
-            placeholder="Uses last commit ID by default"
-            spellcheck="false"
+          <div v-if="versionFields.date" class="grid min-w-0 gap-2 text-sm">
+            <label for="playground-date" class="font-medium">UTC date</label>
+            <UiInput id="playground-date" v-model="input.date" type="date" />
+          </div>
+          <PlaygroundSelect
+            v-if="releaseType === 'candidate'"
+            id="playground-candidate-channel"
+            v-model="input.prerelease"
+            label="Candidate channel"
+            :options="candidateOptions"
+            @update:model-value="linkError = ''"
           />
+          <div v-if="versionFields.targetId" class="grid min-w-0 gap-2 text-sm">
+            <label for="playground-target" class="font-medium"
+              >Target commit ID</label
+            >
+            <UiInput
+              id="playground-target"
+              v-model="input.targetId"
+              class="font-mono"
+              placeholder="Uses last commit ID by default"
+              spellcheck="false"
+            />
+          </div>
         </div>
         <div v-if="versionFields.versionTags" class="grid gap-2 text-sm">
           <label for="playground-tags" class="font-medium"
@@ -364,13 +374,13 @@ async function submitTransfer() {
             id="playground-tags"
             v-model="input.versionTags"
             aria-describedby="playground-tags-help"
-            class="font-mono"
-            rows="3"
+            class="h-14 min-h-0 resize-none font-mono"
+            rows="2"
             spellcheck="false"
           />
           <p id="playground-tags-help" class="text-muted-foreground">
-            Enter one version per line. Add its full commit ID after a space to
-            reuse a prerelease at that commit.
+            One version per line. Add a full commit ID to reuse a prerelease at
+            that commit.
           </p>
         </div>
         <div
@@ -386,7 +396,9 @@ async function submitTransfer() {
             @update:model-value="linkError = ''"
           />
         </div>
-        <fieldset class="grid gap-2 rounded-md border border-border px-3 py-2">
+        <fieldset
+          class="grid gap-2 rounded-md border border-border px-3 py-2 sm:grid-cols-2 sm:gap-4"
+        >
           <legend class="px-1 text-sm font-medium">Before 1.0</legend>
           <div class="flex items-center justify-between gap-2 text-sm">
             <label for="playground-breaking">Breaking changes bump minor</label>
@@ -405,73 +417,93 @@ async function submitTransfer() {
             />
           </div>
         </fieldset>
-        <div>
-          <h3 class="font-medium">Commits</h3>
-          <p class="mt-1 text-sm text-muted-foreground">
-            Oldest first. Give a commit a hexadecimal ID to reference it in a
-            revert.
-          </p>
-        </div>
-        <UiCard
-          v-for="(commit, index) in input.commits"
-          :key="index"
-          class="gap-2 rounded-md bg-muted/30 p-3 shadow-none"
-        >
-          <div class="flex items-end justify-between gap-2">
-            <label
-              :for="`commit-message-${index + 1}`"
-              class="text-sm font-medium"
+        <div class="playground-commits flex min-w-0 flex-col gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="playground-commits-title" class="font-medium">Commits</h3>
+            <UiButton
+              id="add-commit"
+              variant="outline"
+              size="sm"
+              :disabled="input.commits.length >= maxCommits"
+              @click="addCommit"
             >
-              Commit {{ index + 1 }}
-            </label>
-            <UiButton variant="ghost" size="sm" @click="removeCommit(index)">
-              Remove
+              Add commit
             </UiButton>
           </div>
-          <UiTextarea
-            :id="`commit-message-${index + 1}`"
-            v-model="commit.message"
-            class="resize-y font-mono"
-            rows="3"
-            spellcheck="false"
-          />
-          <div class="grid gap-2 text-sm">
-            <label :for="`commit-id-${index + 1}`" class="font-medium">
-              ID
-              <span class="font-normal text-muted-foreground">(optional)</span>
-            </label>
-            <UiInput
-              :id="`commit-id-${index + 1}`"
-              v-model="commit.id"
-              class="font-mono"
-              placeholder="e.g. abc1234"
-              spellcheck="false"
-            />
+          <p class="text-sm text-muted-foreground">
+            Oldest first. Use a hexadecimal ID to reference a commit in a
+            revert.
+          </p>
+          <p
+            v-if="input.commits.length >= maxCommits"
+            class="text-sm text-muted-foreground"
+          >
+            This input has reached the {{ maxCommits }}-commit limit. Use a
+            narrower range (<code>&lt;tag&gt;..HEAD</code>).
+          </p>
+          <div
+            v-if="input.commits.length"
+            role="region"
+            aria-labelledby="playground-commits-title"
+            tabindex="0"
+            class="playground-commit-list min-h-0 max-h-80 space-y-2 overflow-y-auto overscroll-contain rounded-md border border-border p-2 focus-visible:ring-2 focus-visible:ring-ring [scrollbar-gutter:stable]"
+          >
+            <UiCard
+              v-for="(commit, index) in input.commits"
+              :key="index"
+              class="grid items-start gap-3 rounded-md bg-muted/30 p-3 shadow-none sm:grid-cols-[minmax(0,1fr)_9rem]"
+            >
+              <div class="grid min-w-0 gap-2 text-sm">
+                <div class="flex items-end justify-between gap-2">
+                  <label
+                    :for="`commit-message-${index + 1}`"
+                    class="font-medium"
+                  >
+                    Commit {{ index + 1 }}
+                  </label>
+                  <UiButton
+                    variant="ghost"
+                    size="xs"
+                    @click="removeCommit(index)"
+                    >Remove</UiButton
+                  >
+                </div>
+                <UiTextarea
+                  :id="`commit-message-${index + 1}`"
+                  v-model="commit.message"
+                  class="resize-y font-mono"
+                  rows="2"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="grid gap-2 text-sm">
+                <label
+                  :for="`commit-id-${index + 1}`"
+                  class="font-medium sm:flex sm:min-h-6 sm:items-end sm:gap-1"
+                >
+                  ID
+                  <span class="font-normal text-muted-foreground"
+                    >(optional)</span
+                  >
+                </label>
+                <UiInput
+                  :id="`commit-id-${index + 1}`"
+                  v-model="commit.id"
+                  class="font-mono"
+                  placeholder="e.g. abc1234"
+                  spellcheck="false"
+                />
+              </div>
+            </UiCard>
           </div>
-        </UiCard>
-        <UiButton
-          id="add-commit"
-          variant="outline"
-          class="self-start"
-          :disabled="input.commits.length >= maxCommits"
-          @click="addCommit"
-        >
-          Add commit
-        </UiButton>
-        <p
-          v-if="input.commits.length >= maxCommits"
-          class="text-sm text-muted-foreground"
-        >
-          This input has reached the {{ maxCommits }}-commit limit. Use a
-          narrower range (<code>&lt;tag&gt;..HEAD</code>).
-        </p>
+        </div>
       </UiCard>
 
       <UiCard
         role="region"
         aria-labelledby="output-title"
         tabindex="0"
-        class="h-[36rem] min-w-0 gap-4 overflow-y-auto p-4 sm:p-6 [&>*]:shrink-0"
+        class="playground-preview h-[36rem] min-w-0 gap-3 overflow-y-auto p-4 sm:p-5 [&>*]:shrink-0"
       >
         <h2 id="output-title" class="text-xl font-semibold">Release preview</h2>
         <p
@@ -591,3 +623,57 @@ async function submitTransfer() {
     >
   </div>
 </template>
+
+<style scoped>
+@media (min-width: 64rem) and (min-height: 45rem) {
+  :global(div:has(> #duxt-main > .release-playground)) {
+    height: 100dvh;
+  }
+
+  :global(#duxt-main:has(> .release-playground)) {
+    display: flex;
+    min-height: 0;
+  }
+
+  :global(div:has(> #duxt-main > .release-playground) > footer) {
+    margin-block-start: 0;
+  }
+
+  .release-playground {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .playground-panels {
+    flex: 1;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+    align-items: stretch;
+  }
+
+  .playground-input {
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .playground-input > :not(.playground-commits) {
+    flex-shrink: 0;
+  }
+
+  .playground-commits {
+    min-height: 8rem;
+    flex: 1;
+  }
+
+  .playground-commit-list {
+    max-height: none;
+    flex: 1;
+  }
+
+  .playground-preview {
+    height: auto;
+    min-height: 0;
+  }
+}
+</style>

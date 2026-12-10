@@ -18,7 +18,7 @@ function select(value: unknown) {
 </script>
 
 <template>
-  <div class="grid gap-2 text-sm">
+  <div class="grid min-w-0 gap-2 text-sm">
     <label :for="id" class="font-medium">{{ props.label }}</label>
     <UiSelect :model-value="model" @update:model-value="select">
       <UiSelectTrigger
@@ -29,7 +29,7 @@ function select(value: unknown) {
       </UiSelectTrigger>
       <UiSelectContent
         align="start"
-        class="w-[var(--reka-select-trigger-width)]"
+        class="w-[var(--reka-select-trigger-width)] sm:min-w-72"
       >
         <UiSelectItem
           v-for="option in options"
