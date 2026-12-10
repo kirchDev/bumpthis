@@ -1,5 +1,5 @@
 use crate::{Config, Updater, VersionFile, file_text, version_files::presets};
-use bumpthis_core::{Diagnostic, ReleaseVersion, TargetVersion, VersionTarget};
+use bumpthis_core::{Diagnostic, Location, ReleaseVersion, TargetVersion, VersionTarget};
 use bumpthis_git::{RootFile, TagFormat, reachable_tags_at};
 use std::{collections::BTreeMap, path::Path};
 
@@ -32,23 +32,29 @@ pub(crate) fn add_manifest_fields(
         if files.contains_key(&path) {
             continue;
         }
-        let file = if path.rsplit('/').next() == Some("manifest.json") {
-            let chrome = file_text(&path, &tracked)
-                .ok()
-                .and_then(|source| serde_json::from_str::<serde_json::Value>(source).ok())
-                .is_some_and(|json| matches!(json["manifest_version"].as_u64(), Some(2 | 3)));
-            if !chrome {
-                continue;
+        let file = match path.rsplit('/').next() {
+            Some("manifest.json") => {
+                let chrome = file_text(&path, &tracked)
+                    .ok()
+                    .and_then(|source| serde_json::from_str::<serde_json::Value>(source).ok())
+                    .is_some_and(|json| matches!(json["manifest_version"].as_u64(), Some(2 | 3)));
+                if !chrome {
+                    continue;
+                }
+                presets::file(path.clone(), Updater::Json, Some("$.version"))
             }
-            presets::file(path.clone(), Updater::Json, Some("$.version"))
-        } else {
-            presets::manifest(&path).unwrap()
+            _ => presets::manifest(&path).unwrap(),
         };
         let target = super::file_target(&file).unwrap();
         let Some(owner) = super::file_owner(config, &file) else {
             continue;
         };
         if super::settings(config, owner, target).is_some_and(|s| !s.enabled) {
+            continue;
+        }
+        if target == VersionTarget::Maven
+            && !maven_has_literal_version(&path, file_text(&path, &tracked)?)?
+        {
             continue;
         }
         files.insert(
@@ -63,6 +69,63 @@ pub(crate) fn add_manifest_fields(
         );
     }
     Ok(())
+}
+
+pub(crate) fn maven_has_literal_version(path: &str, source: &str) -> Result<bool, Diagnostic> {
+    let doc = roxmltree::Document::parse(source)
+        .map_err(|why| crate::version_files::invalid(path, why.to_string()))?;
+    let project = doc.root_element();
+    if project.tag_name().name() != "project" {
+        return Ok(false);
+    }
+    let Some(version) = project
+        .children()
+        .find(|node| node.is_element() && node.tag_name().name() == "version")
+    else {
+        return Ok(false);
+    };
+    let blocked = |reason, remedy| {
+        Diagnostic::new("release.version_target", reason, remedy).at(Location::File(path.into()))
+    };
+    if project.descendants().any(|node| {
+        node.is_element()
+            && matches!(node.tag_name().name(), "modules" | "subprojects")
+            && node.parent().is_some_and(|parent| {
+                parent == project
+                    || (parent.tag_name().name() == "profile"
+                        && parent.parent().is_some_and(|profiles| {
+                            profiles.tag_name().name() == "profiles"
+                                && profiles.parent() == Some(project)
+                        }))
+            })
+    }) {
+        return Err(blocked(
+            "An automatic Maven edit could leave parent references out of sync in this Maven reactor.",
+            "List the parent and module POM version selectors together in `version-files`.",
+        ));
+    }
+    let mut contents = version
+        .children()
+        .filter(|node| node.is_element() || node.is_text());
+    let text = contents
+        .next()
+        .filter(roxmltree::Node::is_text)
+        .and_then(|node| node.text())
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let Some(text) = text.filter(|_| contents.next().is_none()) else {
+        return Err(blocked(
+            "An automatic Maven edit requires a literal project version.",
+            "Configure a `version-files` selector for the field that owns the release version.",
+        ));
+    };
+    if text.contains("${") {
+        return Err(blocked(
+            "The Maven project version uses a property expression.",
+            "Configure a `version-files` selector for the version property, such as `revision`.",
+        ));
+    }
+    Ok(true)
 }
 
 fn tag_format(config: &Config, name: &str) -> Result<TagFormat, Diagnostic> {

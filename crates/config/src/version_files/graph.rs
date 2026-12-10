@@ -82,10 +82,9 @@ pub fn release_manifests(
         .any(|file| crate::version_targets::file_owner(config, file) == Some(name));
     let mut manifests = discover_package_manifests(root, revision, dir)?;
     if manifests.is_empty() && !explicit && !owned && scheme != VersionScheme::Sequential {
-        let paths = version_targets::check_paths(dir);
-        if bumpthis_git::read_root_files(root, revision, &paths.each_ref().map(String::as_str))?
-            .is_empty()
-        {
+        let [module, changelog] = version_targets::check_paths(dir);
+        let pom = directory(&dir.join("pom.xml"));
+        if bumpthis_git::read_root_files(root, revision, &[&module, &changelog, &pom])?.is_empty() {
             return Err(missing_manifest(dir));
         }
     }

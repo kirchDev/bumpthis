@@ -13,7 +13,7 @@ use std::{
 };
 
 mod ecosystems;
-pub(crate) use ecosystems::{add_manifest_fields, check_paths};
+pub(crate) use ecosystems::{add_manifest_fields, check_paths, maven_has_literal_version};
 
 pub type SettingsByComponent = BTreeMap<String, BTreeMap<VersionTarget, Settings>>;
 

@@ -336,6 +336,150 @@ mod lifecycle {
     }
 
     #[test]
+    fn managed_release_requires_explicit_selectors_for_a_maven_reactor() {
+        let repo = Repo::init(&["-b", "main"]);
+        let parent = "<project><groupId>example</groupId><artifactId>parent</artifactId><version>1.0.0</version><packaging>pom</packaging><modules><module>api</module></modules></project>";
+        let child = "<project><parent><groupId>example</groupId><artifactId>parent</artifactId><version>1.0.0</version></parent><artifactId>api</artifactId></project>";
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        fs::create_dir(repo.0.join("api")).unwrap();
+        fs::write(repo.0.join("pom.xml"), parent).unwrap();
+        fs::write(repo.0.join("api/pom.xml"), child).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure the reactor");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("feat: extend the API");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+
+        assert_release_target_stops_before_writing(&repo, &path, "Maven reactor", "version-files");
+
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-files = [
+              { path = 'pom.xml', updater = 'xml', key = '/project/version' },
+              { path = 'api/pom.xml', updater = 'xml', key = '/project/parent/version' },
+            ]",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure reactor versions");
+        let out = release_with(&repo, &path, &[]);
+        assert!(out.status.success(), "{out:?}");
+        for (file, before) in [("pom.xml", parent), ("api/pom.xml", child)] {
+            assert_eq!(
+                repo.git(&["show", &format!("bumpthis/release/main:{file}")]),
+                before.replace("1.0.0", "1.1.0")
+            );
+        }
+    }
+
+    #[test]
+    fn managed_release_preserves_a_maven_revision_expression() {
+        let repo = Repo::init(&["-b", "main"]);
+        let pom = "<project><artifactId>example</artifactId><version>${revision}</version><properties><revision>1.3.0</revision></properties></project>";
+        fs::write(repo.0.join("pom.xml"), pom).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure Maven");
+        repo.git(&["tag", "v1.3.0"]);
+        fs::write(repo.0.join("README.md"), "# API\n").unwrap();
+        repo.git(&["add", "README.md"]);
+        repo.commit("feat: extend the API");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+
+        assert_release_target_stops_before_writing(&repo, &path, "property expression", "revision");
+
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "version-files = [{ path = 'pom.xml', updater = 'xml', key = '/project/properties/revision' }]",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: select the Maven revision property");
+        let out = release_with(&repo, &path, &[]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:pom.xml"]),
+            pom.replace("1.3.0", "1.4.0")
+        );
+    }
+
+    #[test]
+    fn managed_release_keeps_an_inherited_maven_parent_version() {
+        let repo = Repo::init(&["-b", "main"]);
+        let pom = "<project><parent><groupId>example</groupId><artifactId>parent</artifactId><version>1.0.0</version></parent><artifactId>api</artifactId></project>";
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "[components.api]\npath = 'api'\n",
+        )
+        .unwrap();
+        fs::create_dir(repo.0.join("api")).unwrap();
+        fs::write(repo.0.join("api/pom.xml"), pom).unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure the child component");
+        repo.git(&["tag", "api-v1.0.0"]);
+        fs::write(repo.0.join("api/README.md"), "# API\n").unwrap();
+        repo.git(&["add", "api/README.md"]);
+        repo.commit("feat: extend the API");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+
+        let out = release_with(&repo, &path, &[]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            repo.git(&["show", "bumpthis/release/main:api/pom.xml"]),
+            pom
+        );
+    }
+
+    #[test]
+    fn managed_release_refuses_a_go_v2_module_without_a_major_suffix() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+        fs::write(repo.0.join("go.mod"), "module example.com/api\n").unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure the module");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("feat!: replace the API");
+        let path = mock_forge(&repo);
+        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+
+        assert_release_target_stops_before_writing(
+            &repo,
+            &path,
+            "module example.com/api`",
+            "module example.com/api/v2",
+        );
+    }
+
+    fn assert_release_target_stops_before_writing(
+        repo: &Repo,
+        path: &std::ffi::OsStr,
+        reason: &str,
+        fix: &str,
+    ) {
+        let refs = repo.git(&["show-ref"]);
+        let index = repo.git(&["write-tree"]);
+        let out = release_with(repo, path, &["--json"]);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let error = &doc["error"];
+        assert_eq!(error["code"], "release.version_target");
+        assert!(
+            error["message"].as_str().unwrap().contains(reason),
+            "{error}"
+        );
+        assert!(
+            error["suggestion"].as_str().unwrap().contains(fix),
+            "{error}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert_eq!(repo.git(&["write-tree"]), index);
+        repo.git(&["diff", "--quiet"]);
+        assert!(!repo.0.join("writes").exists());
+    }
+
+    #[test]
     fn managed_candidate_writes_platform_versions_to_their_own_fields() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
