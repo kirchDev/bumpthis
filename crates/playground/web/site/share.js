@@ -8,7 +8,22 @@ const versionSchemes = [
   'four-part',
   'sequential'
 ];
-const versionTargets = ['npm', 'crates-io', 'pypi', 'oci', 'android', 'apple'];
+const versionTargets = [
+  'npm',
+  'crates-io',
+  'pypi',
+  'oci',
+  'android',
+  'apple',
+  'maven',
+  'nuget',
+  'rubygems',
+  'go',
+  'helm',
+  'debian',
+  'vscode',
+  'chrome'
+];
 const commitLimit = `A playground input can contain at most ${maxCommits} commits. Use a narrower range (<tag>..HEAD).`;
 const objectId = '[0-9a-f]{40}(?:[0-9a-f]{24})?';
 

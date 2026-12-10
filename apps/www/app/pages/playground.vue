@@ -87,7 +87,15 @@ const targetLabels = {
   pypi: 'PyPI',
   oci: 'OCI images',
   android: 'Android',
-  apple: 'iOS/macOS'
+  apple: 'iOS/macOS',
+  maven: 'Maven',
+  nuget: 'NuGet',
+  rubygems: 'RubyGems',
+  go: 'Go modules',
+  helm: 'Helm',
+  debian: 'Debian',
+  vscode: 'VS Code',
+  chrome: 'Chrome extensions'
 } as const;
 const targetOptions = Object.keys(targetLabels) as VersionTarget[];
 const versionExample = computed(
@@ -502,7 +510,7 @@ async function submitTransfer() {
               <UiPopoverContent
                 align="start"
                 aria-labelledby="playground-targets-label"
-                class="grid w-52 gap-3"
+                class="grid max-h-[var(--reka-popover-content-available-height)] w-52 gap-3 overflow-y-auto overscroll-contain"
               >
                 <div
                   v-for="target in targetOptions"

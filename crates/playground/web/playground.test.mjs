@@ -202,10 +202,29 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
     assert.equal(result.nextVersion, cli('next', '--date', date).nextVersion);
   }
 
-  const targets = ['npm', 'crates-io', 'pypi', 'oci', 'android', 'apple'];
+  const targets = [
+    'npm',
+    'crates-io',
+    'pypi',
+    'oci',
+    'android',
+    'apple',
+    'maven',
+    'nuget',
+    'rubygems',
+    'go',
+    'helm',
+    'debian',
+    'vscode',
+    'chrome'
+  ];
   const targetConfig = targets
     .map((target) => `[version-targets.".".${target}]`)
     .join('\n');
+  const projectFileChecks = {
+    go: 'go.mod has no readable module directive.',
+    debian: 'debian/changelog has no readable changelog version.'
+  };
   const firstCommit = git('rev-list', '--max-parents=0', 'HEAD');
   for (const [versionScheme, baseline, expected, calverPattern, prerelease] of [
     ['semver', '1.3.0', '1.4.0-rc.1', undefined, 'rc'],
@@ -242,7 +261,14 @@ test('Wasm agrees with CLI explanations and release notes across a revert chain'
     });
     assert.equal(result.nextVersion, expected);
     assert.equal(result.nextVersion, compared.nextVersion);
-    assert.deepEqual(result.versionTargets, compared.versionTargets);
+    const renderedTargets = compared.versionTargets.map((row) => {
+      const fileCheck = projectFileChecks[row.target];
+      if (!fileCheck || row.version === undefined) return row;
+      const { blocker, ...rendered } = row;
+      assert.ok(blocker?.message.endsWith(fileCheck));
+      return rendered;
+    });
+    assert.deepEqual(result.versionTargets, renderedTargets);
     assert.equal(result.versionTargets.length, targets.length);
     assert.ok(
       result.versionTargets.every((target) => !('buildNumbers' in target))
@@ -335,7 +361,18 @@ test('shared examples round-trip ordered messages, IDs, options and Unicode', as
     date: '2026-03-08',
     targetId: 'a'.repeat(40),
     versionTags: 'v26.03.0',
-    targets: ['pypi', 'oci'],
+    targets: [
+      'pypi',
+      'oci',
+      'maven',
+      'nuget',
+      'rubygems',
+      'go',
+      'helm',
+      'debian',
+      'vscode',
+      'chrome'
+    ],
     commits: [
       { id: 'beef', message: 'feat: 100% 🎶 #2\n\nBody' },
       { message: 'revert: beef' }
