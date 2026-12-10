@@ -81,6 +81,13 @@ pub fn predict_with_config(
         command == "explain",
         &request.build,
     )?;
+    if command != "explain" {
+        prediction
+            .state
+            .ignored_tags
+            .iter()
+            .for_each(crate::lint::print_warning);
+    }
     if let Some(notice) = preview.notice() {
         eprintln!("{notice}");
     }
@@ -374,6 +381,9 @@ fn build_candidate<'a>(
     tags: &[(String, String)],
     scheme: &dyn ReleaseScheme,
 ) -> Result<Option<SelectedBuild>, Diagnostic> {
+    if let Some(channel) = &build.prerelease {
+        scheme.validate_prerelease(channel, base)?;
+    }
     let (Some(channel), Some(base), Some(target)) =
         (build.prerelease.as_ref(), base, state.target.as_ref())
     else {
@@ -490,27 +500,17 @@ impl Prediction {
             .cloned();
         let scheme = crate::repository::version_scheme(config, component);
         let implementation = scheme.implementation();
-        let current = baseline.clone().unwrap_or_else(|| {
-            implementation
-                .parse_stable(state.current_version())
-                .expect("validated release version")
-        });
-        let (report, overrides) = score_range(&state, config, component, &current, files)?;
-        let channel = build
-            .prerelease
-            .clone()
-            .or_else(|| overrides.channel.clone().map(BuildChannel::Candidate));
-        if let Some(channel) = channel
-            && !implementation.supports_prerelease(&channel)
+        let current = baseline
+            .as_ref()
+            .unwrap_or_else(|| state.current_stable_version());
+        let (report, overrides) = score_range(&state, config, component, current, files)?;
+        if scheme == VersionScheme::Sequential
+            && let Some(channel) = build
+                .prerelease
+                .clone()
+                .or_else(|| overrides.channel.clone().map(BuildChannel::Candidate))
         {
-            return Err(Diagnostic::new(
-                "release.invalid_channel",
-                format!(
-                    "The '{}' version scheme does not support prereleases.",
-                    scheme.as_str()
-                ),
-                "Remove --prerelease or the configured prerelease instruction, or choose a version scheme that supports this channel.",
-            ));
+            implementation.validate_prerelease(&channel, None)?;
         }
         if let (Some(forced), Some(highest)) = (&overrides.forced, family)
             && !implementation.compare(&forced.version, highest).is_gt()
@@ -527,7 +527,7 @@ impl Prediction {
         let (version, bump) = if let Some(forced) = &overrides.forced {
             (
                 Some(forced.version.clone()),
-                implementation.bump_to(&current, &forced.version),
+                implementation.bump_to(current, &forced.version),
             )
         } else {
             (
@@ -690,6 +690,9 @@ impl Prediction {
         }
         if !self.overrides.evidence.is_empty() {
             summary["overrides"] = serde_json::json!(self.overrides.evidence);
+        }
+        if !self.state.ignored_tags.is_empty() {
+            summary["ignoredTags"] = serde_json::json!(self.state.ignored_tags);
         }
         summary
     }

@@ -16,7 +16,7 @@ pub use snapshot::{ApiSnapshots, ReleaseCheckout};
 mod tag;
 
 pub use bumpthis_core::Diagnostic as Error;
-use bumpthis_core::{BuildChannel, Location, ReleaseScheme, VersionScheme};
+use bumpthis_core::{Location, ReleaseScheme, VersionScheme};
 pub use bumpthis_core::{StableVersion, VersionLine};
 pub use files::{
     RootFile, changeset_paths, directory_history, directory_renames, discover_worktree,
@@ -175,6 +175,7 @@ pub struct Commit {
 #[derive(Debug)]
 pub struct ReleaseState {
     component: Option<String>,
+    zero_version: StableVersion,
     footer_commits: BTreeSet<String>,
     pub corrections: corrections::Corrections,
     pub pull_requests: PullRequests,
@@ -182,9 +183,8 @@ pub struct ReleaseState {
     pub target: Option<BuildTarget>,
     /// Versions and peeled commit IDs in the reachable tag namespace.
     pub version_tags: Vec<(String, String)>,
-    /// Reachable tags in the selected namespace that the scheme cannot read.
-    pub ignored_tags: Vec<String>,
-    unreleased_version: &'static str,
+    /// Reachable matching tags whose version text the selected scheme cannot use.
+    pub ignored_tags: Vec<Error>,
     pub last_release: Option<Release>,
     /// All unreleased commits, with each parent before its children.
     pub commits: Vec<Commit>,
@@ -217,9 +217,13 @@ impl ReleaseState {
     }
 
     pub fn current_version(&self) -> &str {
+        self.current_stable_version().as_str()
+    }
+
+    pub fn current_stable_version(&self) -> &StableVersion {
         self.last_release
             .as_ref()
-            .map_or(self.unreleased_version, |r| r.version.as_str())
+            .map_or(&self.zero_version, |r| &r.version)
     }
 }
 
@@ -488,15 +492,34 @@ fn tagged_commit(path: &Path, oid: &str, tag: &str) -> Result<Option<String>, Er
 
 /// Pin all locally available release-tag commits, including divergent maintenance lines.
 pub fn release_tag_commits(path: &Path, formats: &[TagFormat]) -> Result<BTreeSet<String>, Error> {
-    release_tag_commits_for_schemes(
-        path,
-        formats.iter().map(|format| (format, VersionScheme::SemVer)),
-    )
+    release_tag_commits_matching(path, |tag| {
+        formats
+            .iter()
+            .filter_map(|format| format.version_text(tag))
+            .any(|version| {
+                bumpthis_core::ReleaseVersion::parse(version).is_some()
+                    || version.contains("-nightly.")
+            })
+    })
 }
 
 pub fn release_tag_commits_for_schemes<'a>(
     path: &Path,
     formats: impl Iterator<Item = (&'a TagFormat, VersionScheme)> + Clone,
+) -> Result<BTreeSet<String>, Error> {
+    release_tag_commits_matching(path, |tag| {
+        formats.clone().any(|(format, scheme)| {
+            format.version_text(tag).is_some_and(|version| {
+                let scheme = scheme.implementation();
+                scheme.parse_stable(version).is_some() || scheme.prerelease_tag(version).is_some()
+            })
+        })
+    })
+}
+
+fn release_tag_commits_matching(
+    path: &Path,
+    is_release: impl Fn(&str) -> bool,
 ) -> Result<BTreeSet<String>, Error> {
     let mut commits = BTreeSet::new();
     for record in tag_refs(path)?.split(|b| *b == b'\n') {
@@ -506,15 +529,9 @@ pub fn release_tag_commits_for_schemes<'a>(
         else {
             continue;
         };
-        let is_release = formats.clone().any(|(format, scheme)| {
-            format.version_text(tag).is_some_and(|version| {
-                let scheme = scheme.implementation();
-                scheme.parse_release(version).is_some()
-                    || (version.contains("-nightly.")
-                        && scheme.supports_prerelease(&BuildChannel::Nightly))
-            })
-        });
-        if is_release && let Some(commit) = tagged_commit(path, oid, tag)? {
+        if is_release(tag)
+            && let Some(commit) = tagged_commit(path, oid, tag)?
+        {
             commits.insert(commit);
         }
     }
@@ -525,7 +542,7 @@ pub fn release_tag_commits_for_schemes<'a>(
 struct ReleaseTags {
     last: Option<Release>,
     reachable: Vec<(String, String)>,
-    ignored: Vec<String>,
+    ignored: Vec<Error>,
 }
 
 fn release_tags(
@@ -550,10 +567,12 @@ fn release_tags(
             continue;
         };
         let version = scheme.parse_stable(text);
-        let recognized = version.is_some()
-            || (text.contains("-nightly.") && scheme.supports_prerelease(&BuildChannel::Nightly))
-            || scheme.parse_release(text).is_some();
-        if !recognized && !scheme.explains_incompatible_tags() {
+        let prerelease = version
+            .is_none()
+            .then(|| scheme.prerelease_tag(text))
+            .flatten();
+        let ignored = version.is_none() && prerelease.is_none();
+        if ignored && !scheme.ignored_tag(text) {
             continue;
         }
         let Some(id) = tagged_commit(path, oid, tag)? else {
@@ -562,11 +581,20 @@ fn release_tags(
         if !graph.contains_key(&id) {
             continue;
         }
-        if !recognized {
-            result.ignored.push(tag.to_owned());
+        if ignored {
+            result.ignored.push(Error::new(
+                "git.ignored_version_tag",
+                format!("Tag '{tag}' is ignored because its version is outside the selected scheme."),
+                "Use a tag with a supported version, or set initial-version or Release-As to start a new release line.",
+            ).at(Location::Tag(tag.to_owned())));
             continue;
         }
-        result.reachable.push((text.to_owned(), id.clone()));
+        let spelling = version
+            .as_ref()
+            .map(StableVersion::as_str)
+            .or(prerelease.as_deref())
+            .unwrap();
+        result.reachable.push((spelling.to_owned(), id.clone()));
         let Some(version) = version else { continue };
         if line.is_some_and(|line| !line.contains_with(&version, scheme)) {
             continue;
@@ -828,13 +856,13 @@ fn read_range(
     let mut state = ReleaseState {
         corrections: Default::default(),
         component: format.component.clone(),
+        zero_version: scheme.zero(),
         footer_commits: BTreeSet::new(),
         pull_requests,
         last_release: tags.last,
         target: history.target.clone(),
         version_tags: tags.reachable,
         ignored_tags: tags.ignored,
-        unreleased_version: scheme.unreleased_version(),
         commits,
     };
     if let Some((message, change)) = proposal {

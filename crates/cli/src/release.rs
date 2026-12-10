@@ -100,8 +100,7 @@ fn section_header<'a>(
     if !names.iter().any(|n| n == name) {
         return None;
     }
-    let scheme = crate::repository::version_scheme(config, config.components.get(name));
-    let version = scheme.implementation().parse_release(version)?;
+    let version = ReleaseVersion::parse(version)?;
     let date = bumpthis_config::changelog::read_date(date, config.changelog_date_format(name))?;
     date.parse::<UtcDate>().ok()?;
     Some((name, version, date))
@@ -284,6 +283,17 @@ fn publications(
         let template = component.map_or(&config.tag_template, |c| &c.tag_template);
         let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
         let stable = implementation.parse_stable(section.version.as_str());
+        if stable.is_none()
+            && implementation
+                .candidate_parts(section.version.as_str())
+                .is_none()
+        {
+            return Err(invalid(format!(
+                "Release version {} for '{name}' is outside the {} scheme.",
+                section.version,
+                scheme.as_str(),
+            )));
+        }
         let newer = match &stable {
             Some(version) => {
                 bumpthis_git::newer_releases_for_scheme(root, &format, version, scheme)?
@@ -305,11 +315,7 @@ fn publications(
                 let other_format =
                     TagFormat::for_component(Some(other), Some(&settings.tag_template))?;
                 if let Some(text) = other_format.version_text(&alias)
-                    && (settings
-                        .version_scheme
-                        .implementation()
-                        .parse_release(text)
-                        .is_some()
+                    && (ReleaseVersion::parse(text).is_some()
                         || (settings.major_tag
                             && !text.is_empty()
                             && text.bytes().all(|b| b.is_ascii_digit())))

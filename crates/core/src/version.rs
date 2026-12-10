@@ -3,13 +3,18 @@
 use crate::{Bump, ReleaseScheme, VersionScheme, VersionStage};
 use std::{cmp::Ordering, fmt};
 
-/// A stable version. Use the selected release scheme to parse and compare it.
+/// A stable release version parsed by its scheme.
+/// The legacy parser and arithmetic methods operate on SemVer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StableVersion(String);
+pub struct StableVersion(pub(crate) String);
 
 impl StableVersion {
-    pub(crate) fn parse_sequential(text: &str) -> Option<Self> {
-        is_decimal(text).then(|| Self(text.to_owned()))
+    /// Read stable version text from managed metadata without repository configuration.
+    pub fn parse_release(text: &str) -> Option<Self> {
+        VersionScheme::ALL.into_iter().find_map(|scheme| {
+            let version = scheme.implementation().parse_stable(text)?;
+            (version.as_str() == text).then_some(version)
+        })
     }
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -22,8 +27,13 @@ impl StableVersion {
             return None;
         }
         let numbers = core.split('.');
-        (numbers.clone().count() == 3 && numbers.into_iter().all(is_decimal))
-            .then(|| Self(text.to_owned()))
+        (numbers.clone().count() == 3
+            && numbers.into_iter().all(|n| {
+                !n.is_empty()
+                    && n.bytes().all(|b| b.is_ascii_digit())
+                    && (n == "0" || !n.starts_with('0'))
+            }))
+        .then(|| Self(text.to_owned()))
     }
 
     /// Compare versions ignoring build metadata.
@@ -63,6 +73,9 @@ impl StableVersion {
         let core = self.0.split('+').next().unwrap();
         let mut parts: Vec<_> = core.split('.').collect();
         let number = parts.get(field)?;
+        if parts.len() != 3 || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
         let next = increment(number);
         parts[field] = &next;
         parts[field + 1..].fill("0");
@@ -138,12 +151,6 @@ impl fmt::Display for VersionLine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}, {})", self.lower, self.upper)
     }
-}
-
-fn is_decimal(text: &str) -> bool {
-    !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text == "0" || !text.starts_with('0'))
 }
 
 pub(crate) fn increment(number: &str) -> String {

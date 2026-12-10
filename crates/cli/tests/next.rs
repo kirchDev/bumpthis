@@ -4,6 +4,157 @@ use std::fs;
 use support::Repo;
 
 #[test]
+fn pep440_starts_at_the_initial_version_and_explains_ignored_tags() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'pep440'").unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure");
+    let ignored = [
+        "v1!3.0.0",
+        "v4.0.0+local",
+        "v5.0.0.dev1",
+        "v6.0",
+        "v7.0.0-snapshot.1",
+    ];
+    for tag in ignored {
+        repo.git(&["tag", tag]);
+    }
+    repo.commit("fix: first release");
+    let out = repo.run("next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0.1.0 (patch)");
+
+    let out = repo.run("explain", &[]);
+    assert!(out.status.success(), "{out:?}");
+    let explanation = String::from_utf8_lossy(&out.stdout);
+    for tag in ignored {
+        assert!(explanation.contains(tag), "{explanation}");
+    }
+}
+
+#[test]
+fn pep440_components_inherit_the_scheme_and_use_the_configured_initial_version() {
+    let repo = Repo::new();
+    let path = repo.0.join("bumpthis.toml");
+    fs::write(
+        &path,
+        "version-scheme = 'pep440'\n[components.python]\npath = '.'\ninitial-version = '2.3.4'",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("feat: first release");
+    let out = repo.run("next", &["--component", "python"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2.3.4 (minor)");
+
+    fs::write(
+        &path,
+        "version-scheme = 'pep440'\n[components.python]\ninitial-version = '2.3.4+local'",
+    )
+    .unwrap();
+    let out = repo.run("next", &["--component", "python"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("components.python.initial-version"));
+}
+
+#[test]
+fn pep440_post_releases_are_explicit_and_outrank_the_final_release() {
+    let repo = Repo::new();
+    let path = repo.0.join("bumpthis.toml");
+    fs::write(&path, "version-scheme = 'pep440'").unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "v1.4.0"]);
+    repo.commit("fix: packaging\n\nRelease-As: 1.4.0-01\nRelease-Component: .");
+    let out = repo.run("next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("1.4.0.post1 (patch)"));
+    repo.git(&["tag", "v1.4.0-01"]);
+    repo.commit("fix: correct packaging again");
+    let out = repo.run("next", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["data"]["currentVersion"], "1.4.0.post1");
+    assert_eq!(doc["data"]["nextVersion"], "1.4.1");
+
+    fs::write(
+        &path,
+        "version-scheme = 'pep440'\nrelease-as = '1.4.1.post1'",
+    )
+    .unwrap();
+    let out = repo.run("next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("1.4.1.post1 (patch)"));
+
+    repo.git(&["tag", "v1.4.1"]);
+    fs::write(&path, "version-scheme = 'semver'").unwrap();
+    let out = repo.run("explain", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["data"]["currentVersion"], "1.4.1");
+    assert!(doc["data"].get("ignoredTags").is_none());
+}
+
+#[test]
+fn pep440_candidates_reuse_and_advance_numeric_counters() {
+    let repo = Repo::new();
+    fs::write(repo.0.join("bumpthis.toml"), "version-scheme = 'pep440'").unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "v1.3.0"]);
+    repo.commit("feat: add search");
+    for (channel, expected) in [("a", "1.4.0a1"), ("b", "1.4.0b1"), ("rc", "1.4.0rc1")] {
+        let out = repo.run("next", &["--prerelease", channel]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with(expected));
+    }
+    for tag in ["v1.4.0rc9", "v1.4.0-RC.010"] {
+        repo.git(&["tag", tag]);
+    }
+    let candidate = |expected: &str| {
+        let out = repo.run("next", &["--prerelease", "rc"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).starts_with(expected),
+            "{out:?}"
+        );
+    };
+    candidate("1.4.0rc10");
+    repo.commit("fix: correct search");
+    candidate("1.4.0rc11");
+    repo.git(&["tag", "v1.4.0"]);
+    repo.commit("fix: correct another bug");
+    candidate("1.4.1rc1");
+}
+
+#[test]
+fn pep440_rejects_an_unsupported_channel_and_version_file_updater() {
+    let repo = Repo::new();
+    let config = repo.0.join("bumpthis.toml");
+    fs::write(&config, "version-scheme = 'pep440'").unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure");
+    for channel in ["nightly", "snapshot", "beta"] {
+        let out = repo.run("next", &["--prerelease", channel, "--json"]);
+        assert!(!out.status.success(), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "release.invalid_channel");
+    }
+    fs::write(
+        repo.0.join("package.json"),
+        r#"{"name":"fixture","version":"0.0.0"}"#,
+    )
+    .unwrap();
+    let out = repo.run("next", &[]);
+    assert!(!out.status.success(), "{out:?}");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("package.json") && error.contains("pep440"),
+        "{error}"
+    );
+}
+
+#[test]
 fn sequential_first_release_starts_at_one() {
     let repo = Repo::new();
     repo.commit("chore: previous scheme");
@@ -20,7 +171,7 @@ fn sequential_first_release_starts_at_one() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "1 (patch)");
     let explain = repo.run("explain", &[]);
     assert!(explain.status.success(), "{explain:?}");
-    assert!(String::from_utf8_lossy(&explain.stdout).contains("Ignored tag v2.3.4"));
+    assert!(String::from_utf8_lossy(&explain.stdout).contains("Tag 'v2.3.4' is ignored"));
 }
 
 #[test]

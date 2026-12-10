@@ -97,12 +97,13 @@ pub(super) fn run(
                 }
             }
         }
-        let current = crate::repository::version_scheme(&config, component)
-            .implementation()
-            .parse_stable(state.current_version())
-            .expect("validated version");
-        let (report, _) =
-            crate::prediction::score_range(&state, &config, component, &current, &change_files)?;
+        let (report, _) = crate::prediction::score_range(
+            &state,
+            &config,
+            component,
+            state.current_stable_version(),
+            &change_files,
+        )?;
         for change in report.release_commits() {
             commits
                 .entry(change.id.clone())

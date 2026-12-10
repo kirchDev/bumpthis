@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 
 pub(super) const STABLE_VERSION: &str =
     r"^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$";
+pub(super) const INITIAL_VERSION: &str = r"^(?:(?:0|[1-9][0-9]*)(?:(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}\s*)$";
+pub(super) const RELEASE_AS: &str = r"^(?:(?:0|[1-9][0-9]*)(?:(?:\.(?:0|[1-9][0-9]*)){2}(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?|\s*[vV]?[0-9]+(?:\.[0-9]+){2}(?:-[0-9]+|[-_.]?(?:[pP][oO][sS][tT]|[rR][eE][vV]|[rR])[-_.]?[0-9]*)?\s*)$";
 
 pub(super) fn maintenance_range_pattern() -> String {
     let version = STABLE_VERSION.trim_matches(['^', '$']);
@@ -18,7 +20,72 @@ pub(super) fn artifact_names(schema: &mut schemars::Schema) {
 
 fn document() -> Value {
     let generator = schemars::generate::SchemaSettings::draft07().into_generator();
-    serde_json::to_value(generator.into_root_schema_for::<Settings>()).unwrap()
+    let mut schema = serde_json::to_value(generator.into_root_schema_for::<Settings>()).unwrap();
+    let pep440 = json!({
+        "required": ["version-scheme"],
+        "properties": {"version-scheme": {"const": "pep440"}}
+    });
+    let without_build = json!({"properties": {"initial-version": {"pattern": "^[^+]*$"}}});
+    let sequential = json!({
+        "required": ["version-scheme"],
+        "properties": {"version-scheme": {"const": "sequential"}}
+    });
+    let version_fields = |constraint: Value| {
+        json!({"properties": {
+            "initial-version": constraint,
+            "release-as": constraint
+        }})
+    };
+    let integer_pattern = "^(0|[1-9][0-9]*)$";
+    let integer_versions = version_fields(json!({"pattern": integer_pattern}));
+    let dotted_versions =
+        version_fields(json!({"not": {"type": "string", "pattern": integer_pattern}}));
+    let with_inherited = |mut fields: Value| {
+        fields["properties"]["components"] = json!({"additionalProperties": {
+            "if": {"properties": {"version-scheme": {"type": "null"}}},
+            "then": {"properties": fields["properties"]}
+        }});
+        fields
+    };
+    let component = &mut schema["definitions"]["ComponentSettings"];
+    component["if"] = pep440.clone();
+    component["then"] = without_build.clone();
+    component["allOf"] = json!([{
+        "if": {
+            "required": ["version-scheme"],
+            "properties": {"version-scheme": {"type": "string"}}
+        },
+        "then": {"if": sequential, "then": integer_versions, "else": dotted_versions}
+    }]);
+    schema["allOf"] = json!([
+        {
+            "if": pep440,
+            "then": {"properties": {
+                "initial-version": without_build["properties"]["initial-version"],
+                "components": {"additionalProperties": {
+                    "if": {"properties": {"version-scheme": {"type": "null"}}},
+                    "then": without_build
+                }}
+            }}
+        },
+        {
+            "if": {"required": ["initial-version"], "properties": {
+                "initial-version": {"type": "string", "pattern": "\\+"}
+            }},
+            "then": {"properties": {"components": {"additionalProperties": {
+                "if": pep440,
+                "then": {"required": ["initial-version"], "properties": {
+                    "initial-version": {"type": "string"}
+                }}
+            }}}}
+        },
+        {
+            "if": sequential,
+            "then": with_inherited(integer_versions),
+            "else": with_inherited(dotted_versions)
+        }
+    ]);
+    schema
 }
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/bumpthis.schema.json");
@@ -127,6 +194,46 @@ fn schema_and_loader_agree_on_configuration_structure() {
         ),
         (false, json!({"$schema": null})),
         (false, json!({"release-as": "1.0.0-rc.1"})),
+        (
+            false,
+            json!({"version-scheme": "pep440", "components": {"app": {"initial-version": "118"}}}),
+        ),
+        (
+            true,
+            json!({"version-scheme": "sequential", "initial-version": "118", "release-as": "119"}),
+        ),
+        (
+            false,
+            json!({"version-scheme": "sequential", "components": {"app": {"initial-version": "1.0.0"}}}),
+        ),
+        (
+            true,
+            json!({"version-scheme": "pep440", "release-as": "1.0.0.post1"}),
+        ),
+        (
+            true,
+            json!({"initial-version": "1.0.0+build", "components": {"api": {"version-scheme": "pep440", "initial-version": "1.0.0"}}}),
+        ),
+        (
+            false,
+            json!({"version-scheme": "pep440", "initial-version": "1.0.0+build"}),
+        ),
+        (
+            false,
+            json!({"components": {"api": {"version-scheme": "pep440", "initial-version": "1.0.0+build"}}}),
+        ),
+        (
+            false,
+            json!({"version-scheme": "pep440", "components": {"api": {"initial-version": "1.0.0+build"}}}),
+        ),
+        (
+            false,
+            json!({"initial-version": "1.0.0+build", "components": {"api": {"version-scheme": "pep440"}}}),
+        ),
+        (
+            true,
+            json!({"version-scheme": "pep440", "components": {"api": {"version-scheme": "semver", "initial-version": "1.0.0+build"}}}),
+        ),
         (false, json!({"components": {"api": {"typo": false}}})),
         (false, json!({"type-bumps": {"docs": "small"}})),
         (false, json!({"version-files": [{"path": "VERSION"}]})),

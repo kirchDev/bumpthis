@@ -1,34 +1,58 @@
 use super::{ReleaseContext, ReleaseScheme, sealed};
 use crate::{
-    BuildChannel, Bump, MissingReleaseDate, ReleaseVersion, StableVersion, version::increment,
+    BuildChannel, Bump, CandidateChannel, Diagnostic, MissingReleaseDate, StableVersion,
+    version::increment,
 };
+use std::borrow::Cow;
 
 pub(super) struct Sequential;
 impl sealed::Sealed for Sequential {}
 
 impl ReleaseScheme for Sequential {
     fn parse_stable(&self, text: &str) -> Option<StableVersion> {
-        StableVersion::parse_sequential(text)
+        (!text.is_empty()
+            && text.bytes().all(|b| b.is_ascii_digit())
+            && (text == "0" || !text.starts_with('0')))
+        .then(|| StableVersion(text.to_owned()))
     }
 
-    fn parse_release(&self, text: &str) -> Option<ReleaseVersion> {
-        self.parse_stable(text).map(ReleaseVersion::from)
+    fn default_initial(&self) -> StableVersion {
+        StableVersion("1".into())
     }
 
-    fn default_initial(&self) -> &'static str {
-        "1"
+    fn zero(&self) -> StableVersion {
+        StableVersion("0".into())
     }
 
-    fn unreleased_version(&self) -> &'static str {
-        "0"
+    fn stable_example(&self) -> &'static str {
+        "2"
     }
 
-    fn supports_prerelease(&self, _channel: &BuildChannel) -> bool {
-        false
+    fn prerelease_tag<'a>(&self, _text: &'a str) -> Option<Cow<'a, str>> {
+        None
     }
 
-    fn explains_incompatible_tags(&self) -> bool {
+    fn candidate_parts<'a>(
+        &self,
+        _text: &'a str,
+    ) -> Option<(StableVersion, CandidateChannel, &'a str)> {
+        None
+    }
+
+    fn ignored_tag(&self, _text: &str) -> bool {
         true
+    }
+
+    fn validate_prerelease(
+        &self,
+        _channel: &BuildChannel,
+        _base: Option<&StableVersion>,
+    ) -> Result<(), Diagnostic> {
+        Err(Diagnostic::new(
+            "release.invalid_channel",
+            "The sequential version scheme does not support prereleases.",
+            "Remove --prerelease or the configured prerelease instruction, or choose a version scheme that supports this channel.",
+        ))
     }
 
     fn next_release(
@@ -39,7 +63,7 @@ impl ReleaseScheme for Sequential {
         _context: ReleaseContext<'_>,
     ) -> Result<Option<StableVersion>, MissingReleaseDate> {
         Ok((bump != Bump::None).then(|| match baseline {
-            Some(version) => self.parse_stable(&increment(version.as_str())).unwrap(),
+            Some(version) => StableVersion(increment(version.as_str())),
             None => initial.clone(),
         }))
     }

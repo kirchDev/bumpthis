@@ -78,6 +78,7 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         }
     }
     let (format, component) = args.select(&preview.config, "doctor")?;
+    let scheme = crate::repository::version_scheme(&preview.config, component);
     let mut formats = preview
         .config
         .components
@@ -94,6 +95,8 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
                 .version_text(&tag)
                 .is_some_and(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
         if !major_alias
+            && !(scheme == bumpthis_core::VersionScheme::Pep440
+                && format.version_text(&tag).is_some())
             && !formats.iter().any(|f| f.version(&tag).is_some())
             && let Some(finding) = format.unexpected_tag(&tag)
         {
@@ -126,6 +129,9 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         &Default::default(),
     ) {
         Ok(prediction) => {
+            report
+                .findings
+                .extend(prediction.state.ignored_tags.iter().cloned());
             if let Err(finding) = prediction.check_line(line.as_ref()) {
                 report.findings.push(finding);
             }
