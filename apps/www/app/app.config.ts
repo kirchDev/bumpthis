@@ -77,6 +77,11 @@ export default defineAppConfig({
             os: ['linux', 'macos'],
             command: `curl -fsSL https://raw.githubusercontent.com/${repo}/main/install.sh | sh`
           },
+          {
+            label: 'Homebrew',
+            os: ['linux', 'macos'],
+            command: 'brew install kirchdev/tap/bumpthis'
+          },
           { label: 'npm', os: ['windows'], command: 'npm install -g bumpthis' },
           { label: 'Cargo', command: 'cargo install --locked bumpthis' },
           {
