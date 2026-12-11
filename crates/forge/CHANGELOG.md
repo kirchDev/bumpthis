@@ -1,3 +1,13 @@
+# 0.6.0 (2026-12-11)
+
+## Features
+
+- **core:** add the pep440 release scheme ([edfb4ee](https://github.com/kirchdev/bumpthis/commit/edfb4eebf19c65576c5466e55da3a9fa9fc4f3c3))
+
+## Bug fixes
+
+- **forge:** wait for newly created release tags ([ca86db0](https://github.com/kirchdev/bumpthis/commit/ca86db00a740270012fe88b974b9c090e1f2bb20))
+
 # 0.5.0 (2026-12-08)
 
 ## Features

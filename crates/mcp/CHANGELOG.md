@@ -1,3 +1,9 @@
+# 0.6.0 (2026-12-11)
+
+## Features
+
+- **cli:** render release versions for platform targets ([0a4b4e7](https://github.com/kirchdev/bumpthis/commit/0a4b4e70c3df6e223934b0857ed3bfc9d0e5a4b0))
+
 # 0.5.0 (2026-12-08)
 
 ## Features

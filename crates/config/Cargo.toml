@@ -1,6 +1,6 @@
 [package]
 name = "bumpthis-config"
-version = "0.5.0"
+version = "0.6.0"
 description = "Loads the bumpthis configuration."
 license = "MIT"
 publish = ["crates-io"]
@@ -26,8 +26,8 @@ wasmi = { version = "2.0.5", default-features = false, features = [
   "deterministic"
 ] }
 globset = "0.4"
-bumpthis-core = { path = "../core", version = "0.5.0" }
-bumpthis-git = { path = "../git", version = "0.5.0" }
+bumpthis-core = { path = "../core", version = "0.6.0" }
+bumpthis-git = { path = "../git", version = "0.6.0" }
 md-5 = "0.11"
 sha2 = "0.11"
 jiff = { version = "1.1", default-features = false, features = ["alloc"] }
@@ -49,7 +49,7 @@ yaml-edit = "0.3.6"
 [dev-dependencies]
 tempfile = "3"
 wat = "1"
-bumpthis-core = { path = "../core", version = "0.5.0", features = [
+bumpthis-core = { path = "../core", version = "0.6.0", features = [
   "config-schema"
 ] }
 schemars = "1"

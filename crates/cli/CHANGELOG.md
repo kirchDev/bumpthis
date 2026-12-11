@@ -1,3 +1,20 @@
+# 0.6.0 (2026-12-11)
+
+## Features
+
+- introduce the bumpthis! brand identity ([21648e1](https://github.com/kirchdev/bumpthis/commit/21648e134cdf3a7cf3f073ba83a58beec4ffba28))
+- **cli:** add Homebrew installation ([9a06b03](https://github.com/kirchdev/bumpthis/commit/9a06b03420e5fb386601510f602921223b176203))
+- **core:** add the pep440 release scheme ([edfb4ee](https://github.com/kirchdev/bumpthis/commit/edfb4eebf19c65576c5466e55da3a9fa9fc4f3c3))
+- **core:** add the four-part version scheme ([6492834](https://github.com/kirchdev/bumpthis/commit/6492834dcf8e61cfcc7854130b5b9b32235115a7))
+- **core:** add sequential release versions ([8aed676](https://github.com/kirchdev/bumpthis/commit/8aed67671a9f63ed8e22c0b567478f98e308f87f))
+- **cli:** render release versions for platform targets ([0a4b4e7](https://github.com/kirchdev/bumpthis/commit/0a4b4e70c3df6e223934b0857ed3bfc9d0e5a4b0))
+- **cli:** support configurable CalVer patterns ([00cda79](https://github.com/kirchdev/bumpthis/commit/00cda79e9a25c2b95d6ec63e34f577ef41f095c2))
+- **cli:** add version targets for eight ecosystems ([6956235](https://github.com/kirchdev/bumpthis/commit/6956235d4b1400cc4f4cbdc9ad8b65f437ca3d60))
+
+## Bug fixes
+
+- **cli:** avoid executable file races in Homebrew tests ([966b123](https://github.com/kirchdev/bumpthis/commit/966b123dcc080b36ca705eb567394af0de5a721c))
+
 # 0.5.0 (2026-12-08)
 
 ## Features
