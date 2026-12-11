@@ -1,8 +1,21 @@
 # Security Policy
 
+## Supported Versions
+
+bumpthis follows [Semantic Versioning](https://semver.org/), with its crates on one shared version line. Security fixes are applied to the latest minor release of each currently-supported major branch.
+
+While bumpthis is pre-1.0, only the **latest `0.x` release** receives security updates. Breaking changes may ship in minor versions per SemVer's `0.x` exception — please pin the version you install or depend on.
+
+|        Version         | Supported |
+| :--------------------: | :-------: |
+|     `0.x` (latest)     |    ✅     |
+| `< 0.x` (older minors) |    ❌     |
+
+Once `1.0.0` is released, this table will be updated to reflect the supported major lines.
+
 ## Scope
 
-bumpthis is a command-line tool and MCP server that reads a Git repository and predicts its next release version. Its own release tooling is not published yet; until the first release, the supported version is the **tip of `main`**. Once releases exist, the latest release is supported.
+bumpthis is a command-line tool and MCP server that reads a Git repository and predicts its next release version.
 
 ## Reporting a Vulnerability
 
@@ -24,6 +37,7 @@ Please include:
 
 - A description of the vulnerability and its impact.
 - Steps to reproduce.
+- The affected version(s).
 - Any suggested fix, if you have one.
 
 ### What to expect

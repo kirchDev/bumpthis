@@ -5,6 +5,7 @@ description = "GitHub, GitLab, Bitbucket Cloud, Forgejo and Gitea release forge 
 license = "MIT"
 publish = ["crates-io"]
 edition.workspace = true
+homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
