@@ -17,9 +17,9 @@
     "vue-sonner": "2.0.9"
   },
   "devDependencies": {
-    "@iconify-json/vscode-icons": "^1.2.104",
+    "@iconify-json/vscode-icons": "^1.2.105",
     "ultrahtml": "1.7.0",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.172.0"
   },
   "engines": {
     "node": ">=24"
