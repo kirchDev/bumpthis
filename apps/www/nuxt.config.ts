@@ -41,9 +41,6 @@ for (const folder of [
     }
   }
 }
-const routes = ['/llms.txt', '/llms-full.txt', '/rss.xml'];
-// The crawler does not open the version switcher.
-if (source === 'releases') routes.push('/main');
 
 const playgroundEngine = await WebAssembly.compile(
   readFileSync(new URL('../../dist/playground/bumpthis.wasm', import.meta.url))
@@ -94,8 +91,7 @@ export default defineNuxtConfig({
     hooks: prerenderAnchors(),
     prerender: {
       concurrency: 4,
-      failOnError: true,
-      routes
+      failOnError: true
     }
   }
 });
