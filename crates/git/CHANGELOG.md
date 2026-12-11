@@ -1,3 +1,12 @@
+# 0.6.0 (2026-12-11)
+
+## Features
+
+- **core:** add the pep440 release scheme ([edfb4ee](https://github.com/kirchdev/bumpthis/commit/edfb4eebf19c65576c5466e55da3a9fa9fc4f3c3))
+- **core:** add the four-part version scheme ([6492834](https://github.com/kirchdev/bumpthis/commit/6492834dcf8e61cfcc7854130b5b9b32235115a7))
+- **core:** add sequential release versions ([8aed676](https://github.com/kirchdev/bumpthis/commit/8aed67671a9f63ed8e22c0b567478f98e308f87f))
+- **cli:** support configurable CalVer patterns ([00cda79](https://github.com/kirchdev/bumpthis/commit/00cda79e9a25c2b95d6ec63e34f577ef41f095c2))
+
 # 0.5.0 (2026-12-08)
 
 ## Features

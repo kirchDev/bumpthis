@@ -1,6 +1,6 @@
 [package]
 name = "bumpthis-mcp"
-version = "0.5.0"
+version = "0.6.0"
 description = "MCP server exposing bumpthis to agents."
 license = "MIT"
 publish = ["crates-io"]
@@ -9,7 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
-bumpthis-core = { path = "../core", version = "0.5.0" }
+bumpthis-core = { path = "../core", version = "0.6.0" }
 serde_json = "1"
 
 [lints]

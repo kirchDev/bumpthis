@@ -1,3 +1,11 @@
+# 0.6.0 (2026-12-11)
+
+## Features
+
+- **playground:** run the playground on bumpthis.dev ([8203d5e](https://github.com/kirchdev/bumpthis/commit/8203d5e1afcd18fc4e61eee694580f78da8d4e81))
+- **core:** add the pep440 release scheme ([edfb4ee](https://github.com/kirchdev/bumpthis/commit/edfb4eebf19c65576c5466e55da3a9fa9fc4f3c3))
+- **playground:** preview version schemes and targets ([7099ccf](https://github.com/kirchdev/bumpthis/commit/7099ccf94eb81912f963353e6a979c387a5aea91))
+
 # 0.5.0 (2026-12-08)
 
 ## Features
