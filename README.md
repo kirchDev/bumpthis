@@ -30,7 +30,7 @@ That's it. bumpthis reads your Conventional Commits and tags, predicts the next 
 ## 📦 Install & run
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kirchDev/bumpthis/dev/install.sh | sh   # Linux, macOS
+curl -fsSL https://raw.githubusercontent.com/kirchDev/bumpthis/main/install.sh | sh   # Linux, macOS
 brew install kirchdev/tap/bumpthis
 npm install -g bumpthis
 cargo install --locked bumpthis
