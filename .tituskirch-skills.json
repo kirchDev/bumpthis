@@ -37,7 +37,8 @@
   },
   "docs": {
     "preset": "package",
-    "render": "duxt"
+    "render": "duxt",
+    "url": "https://bumpthis.dev"
   },
   "work": {
     "tracker": "github",
