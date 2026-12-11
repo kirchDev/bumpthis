@@ -42,7 +42,7 @@ Use `b!` for the mark and `bumpthis!` for the wordmark in plain text. The exclam
 
 `bumpthis --version` and `-V` show the bold wordmark with an emerald bang on a color terminal and print plain `bumpthis <version>` when stdout is redirected, `NO_COLOR` is nonempty, `TERM=dumb`, or `CLICOLOR=0`.
 
-Use `wordmark.svg` for the full name and `mark.svg` for the compact mark. Both have a `-dark.svg` variant. The favicon follows the color scheme, and `favicon-small.svg` is tuned for 16 px. The [brand directory](docs/_assets/brand/) contains the artwork and [theme.json](docs/_assets/brand/theme.json). When updating the artwork, copy the favicon and both wordmarks to `apps/www/public/` for the [docs site](docs/8.contributing/8.website.md).
+Use `wordmark.svg` for the full name and `mark.svg` for the compact mark. Both have a `-dark.svg` variant. The favicon follows the color scheme, and `favicon-small.svg` is tuned for 16 px. The [brand directory](docs/_assets/brand/) contains the artwork and [theme.json](docs/_assets/brand/theme.json). The [branding page](docs/8.contributing/9.branding.md) lists every asset and where it is used. When updating the artwork, copy the favicon and both wordmarks to `apps/www/public/` for the [docs site](docs/8.contributing/8.website.md).
 
 ## Branching & PRs
 
