@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@internationalized/date": "3.12.4",
-    "@kirchdev/duxt": "0.17.1",
+    "@kirchdev/duxt": "0.18.0",
     "nuxt": "^4.6.4",
     "reka-ui": "2.12.0",
     "vue-sonner": "2.0.9"
