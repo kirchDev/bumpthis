@@ -14,7 +14,7 @@
     "rust",
     "semver"
   ],
-  "homepage": "https://github.com/kirchDev/bumpthis#readme",
+  "homepage": "https://bumpthis.dev",
   "bugs": {
     "url": "https://github.com/kirchDev/bumpthis/issues"
   },

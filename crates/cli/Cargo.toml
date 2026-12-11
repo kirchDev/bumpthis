@@ -8,6 +8,7 @@ readme = "../../README.md"
 # Integration tests use fixtures from the repository checkout.
 exclude = ["/tests"]
 edition.workspace = true
+homepage.workspace = true
 repository.workspace = true
 
 [[bin]]

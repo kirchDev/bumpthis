@@ -5,6 +5,7 @@ description = "Commit parsing, bump rules and changelog rendering for bumpthis, 
 license = "MIT"
 publish = ["crates-io"]
 edition.workspace = true
+homepage.workspace = true
 repository.workspace = true
 
 [lints]
