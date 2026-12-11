@@ -15,7 +15,7 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 - **Write each member’s `version` and `license = "MIT"` as literals.** Give each path dependency between members a `version` so bumpthis can update its requirement.
 - **Add a new crate to `bumpthis.toml`** with a component rooted at its crate directory and membership in the `workspace` version family. Changed crates and their dependents release at the next shared version, the others keep theirs. The CLI uses `v{version}` and the other members use `{component}-v{version}`.
 - **Leave versions, Cargo.lock release edits and dated changelog sections to the managed release PR.** On a push to `main`, the local Action uses a CLI built from the checkout to open or refresh the managed PR. Review the verified Release App commit and required checks before merging.
-- **Merging the managed release PR publishes.** There is no second approval; the `release` environment only restricts the publish job to `main`. The merge builds the archives and checksums. The CLI attaches them through its artifact policy and the successful release result supplies the CLI tag for the image. See CONTRIBUTING.md for setup, rehearsal and retries.
+- **Merging the managed release PR publishes.** There is no second approval; the `release` environment only restricts the publish job to `main`. The merge builds the archives and checksums. The CLI attaches them through its artifact policy and the successful release result supplies the CLI tag for the image. See `docs/8.contributing/5.cut-a-release.md` for rehearsal and retries, and `docs/8.contributing/6.registry-access.md` for registry setup.
 - **The toolchain is pinned in `rust-toolchain.toml`**; raise it there, not in CI. Edition 2024.
 
 ## Meta layer
