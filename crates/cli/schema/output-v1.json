@@ -405,6 +405,10 @@
         "currentVersion": {
           "type": "string"
         },
+        "ignoredTags": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/diagnostic" }
+        },
         "overrides": {
           "type": "array",
           "items": { "type": "string" }

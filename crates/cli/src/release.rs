@@ -100,7 +100,8 @@ fn section_header<'a>(
     if !names.iter().any(|n| n == name) {
         return None;
     }
-    let version = ReleaseVersion::parse(version)?;
+    let scheme = config.release_scheme(config.components.get(name));
+    let version = ReleaseVersion::parse_for_scheme(version, scheme)?;
     let date = bumpthis_config::changelog::read_date(date, config.changelog_date_format(name))?;
     date.parse::<UtcDate>().ok()?;
     Some((name, version, date))
@@ -189,11 +190,6 @@ fn sections(
     Ok(sections)
 }
 
-fn major(version: &bumpthis_git::StableVersion) -> &str {
-    let (major, _) = version.as_str().split_once('.').expect("stable version");
-    major
-}
-
 #[derive(Eq, PartialEq)]
 struct Publication {
     attachments: Vec<String>,
@@ -205,6 +201,7 @@ struct Publication {
     body: String,
     latest: Option<bool>,
     section: Section,
+    version_targets: Vec<bumpthis_core::TargetVersion>,
 }
 
 impl Publication {
@@ -278,23 +275,49 @@ fn publications(
             "Merged version file '{path}' disagrees with the dated release notes."
         )));
     }
-    let mut targets = BTreeMap::new();
+    let mut targets = crate::version_targets::ManifestVersions::default();
     let mut releases = Vec::new();
     let mut packages = BTreeMap::new();
     for (name, section) in sections {
+        let version_targets = bumpthis_config::version_targets::assess(
+            root,
+            snapshot.commit.as_str(),
+            &config,
+            &name,
+            &section.version,
+            false,
+        )?;
+        bumpthis_config::version_targets::require_valid(&version_targets)?;
         let component = config.components.get(&name);
+        let scheme = crate::repository::version_scheme(&config, component);
+        let implementation = config.release_scheme(component);
         let template = component.map_or(&config.tag_template, |c| &c.tag_template);
         let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
-        let stable = bumpthis_git::StableVersion::parse(section.version.as_str());
+        let stable = implementation.parse_stable(section.version.as_str());
+        if stable.is_none()
+            && implementation
+                .candidate_parts(section.version.as_str())
+                .is_none()
+        {
+            return Err(invalid(format!(
+                "Release version {} for '{name}' is outside the {} scheme.",
+                section.version,
+                scheme.as_str(),
+            )));
+        }
         let newer = match &stable {
-            Some(version) => bumpthis_git::newer_releases(root, &format, version)?,
+            Some(version) => {
+                bumpthis_git::newer_releases_for_scheme(root, &format, version, scheme)?
+            }
             None => Vec::new(),
         };
         let major_tag = if component.map_or(config.major_tag, |c| c.major_tag)
             && let Some(stable) = &stable
-            && !newer.iter().any(|other| major(other) == major(stable))
-        {
-            let major = major(stable);
+            && implementation.major_identifier(stable) != stable.as_str()
+            && !newer.iter().any(|other| {
+                implementation.major_identifier(other) == implementation.major_identifier(stable)
+            }) {
+            let major = implementation.major_identifier(stable);
             let alias = format.tag(major);
             for (other, settings) in &config.components {
                 if other == &name {
@@ -303,7 +326,11 @@ fn publications(
                 let other_format =
                     TagFormat::for_component(Some(other), Some(&settings.tag_template))?;
                 if let Some(text) = other_format.version_text(&alias)
-                    && (ReleaseVersion::parse(text).is_some()
+                    && (ReleaseVersion::parse_for_scheme(
+                        text,
+                        config.release_scheme(Some(settings)),
+                    )
+                    .is_some()
                         || (settings.major_tag
                             && !text.is_empty()
                             && text.bytes().all(|b| b.is_ascii_digit())))
@@ -332,11 +359,12 @@ fn publications(
         let mut body = section.body(custom_layout).to_owned();
         let line = section.version.candidate_base().or_else(|| stable.clone());
         if let Some(version) = &line
-            && let Some(previous) = bumpthis_git::previous_release_tag(
+            && let Some(previous) = bumpthis_git::previous_release_tag_for_scheme(
                 root,
                 snapshot.parent.as_str(),
                 &format,
                 version,
+                scheme,
             )?
             && let Some(url) = client.compare_url(&Tag::new(&previous).map_err(forge_error)?, &tag)
         {
@@ -362,7 +390,12 @@ fn publications(
             );
         }
         for manifest in manifests {
-            targets.insert(manifest, section.version.clone());
+            let platform = bumpthis_config::version_targets::manifest_target_at(
+                root,
+                snapshot.commit.as_str(),
+                &manifest,
+            )?;
+            targets.insert(manifest, platform, &section.version, &version_targets)?;
         }
         releases.push(Publication {
             attachments: config.attachments.get(&name).cloned().unwrap_or_default(),
@@ -374,14 +407,27 @@ fn publications(
             body,
             latest,
             section,
+            version_targets,
         });
     }
     let formats = targets
+        .versions
         .keys()
         .filter_map(|path| path.rsplit('/').next())
         .collect();
     let sources = manifest_sources(root, snapshot.commit.as_str(), &formats)?;
-    version_files::verify_versions(&sources, &targets)?;
+    let discrepancies = version_files::plan_target_versions(
+        &sources,
+        &targets.versions,
+        None,
+        &BTreeMap::new(),
+        &targets.python,
+    )?;
+    if let Some(path) = discrepancies.keys().next() {
+        return Err(invalid(format!(
+            "Merged manifest '{path}' disagrees with the dated release notes."
+        )));
+    }
     let packages = registry::plan(
         root,
         snapshot.commit.as_str(),
@@ -459,10 +505,18 @@ fn publish(
         let releases: Vec<_> = release.releases.iter().map(|p| serde_json::json!({
             "component": p.name, "version": p.section.version.as_str(), "tag": p.tag.as_str()
         })).collect();
-        let document = crate::output::success_document(
-            "release",
-            serde_json::json!({"number":release.number,"commit":commit,"tags":tags,"releases":releases,"notifications":notifications}),
-        );
+        let mut data = serde_json::json!({
+            "number": release.number, "commit": commit, "tags": tags, "releases": releases, "notifications": notifications,
+        });
+        let version_targets: Vec<_> = release
+            .releases
+            .iter()
+            .flat_map(|p| &p.version_targets)
+            .collect();
+        if !version_targets.is_empty() {
+            data["versionTargets"] = serde_json::json!(version_targets);
+        }
+        let document = crate::output::success_document("release", data);
         if let Some(provider) = runner {
             provider.release_result(&document)?;
         }

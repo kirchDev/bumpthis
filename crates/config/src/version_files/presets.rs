@@ -57,8 +57,15 @@ pub(crate) fn file(path: String, updater: Updater, key: Option<&str>) -> Version
 
 pub(crate) fn manifest(path: &str) -> Option<VersionFile> {
     let name = path.rsplit('/').next()?;
+    if name == "pom.xml" {
+        return Some(file(
+            path.to_owned(),
+            Xml,
+            Some("/*[local-name()='project']/*[local-name()='version']"),
+        ));
+    }
     [
-        "php", "maven", "helm", "dart", "r", "elixir", "bazel", "ocaml", "sfdx", "expo",
+        "php", "helm", "dart", "r", "elixir", "bazel", "ocaml", "sfdx", "expo",
     ]
     .into_iter()
     .flat_map(patterns)

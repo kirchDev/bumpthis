@@ -5,6 +5,7 @@ description = "Reads commits and tags from a Git repository for bumpthis."
 license = "MIT"
 publish = ["crates-io"]
 edition.workspace = true
+homepage.workspace = true
 repository.workspace = true
 
 [dev-dependencies]

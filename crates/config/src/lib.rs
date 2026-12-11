@@ -10,6 +10,7 @@ pub mod init;
 pub mod plugins;
 mod settings;
 pub mod version_files;
+pub mod version_targets;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -117,6 +118,8 @@ fn parse(root: &Path, revision: Option<&str>, files: &Files) -> Result<Config, D
         _ => unreachable!("only native config names are requested"),
     };
     let mut config = settings.resolve().map_err(|e| e.at(file()))?;
+    version_files::validate_schemes(root, revision, &config)?;
+    version_files::validate_scheme_updaters(&config, root, revision).map_err(|e| e.at(file()))?;
     config.commit_rules = commit_rules::CommitRules::select(&config.plugins, root, revision)?;
     Ok(config)
 }

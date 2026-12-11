@@ -1,0 +1,28 @@
+{
+  "name": "bumpthis-www",
+  "private": true,
+  "description": "Documentation for bumpthis, rendered with duxt.",
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --dir ../.. build:playground && nuxt dev",
+    "generate": "pnpm --dir ../.. build:playground && nuxt generate",
+    "preview": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@internationalized/date": "3.12.4",
+    "@kirchdev/duxt": "0.17.1",
+    "nuxt": "^4.6.4",
+    "reka-ui": "2.12.0",
+    "vue-sonner": "2.0.9"
+  },
+  "devDependencies": {
+    "@iconify-json/vscode-icons": "^1.2.104",
+    "ultrahtml": "1.7.0",
+    "wrangler": "^4.171.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@12.26.0"
+}

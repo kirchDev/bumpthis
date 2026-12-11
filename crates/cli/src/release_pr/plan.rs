@@ -2,6 +2,7 @@ use crate::prediction::{BuildArgs, Prediction, component_predictions};
 use bumpthis_config::{Config, version_files};
 use bumpthis_core::{
     BuildChannel, CandidateChannel, Diagnostic, ReleaseVersion, StableVersion, UtcDate,
+    VersionScheme,
 };
 use bumpthis_forge::ReleaseSnapshot;
 use bumpthis_git::{RootFile, manifest_sources, read_root_files};
@@ -80,36 +81,63 @@ pub(crate) struct Plan {
     pub predictions: BTreeMap<String, Prediction>,
 }
 
-fn apply_release_as(config: &mut Config, requested: &StableVersion) {
-    // The highest override wins, including any component or inherited configuration.
-    let select = |configured: Option<&StableVersion>| {
-        Some(
-            configured
-                .filter(|version| version.precedence(requested).is_gt())
-                .unwrap_or(requested)
-                .clone(),
+fn parse_release_as(requested: &str, scheme: VersionScheme) -> Result<StableVersion, Diagnostic> {
+    let implementation = scheme.implementation();
+    implementation.parse_stable(requested).ok_or_else(|| {
+        Diagnostic::new(
+            "release.invalid_override",
+            format!("Release-As requires a stable {} version.", scheme.as_str()),
+            format!(
+                "Use a stable version such as {}.",
+                implementation.stable_example()
+            ),
         )
-    };
+    })
+}
+
+fn apply_release_as(config: &mut Config, requested: &str) -> Result<(), Diagnostic> {
+    // The highest override wins, including any component or inherited configuration.
+    let select =
+        |configured: Option<&StableVersion>, scheme: VersionScheme| -> Result<_, Diagnostic> {
+            let version = parse_release_as(requested, scheme)?;
+            Ok(Some(
+                configured
+                    .filter(|configured| {
+                        scheme
+                            .implementation()
+                            .compare(configured, &version)
+                            .is_gt()
+                    })
+                    .cloned()
+                    .unwrap_or(version),
+            ))
+        };
     for component in config.components.values_mut() {
-        component.release_as = select(component.release_as.as_ref().or(config.release_as.as_ref()));
+        component.release_as = select(
+            component.release_as.as_ref().or(config.release_as.as_ref()),
+            component.version_scheme,
+        )?;
     }
-    config.release_as = select(config.release_as.as_ref());
+    if config.components.is_empty() {
+        config.release_as = select(config.release_as.as_ref(), config.version_scheme)?;
+    }
+    Ok(())
 }
 
 pub(super) fn validate_release_as(
     snapshot: &ReleaseSnapshot,
     config: &Config,
     branch: &str,
-    requested: &StableVersion,
-) -> Result<(), Diagnostic> {
+    requested: &str,
+) -> Result<StableVersion, Diagnostic> {
     let mut trial = config.clone();
-    apply_release_as(&mut trial, requested);
+    apply_release_as(&mut trial, requested)?;
     let line = trial.branch_line(branch)?;
     let (predictions, _) =
         component_predictions(snapshot.path(), &trial, line, None, &BuildArgs::default())?;
     for (name, prediction) in predictions {
         prediction.check_line(line)?;
-        if prediction.version.as_ref() != Some(requested) {
+        if prediction.version.as_ref() != Some(&parse_release_as(requested, prediction.scheme)?) {
             let selected = prediction
                 .version
                 .as_ref()
@@ -121,7 +149,12 @@ pub(super) fn validate_release_as(
             ));
         }
     }
-    Ok(())
+    let scheme = config
+        .components
+        .values()
+        .next()
+        .map_or(config.version_scheme, |c| c.version_scheme);
+    parse_release_as(requested, scheme)
 }
 
 impl Plan {
@@ -129,10 +162,10 @@ impl Plan {
         snapshot: &ReleaseSnapshot,
         mut config: Config,
         branch: &str,
-        date: &str,
+        date: Option<&str>,
         channel: Option<&CandidateChannel>,
         commands: &super::commands::Commands,
-        preview: Option<&mut crate::dry_run::Plan>,
+        mut preview: Option<&mut crate::dry_run::Plan>,
     ) -> Result<Option<Self>, Diagnostic> {
         let root = snapshot.path();
         let target = snapshot.target.as_str();
@@ -143,20 +176,23 @@ impl Plan {
             instructions.channel.as_ref().or(channel)
         };
         if let Some(version) = &instructions.version {
-            apply_release_as(&mut config, version);
+            apply_release_as(&mut config, version.as_str())?;
         }
         let line = config.branch_line(branch)?;
         let build = BuildArgs {
             check_api: true,
-            date: Some(date.parse::<UtcDate>().map_err(|why| {
+            date: date.map(str::parse::<UtcDate>).transpose().map_err(|why| {
                 Diagnostic::new("release.invalid_date", why, "Supply --date YYYY-MM-DD.")
-            })?),
+            })?,
             prerelease: channel.cloned().map(BuildChannel::Candidate),
         };
         let files = destinations(&config)?;
         let (mut predictions, _) =
             crate::prediction::component_inputs(root, &config, line, &build)?;
         for (name, prediction) in &predictions {
+            prediction
+                .ignored_tag_warnings()
+                .for_each(crate::lint::print_warning);
             require_published_changeset_release(
                 root,
                 target,
@@ -166,7 +202,7 @@ impl Plan {
                 prediction,
             )?;
         }
-        if let Some(plan) = preview {
+        if let Some(plan) = preview.as_deref_mut() {
             use crate::dry_run::State;
             let mut needs_checker = false;
             for (name, prediction) in &predictions {
@@ -275,6 +311,28 @@ impl Plan {
         for name in published {
             predictions.remove(&name);
         }
+        let mut blockers = Vec::new();
+        for (name, prediction) in &mut predictions {
+            prediction.version_targets =
+                crate::version_targets::assess_prediction(root, &config, name, prediction)?;
+            blockers.extend(
+                prediction
+                    .version_targets
+                    .iter()
+                    .filter_map(|target| target.blocker.clone()),
+            );
+        }
+        if let Some(preview) = preview {
+            for prediction in predictions.values() {
+                preview.version_targets(&prediction.version_targets);
+            }
+            if !blockers.is_empty() {
+                return Ok(None);
+            }
+        }
+        if let Some(blocker) = blockers.into_iter().next() {
+            return Err(blocker);
+        }
         Ok(Some(Self {
             config,
             predictions,
@@ -321,10 +379,12 @@ pub(super) fn edits(
         let Some(text) = prediction.version_text() else {
             continue;
         };
-        let version = ReleaseVersion::parse(text).expect("stable or numbered candidate");
+        let version = ReleaseVersion::parse_for_scheme(text, prediction.release_scheme())
+            .expect("stable or numbered candidate");
         let path = &files[&name];
         versions.insert(name.clone(), version.clone());
-        let date = prediction.note_date.as_deref().unwrap_or(date);
+        let date =
+            bumpthis_config::changelog::format_date(date, config.changelog_date_format(&name))?;
         let heading = if config.changelog_aggregation.is_some() && name != "." {
             format!("{name} {version} ({date})")
         } else {
@@ -348,7 +408,11 @@ pub(super) fn edits(
         if let Some(api) = &prediction.api_evidence {
             section.push_str(&format!("\n{api}\n"));
         }
-        pull_notes.push(pull_section(&config, &name, &section));
+        let mut pull = pull_section(&config, &name, &section);
+        for target in &prediction.version_targets {
+            pull.push_str(&format!("\n- {}\n", target.summary()));
+        }
+        pull_notes.push(pull);
         notes.entry(path).or_default().push(section);
     }
     let edits = release_edits(root, target, &config, &versions, notes, Some(owners))?;
@@ -370,15 +434,15 @@ fn require_published_changeset_release(
     let Some((version, line)) = latest_heading(root, revision, path, config, name)? else {
         return Ok(());
     };
-    let Some(stable) = StableVersion::parse(version.as_str()) else {
+    let Some(stable) = prediction.release_scheme().parse_stable(version.as_str()) else {
         return Ok(());
     };
-    if prediction
-        .state
-        .last_release
-        .as_ref()
-        .is_some_and(|last| !stable.precedence(&last.version).is_gt())
-    {
+    if prediction.state.last_release.as_ref().is_some_and(|last| {
+        !prediction
+            .release_scheme()
+            .compare(&stable, &last.version)
+            .is_gt()
+    }) {
         return Ok(());
     }
     // A squash can replace the managed commit message. The dated heading and
@@ -443,7 +507,9 @@ fn latest_section(
         } else {
             Some(label)
         };
-        let Some(version) = label.and_then(ReleaseVersion::parse) else {
+        let scheme = config.release_scheme(config.components.get(name));
+        let Some(version) = label.and_then(|text| ReleaseVersion::parse_for_scheme(text, scheme))
+        else {
             continue;
         };
         if bumpthis_config::changelog::read_date(date, config.changelog_date_format(name)).is_none()
@@ -471,19 +537,24 @@ fn require_stable_request(
     prediction: &crate::prediction::Prediction,
 ) -> Result<(), Diagnostic> {
     let current = prediction.baseline.as_ref();
+    let scheme = prediction.release_scheme();
     let pending = |base: &bumpthis_core::StableVersion| {
-        current.is_none_or(|version| version.precedence(base).is_lt())
+        current.is_none_or(|version| scheme.compare(version, base).is_lt())
     };
     let latest = latest_heading(root, revision, path, config, name)?;
+    let candidate_base = |text: &str| {
+        let version = scheme.prerelease_tag(text)?;
+        ReleaseVersion::parse(version.as_ref())?.candidate_base()
+    };
     if latest
-        .and_then(|(v, _)| v.candidate_base())
+        .and_then(|(v, _)| candidate_base(v.as_str()))
         .as_ref()
         .is_some_and(pending)
         || prediction
             .state
             .version_tags
             .iter()
-            .filter_map(|(v, _)| ReleaseVersion::parse(v)?.candidate_base())
+            .filter_map(|(v, _)| candidate_base(v.as_str()))
             .any(|base| pending(&base))
     {
         return Err(Diagnostic::new(
@@ -565,7 +636,11 @@ pub(crate) fn release_edits(
                     component.map(|_| name.as_str()),
                     Some(template),
                 )?;
-                if !tags.iter().any(|tag| format.version(tag).is_some()) {
+                let scheme = crate::repository::version_scheme(config, component);
+                if !tags
+                    .iter()
+                    .any(|tag| format.version_for_scheme(tag, scheme).is_some())
+                {
                     pending = true;
                     break;
                 }
@@ -594,25 +669,37 @@ pub(crate) fn version_edits(
     owners: Option<&[String]>,
     published_npm: &BTreeMap<std::path::PathBuf, ReleaseVersion>,
 ) -> Result<(Files, Files), Diagnostic> {
-    let mut versions = BTreeMap::new();
-    for (name, version) in component_versions {
-        for manifest in version_files::release_manifests(root, target, config, name)? {
-            versions.insert(manifest, version.clone());
-        }
-    }
     if component_versions.is_empty() {
         return Ok((BTreeMap::new(), BTreeMap::new()));
     }
-    let formats = versions
+    let targets =
+        crate::version_targets::assess_all(root, target, config, component_versions, true)?;
+    bumpthis_config::version_targets::require_valid(&targets)?;
+    let mut manifests = crate::version_targets::ManifestVersions::default();
+    for (name, version) in component_versions {
+        let details = targets
+            .iter()
+            .filter(|v| v.component == *name)
+            .cloned()
+            .collect::<Vec<_>>();
+        for manifest in version_files::release_manifests(root, target, config, name)? {
+            let platform =
+                bumpthis_config::version_targets::manifest_target_at(root, target, &manifest)?;
+            manifests.insert(manifest, platform, version, &details)?;
+        }
+    }
+    let formats = manifests
+        .versions
         .keys()
         .filter_map(|path| path.rsplit('/').next())
         .collect();
     let mut sources = manifest_sources(root, target, &formats)?;
-    let mut edits = version_files::plan_versions_with_published_npm(
+    let mut edits = version_files::plan_target_versions(
         &sources,
-        &versions,
+        &manifests.versions,
         owners,
         published_npm,
+        &manifests.python,
     )?;
     version_files::plan_release_version_files(
         root,
@@ -623,6 +710,6 @@ pub(crate) fn version_edits(
         &mut sources,
         &mut edits,
     )?;
-    version_files::plan_lockfiles(root, target, &versions, &mut sources, &mut edits)?;
+    version_files::plan_lockfiles(root, target, &manifests.versions, &mut sources, &mut edits)?;
     Ok((sources, edits))
 }

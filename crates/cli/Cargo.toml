@@ -8,11 +8,16 @@ readme = "../../README.md"
 # Integration tests use fixtures from the repository checkout.
 exclude = ["/tests"]
 edition.workspace = true
+homepage.workspace = true
 repository.workspace = true
 
 [[bin]]
 name = "bumpthis"
 path = "src/main.rs"
+
+[[example]]
+name = "homebrew"
+test = true
 
 [dependencies]
 bumpthis-forge = { path = "../forge", version = "0.5.0" }
@@ -30,7 +35,10 @@ shell-words = "1.1"
 workspace = true
 
 [dev-dependencies]
+base64 = "0.22"
+hex = "0.4"
 jsonschema = { version = "0.64.1", default-features = false }
 regex = "1"
+sha2 = "0.11"
 yaml_serde = "0.10"
 wat = "1"

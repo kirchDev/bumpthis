@@ -275,6 +275,21 @@ fn matches_component_templates_and_rejects_overlapping_namespaces() {
 }
 
 #[test]
+fn calendar_tag_templates_conflict_with_other_schemes_that_can_claim_the_same_tag() {
+    use bumpthis_core::VersionScheme;
+
+    let format = TagFormat::for_component(None, Some("v{version}")).unwrap();
+    for scheme in [VersionScheme::Sequential, VersionScheme::FourPart] {
+        let configured = [
+            (format.clone(), VersionScheme::CalVer),
+            (format.clone(), scheme),
+        ];
+        let error = TagFormat::validate_scheme_namespaces(&configured).unwrap_err();
+        assert_eq!(error.code, "git.colliding_tag_namespaces");
+    }
+}
+
+#[test]
 fn keeps_merges_and_identifies_resolution_changes() {
     use bumpthis_git::CommitKind;
     for (adjust, message) in [

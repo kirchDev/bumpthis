@@ -71,6 +71,7 @@ pub(super) fn existing(
         release.repo.commit.as_str()
     };
     for item in &release.releases {
+        plan.version_targets(&item.version_targets);
         let outcome = publication(
             client,
             &release.repo,

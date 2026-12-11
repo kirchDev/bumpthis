@@ -27,7 +27,15 @@ mod candidate;
 pub use candidate::{CandidateChannel, ReleaseVersion, candidate_version, highest_candidate};
 
 mod calendar;
-pub use calendar::{BuildChannel, UtcDate, VersionScheme, snapshot};
+mod calver;
+pub use calendar::{BuildChannel, UtcDate, snapshot};
+pub use calver::CalVerPattern;
+
+mod scheme;
+pub use scheme::{Prerelease, ReleaseContext, ReleaseScheme, ReleaseVersionError, VersionScheme};
+
+mod version_targets;
+pub use version_targets::{ChannelMapping, TargetVersion, VersionTarget, next_build_number};
 
 mod version;
 pub use version::{StableVersion, VersionLine};

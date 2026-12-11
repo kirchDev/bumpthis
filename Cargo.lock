@@ -155,16 +155,19 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 name = "bumpthis"
 version = "0.5.0"
 dependencies = [
+ "base64",
  "bumpthis-config",
  "bumpthis-core",
  "bumpthis-forge",
  "bumpthis-git",
  "bumpthis-mcp",
  "clap",
+ "hex",
  "jsonschema",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "shell-words",
  "tempfile",
  "wat",
@@ -858,9 +861,9 @@ dependencies = [
 
 [[package]]
 name = "jsonc-parser"
-version = "0.34.0"
+version = "0.34.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ecded084f9b9a718d39668a42657c32253663d1f6afb3fbb9134f0305f73f48"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
 
 [[package]]
 name = "jsonschema"

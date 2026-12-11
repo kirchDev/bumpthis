@@ -21,4 +21,6 @@ Check every plugin against a configured SHA-256 before loading it. Only an expli
 
 ## Consequences
 
-The native executable carries an interpreter. The core receives plain data and the browser playground keeps its existing inputs. Projects can reproduce offline previews from a Git revision and a populated user cache.
+The native executable carries an interpreter. The core receives plain data. Projects can reproduce offline previews from a Git revision and a populated user cache.
+
+See [the documentation](/reference/plugins#webassembly-protocol-1).

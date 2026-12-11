@@ -137,13 +137,36 @@ pub fn version_drift(
                 }
                 continue;
             }
+            let mut rendered = Vec::new();
+            let component_name = component.map_or(".", |c| c.name.as_str());
+            for file in selectors {
+                let target = crate::version_targets::file_target(file).and_then(|target| {
+                    crate::version_targets::render_one(
+                        config,
+                        component_name,
+                        target,
+                        &release.version.clone().into(),
+                    )
+                });
+                if let Some(blocker) = target.as_ref().and_then(|t| t.blocker.clone()) {
+                    findings.push(blocker);
+                    continue;
+                }
+                let version = target
+                    .and_then(|t| t.version)
+                    .unwrap_or_else(|| release.version.to_string());
+                rendered.push((file, version));
+            }
             match markers::configured_replacements(
                 root,
                 &release.commit,
                 &path,
                 source,
-                selectors.iter().map(|f| (f, release.version.as_str())),
+                rendered
+                    .iter()
+                    .map(|(file, value)| (*file, value.as_str(), false)),
                 None,
+                Some(config),
             ) {
                 Ok(changes) => {
                     for (selector, span, expected) in changes {
@@ -208,21 +231,54 @@ pub fn version_drift(
     Ok(findings)
 }
 
-pub(super) fn inferred_owner<'a>(config: &'a Config, file: &Path) -> Option<&'a str> {
-    let owner = config
+pub(crate) fn inferred_owner<'a>(config: &'a Config, file: &Path) -> Option<&'a str> {
+    inferred_owner_with(config, file, |_| true)
+}
+
+pub(crate) fn inferred_owner_with<'a>(
+    config: &'a Config,
+    file: &Path,
+    qualified: impl Fn(&Component) -> bool,
+) -> Option<&'a str> {
+    let mut matches = config
         .components
         .values()
         .filter(|c| c.path == Path::new(".") || file.starts_with(&c.path))
-        .max_by_key(|c| {
-            c.path
-                .components()
-                .filter(|part| *part != std::path::Component::CurDir)
-                .count()
-        })
-        .or_else(|| {
-            (config.components.len() == 1).then(|| config.components.first_key_value().unwrap().1)
+        .map(|c| {
+            (
+                c.path
+                    .components()
+                    .filter(|part| *part != std::path::Component::CurDir)
+                    .count(),
+                c,
+            )
         });
-    owner.map(|c| c.name.as_str())
+    if let Some((depth, first)) = matches.next() {
+        let (mut depth, mut owner, mut ambiguous) =
+            (depth, qualified(first).then_some(first), false);
+        for (next_depth, next) in matches {
+            match next_depth.cmp(&depth) {
+                std::cmp::Ordering::Greater => {
+                    depth = next_depth;
+                    owner = qualified(next).then_some(next);
+                    ambiguous = false;
+                }
+                std::cmp::Ordering::Equal if qualified(next) => {
+                    ambiguous |= owner.is_some();
+                    owner = Some(next);
+                }
+                std::cmp::Ordering::Equal => {}
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        owner.filter(|_| !ambiguous).map(|c| c.name.as_str())
+    } else {
+        config
+            .components
+            .first_key_value()
+            .filter(|_| config.components.len() == 1)
+            .map(|(name, _)| name.as_str())
+    }
 }
 
 struct Difference {
@@ -296,6 +352,7 @@ fn native_difference(
         &mut edit,
         Some(&ReleaseVersion::from(expected.clone())),
         &Default::default(),
+        None,
         None,
     )
     .map_err(|why| invalid(path, why))?;
@@ -388,13 +445,8 @@ fn inherited_difference(
         source,
         replacements: vec![],
     };
-    super::toml_version(
-        &mut edit,
-        workspace,
-        "package",
-        &ReleaseVersion::from(expected.clone()),
-    )
-    .map_err(|why| invalid(&owner, why))?;
+    super::toml_version(&mut edit, workspace, "package", expected.as_str())
+        .map_err(|why| invalid(&owner, why))?;
     Ok(edit.replacements.pop().map(|(span, value)| {
         (
             owner,

@@ -65,6 +65,12 @@ fn json_data(prediction: &Prediction) -> Value {
     if !prediction.detection.is_empty() {
         data["detection"] = json!(prediction.detection);
     }
+    if !prediction.version_targets.is_empty() {
+        data["versionTargets"] = json!(prediction.version_targets);
+    }
+    if !prediction.state.ignored_tags.is_empty() {
+        data["ignoredTags"] = json!(prediction.state.ignored_tags);
+    }
     data["commits"] = Value::Array(commits);
     data["decidingCommit"] = json!(deciding_commit(prediction).map(|commit| &commit.id));
     data
@@ -84,6 +90,9 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
     }
     for note in &prediction.detection {
         println!("{note}");
+    }
+    for diagnostic in &prediction.state.ignored_tags {
+        println!("{}", diagnostic.message);
     }
     for (commit, decision) in prediction
         .state
@@ -133,5 +142,8 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
         println!("{reason}");
     }
     prediction.print_summary();
+    for target in &prediction.version_targets {
+        println!("{}", target.summary());
+    }
     Ok(())
 }

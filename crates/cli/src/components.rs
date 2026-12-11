@@ -92,6 +92,9 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         crate::output::success("components", list.json_data());
     } else {
         for (name, prediction) in list.predictions {
+            prediction
+                .ignored_tag_warnings()
+                .for_each(crate::lint::print_warning);
             let current = prediction.state.current_version();
             let bump = prediction.bump;
             match prediction.version_text() {

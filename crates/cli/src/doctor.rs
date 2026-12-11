@@ -1,24 +1,25 @@
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
-use crate::{
-    lint::print_warning,
-    repository::{RepositoryArgs, report_import},
-};
+use crate::{lint::print_warning, prediction::ForecastArgs, repository::report_import};
 use bumpthis_core::{Bump, Diagnostic, Location, Rule};
 use bumpthis_git::{TagFormat, reachable_tags};
 
-pub fn run(args: RepositoryArgs, json: bool) -> Result<ExitCode, Diagnostic> {
+pub fn run(args: ForecastArgs, json: bool) -> Result<ExitCode, Diagnostic> {
     Ok(inspect(args, true)?.print(json))
 }
 
-pub fn document(args: RepositoryArgs) -> Result<Value, Value> {
+pub fn document(args: ForecastArgs) -> Result<Value, Value> {
     inspect(args, false)
         .map(|report| report.document())
         .map_err(|error| crate::output::failure_document("doctor", &error))
 }
 
-fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic> {
+fn inspect(args: ForecastArgs, check_forge: bool) -> Result<Report, Diagnostic> {
+    let ForecastArgs {
+        repository: args,
+        build,
+    } = args;
     let mut report = Report::default();
     let preview = match bumpthis_config::load_preview_from(
         &args.path,
@@ -78,24 +79,30 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         }
     }
     let (format, component) = args.select(&preview.config, "doctor")?;
+    let scheme = crate::repository::version_scheme(&preview.config, component);
     let mut formats = preview
         .config
         .components
         .iter()
-        .map(|(name, c)| TagFormat::for_component(Some(name), Some(&c.tag_template)))
+        .map(|(name, c)| {
+            TagFormat::for_component(Some(name), Some(&c.tag_template))
+                .map(|format| (format, c.version_scheme))
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    formats.push(TagFormat::for_component(
-        None,
-        Some(&preview.config.tag_template),
-    )?);
+    formats.push((
+        TagFormat::for_component(None, Some(&preview.config.tag_template))?,
+        preview.config.version_scheme,
+    ));
     for tag in reachable_tags(&args.path)? {
         let major_alias = component.map_or(preview.config.major_tag, |c| c.major_tag)
             && format
                 .version_text(&tag)
                 .is_some_and(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
         if !major_alias
-            && !formats.iter().any(|f| f.version(&tag).is_some())
-            && let Some(finding) = format.unexpected_tag(&tag)
+            && !formats
+                .iter()
+                .any(|(f, scheme)| f.version_for_scheme(&tag, *scheme).is_some())
+            && let Some(finding) = format.unexpected_tag_for_scheme(&tag, scheme)
         {
             report.findings.push(finding);
         }
@@ -123,9 +130,12 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
         component,
         line.as_ref(),
         false,
-        &Default::default(),
+        &build,
     ) {
         Ok(prediction) => {
+            report
+                .findings
+                .extend(prediction.ignored_tag_warnings().cloned());
             if let Err(finding) = prediction.check_line(line.as_ref()) {
                 report.findings.push(finding);
             }
@@ -146,6 +156,20 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
                     Ok(findings) => report.findings.extend(findings),
                     Err(finding) => report.findings.push(finding),
                 }
+            }
+            match crate::version_targets::assess_prediction(
+                &args.path,
+                &preview.config,
+                component.map_or(".", |c| c.name.as_str()),
+                &prediction,
+            ) {
+                Ok(targets) => {
+                    report
+                        .findings
+                        .extend(targets.iter().filter_map(|t| t.blocker.clone()));
+                    report.version_targets = targets;
+                }
+                Err(finding) => report.findings.push(finding),
             }
             report.check_range(prediction);
         }
@@ -184,6 +208,7 @@ fn inspect(args: RepositoryArgs, check_forge: bool) -> Result<Report, Diagnostic
 #[derive(Default)]
 struct Report {
     findings: Vec<Diagnostic>,
+    version_targets: Vec<bumpthis_core::TargetVersion>,
     information: Vec<String>,
     unavailable: Vec<&'static str>,
 }
@@ -292,14 +317,15 @@ impl Report {
     }
 
     fn document(&self) -> Value {
-        crate::output::success_document(
-            "doctor",
-            json!({
-                "findings": self.findings,
-                "information": self.information,
-                "unavailable": self.unavailable,
-            }),
-        )
+        let mut data = json!({
+            "findings": self.findings,
+            "information": self.information,
+            "unavailable": self.unavailable,
+        });
+        if !self.version_targets.is_empty() {
+            data["versionTargets"] = json!(self.version_targets);
+        }
+        crate::output::success_document("doctor", data)
     }
 
     fn print(&self, json: bool) -> ExitCode {
@@ -308,6 +334,9 @@ impl Report {
         } else {
             for note in &self.information {
                 println!("{note}");
+            }
+            for target in self.version_targets.iter().filter(|t| t.blocker.is_none()) {
+                println!("{}", target.summary());
             }
             for finding in &self.findings {
                 print_warning(finding);

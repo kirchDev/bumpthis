@@ -75,7 +75,10 @@ impl Program {
         let mut input = fields;
         input["action"] = json!(action);
         input["name"] = json!(pkg.name);
-        input["version"] = json!(pkg.version.as_str());
+        input["version"] = json!(pkg.main_version.as_str());
+        if let Some(version) = &pkg.target_version {
+            input["targetVersion"] = json!(version);
+        }
         let mut stdin = tempfile::tempfile_in(private.path())
             .map_err(|_| self.error("cannot stage request"))?;
         stdin

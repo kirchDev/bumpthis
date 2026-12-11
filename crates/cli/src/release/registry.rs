@@ -28,6 +28,8 @@ pub(super) struct Package {
     preview_tags: Option<bumpthis_git::TagFormat>,
     name: String,
     version: ReleaseVersion,
+    main_version: ReleaseVersion,
+    target_version: Option<String>,
 }
 
 fn invalid(message: impl Into<String>) -> Diagnostic {
@@ -92,6 +94,29 @@ pub(super) fn plan(
             .cloned()
             .ok_or_else(|| invalid("Registry publication has a cycle among released packages."))?;
         let (manifest, version, registry) = pending.remove(&next).unwrap();
+        use bumpthis_core::VersionTarget;
+        let target = match &registry {
+            Registry::CratesIo => Some(VersionTarget::CratesIo),
+            Registry::Npm => Some(VersionTarget::Npm),
+            Registry::Plugin(_) => manifest
+                .as_deref()
+                .and_then(bumpthis_config::version_targets::manifest_target)
+                .filter(|t| *t == VersionTarget::Pypi)
+                .or_else(|| {
+                    config
+                        .version_targets
+                        .get(&next)
+                        .and_then(|settings| settings.get(&VersionTarget::Pypi))
+                        .map(|_| VersionTarget::Pypi)
+                }),
+        };
+        let details = target.and_then(|target| {
+            bumpthis_config::version_targets::render_one(config, &next, target, &version)
+        });
+        if let Some(blocker) = details.as_ref().and_then(|t| t.blocker.clone()) {
+            return Err(blocker);
+        }
+        let target_version = details.and_then(|t| t.version);
         let (name, source, dir) = if let Some(manifest) = manifest {
             let source = sources.get(&manifest).ok_or_else(|| {
                 invalid(format!(
@@ -148,7 +173,17 @@ pub(super) fn plan(
             registry,
             name,
             oidc: config.trusted_publishing,
-            version,
+            version: target
+                .filter(|t| *t != VersionTarget::Pypi)
+                .and(target_version.as_deref())
+                .and_then(|text| {
+                    ReleaseVersion::parse(text).or_else(|| ReleaseVersion::parse_preview(text))
+                })
+                .unwrap_or_else(|| version.clone()),
+            main_version: version,
+            target_version: target
+                .filter(|t| *t == VersionTarget::Pypi)
+                .and(target_version),
         });
     }
     Ok(ordered)

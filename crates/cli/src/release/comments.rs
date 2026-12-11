@@ -4,7 +4,7 @@ use crate::dry_run::{Plan, State};
 use crate::{release_pr::forge_error, repository::component_history};
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{ObjectId, ReleasePulls, ReleasedItem};
-use bumpthis_git::{StableVersion, TagFormat, read_release_state_in_line};
+use bumpthis_git::{TagFormat, read_release_state_for_scheme};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) enum Mode<'a> {
@@ -72,11 +72,17 @@ pub(super) fn run(
         let state = match (component, &mut history) {
             (Some(settings), Some(history)) => {
                 let format = TagFormat::for_component(Some(name), Some(&settings.tag_template))?;
-                history.read_in_line(&format, &settings.path, line)?
+                history.read_with_scheme(
+                    &format,
+                    Some(&settings.path),
+                    line,
+                    None,
+                    settings.version_scheme,
+                )?
             }
             _ => {
                 let format = TagFormat::for_component(None, Some(&config.tag_template))?;
-                read_release_state_in_line(root, &format, line)?
+                read_release_state_for_scheme(root, &format, line, config.version_scheme)?
             }
         };
         for file in &change_files.files {
@@ -91,9 +97,13 @@ pub(super) fn run(
                 }
             }
         }
-        let current = StableVersion::parse(state.current_version()).expect("validated version");
-        let (report, _) =
-            crate::prediction::score_range(&state, &config, component, &current, &change_files)?;
+        let (report, _) = crate::prediction::score_range(
+            &state,
+            &config,
+            component,
+            state.current_stable_version(),
+            &change_files,
+        )?;
         for change in report.release_commits() {
             commits
                 .entry(change.id.clone())

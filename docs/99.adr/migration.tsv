@@ -1,0 +1,10 @@
+# ADR migration protocol, written by prune-adrs' rewrite-adr-refs.sh: every old id and what
+# replaced it. Keep it until every reviewer has signed the migration off, then delete it in
+# its own commit.
+# batch	base	id	action	target	label
+bumpthis-180	7099ccf94eb8	0001	keep		
+bumpthis-180	7099ccf94eb8	0002	keep		
+bumpthis-180	7099ccf94eb8	0003	keep		
+bumpthis-180	7099ccf94eb8	0004	trim		
+bumpthis-180	7099ccf94eb8	0005	trim	docs/5.contributing/4.self-release.md	
+bumpthis-180	7099ccf94eb8	0006	trim		

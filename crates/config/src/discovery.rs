@@ -537,7 +537,10 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
                         None,
                     ));
             }
-        } else if let Some(mut file) = crate::version_files::presets::manifest(path) {
+        } else if (!manifest.ends_with("pom.xml")
+            || crate::version_targets::maven_has_literal_version(path, text).unwrap_or(false))
+            && let Some(mut file) = crate::version_files::presets::manifest(path)
+        {
             if file.updater == crate::Updater::Expo
                 && let Some(npm) = files.get("package.json")
             {
@@ -581,6 +584,7 @@ fn detect(root: &Path, commit: Option<&str>, files: &Files) -> Result<Config, Di
                 path: directory.into(),
                 tag_template: String::new(),
                 version_scheme: config.version_scheme,
+                calver_pattern: config.calver_pattern.unwrap_or_default(),
                 rules: None,
             });
         if component.path != directory {

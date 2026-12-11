@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bumpthis_config::{Component, Config};
 use bumpthis_core::{
-    Bump, BumpReport, CommitDecision, Diagnostic, Location, Rule, StableVersion, overrides::Blocks,
+    Bump, BumpReport, CommitDecision, Diagnostic, Location, ReleaseScheme, Rule, StableVersion,
+    VersionStage, overrides::Blocks,
 };
 use bumpthis_git::{Commit, CommitKind, ReleaseState};
 
@@ -33,10 +34,11 @@ impl Overrides {
         report: &mut BumpReport<String>,
         config: &Config,
         component: Option<&Component>,
-        current: &StableVersion,
+        stage: VersionStage,
         files: &bumpthis_config::changesets::ChangeHistory,
     ) -> Result<Self, Diagnostic> {
         let mut result = Self::default();
+        let scheme = crate::repository::version_scheme(config, component).implementation();
         result
             .evidence
             .extend(state.corrections.evidence.iter().cloned());
@@ -105,16 +107,19 @@ impl Overrides {
                 result.channel = Some(channel);
             }
             if let Some(value) = commit.release_as.as_deref() {
-                let version = StableVersion::parse(value).ok_or_else(|| {
+                let version = scheme.parse_stable(value).ok_or_else(|| {
                     Diagnostic::new(
                         "release.invalid_override",
                         format!("Invalid Release-As '{value}' in {}.", commit.short_id),
-                        "Use a stable version such as Release-As: 2.0.0, or revert this commit.",
+                        format!(
+                            "Use a stable version such as {}, or revert this commit.",
+                            scheme.stable_example()
+                        ),
                     )
                     .at(Location::Commit(commit.id.clone()))
                 })?;
-                result.add_version(version, &commit.id, state)?;
-                versions.insert(value.to_owned());
+                versions.insert(version.to_string());
+                result.add_version(version, &commit.id, state, scheme)?;
             }
             if commit.kind == CommitKind::OverrideOnly || covered.contains(commit.id.as_str()) {
                 continue;
@@ -144,7 +149,7 @@ impl Overrides {
                 let changes = crate::commit_rules::replacement_entries(
                     &lines,
                     &commit.id,
-                    current.stage(),
+                    stage,
                     config.rules_for(component),
                 )
                 .map_err(|e| e.at(Location::Commit(commit.id.clone())))?;
@@ -173,7 +178,7 @@ impl Overrides {
             } else {
                 "release-as configuration".into()
             };
-            result.add_version(version.clone(), &source, state)?;
+            result.add_version(version.clone(), &source, state, scheme)?;
             versions.insert(version.to_string());
         }
         result.conflict = versions.len() > 1;
@@ -221,9 +226,19 @@ impl Overrides {
         version: StableVersion,
         source: &str,
         state: &ReleaseState,
+        scheme: &dyn ReleaseScheme,
     ) -> Result<(), Diagnostic> {
+        if scheme.parse_stable(version.as_str()).is_none() {
+            return Err(Diagnostic::new(
+                "release.invalid_override",
+                format!(
+                    "Release-As {version} from {source} does not match the configured version scheme."
+                ),
+                format!("Use a stable version such as {}.", scheme.stable_example()),
+            ));
+        }
         if let Some(last) = &state.last_release
-            && !version.precedence(&last.version).is_gt()
+            && !scheme.compare(&version, &last.version).is_gt()
         {
             return Err(Diagnostic::new(
                 "release.invalid_override",
@@ -239,7 +254,7 @@ impl Overrides {
         if self
             .forced
             .as_ref()
-            .is_none_or(|old| version.precedence(&old.version).is_gt())
+            .is_none_or(|old| scheme.compare(&version, &old.version).is_gt())
         {
             self.forced = Some(ForcedVersion {
                 version,

@@ -332,7 +332,7 @@ fn looks_up_a_release_by_tag_without_requesting_write_access() {
 }
 
 #[test]
-fn publishes_the_annotated_tag_before_the_gitlab_release() {
+fn waits_for_the_annotated_tag_before_the_gitlab_release() {
     use crate::ReleasePulls;
     let tag = Tag::new("lib-v1.2.0").unwrap();
     let target = ObjectId::new(SHA).unwrap();
@@ -350,6 +350,7 @@ fn publishes_the_annotated_tag_before_the_gitlab_release() {
             201,
             found.clone(),
         ),
+        get("/repository/tags/lib-v1.2.0", 404, json!({})),
         get("/repository/tags/lib-v1.2.0", 200, found.clone()),
         Exchange(
             "POST",
@@ -362,6 +363,56 @@ fn publishes_the_annotated_tag_before_the_gitlab_release() {
         get("/repository/tags/lib-v1.2.0", 200, found),
     ]);
     lab.publish_release(&tag, &target, "saved notes").unwrap();
+}
+
+#[test]
+fn stops_publication_if_it_cannot_confirm_the_created_tag() {
+    use crate::ReleasePulls;
+
+    let tag = Tag::new("lib-v1.2.0").unwrap();
+    let target = ObjectId::new(SHA).unwrap();
+    let tag_path = "/repository/tags/lib-v1.2.0";
+    let missing_tag = || get(tag_path, 404, json!({}));
+    for (status, later_checks, expected) in [
+        (403, vec![], "Forge API returned HTTP 403".to_owned()),
+        (
+            201,
+            vec![get(
+                tag_path,
+                200,
+                json!({"name":tag.as_str(),"commit":{"id":OTHER}}),
+            )],
+            format!(
+                "Release tag {} points to {OTHER}, expected {SHA}. Resolve the tag conflict, then rerun the release.",
+                tag.as_str()
+            ),
+        ),
+        (
+            201,
+            (0..4).map(|_| missing_tag()).collect(),
+            "Created tag is still missing after retrying. Rerun the release.".to_owned(),
+        ),
+    ] {
+        let mut steps = vec![
+            get("", 200, project()),
+            get("token", 200, json!({"active":true,"scopes":["api"]})),
+            get("/releases/lib-v1.2.0", 404, json!({})),
+            missing_tag(),
+            Exchange(
+                "POST",
+                "/repository/tags".into(),
+                Some(json!({"tag_name":tag.as_str(),"ref":SHA,"message":tag.as_str()})),
+                status,
+                json!({}),
+            ),
+            missing_tag(),
+        ];
+        steps.extend(later_checks);
+        let error = server(steps)
+            .publish_release(&tag, &target, "saved notes")
+            .unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
 }
 
 #[test]

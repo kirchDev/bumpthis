@@ -2,7 +2,7 @@
 use crate::{
     Capability, ConfirmedRelease, Error, ObjectId, PublicationMode, Repository, Tag,
     http::{Rest, encode, validated_base},
-    publication::Publisher,
+    publication::{Publisher, create_and_verify_tag},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -180,12 +180,7 @@ impl<'a> Drafts<'a> {
             if mode != PublicationMode::Publish {
                 return Err(Error::Invalid("Required release tag is missing"));
             }
-            let created = self.forge.create_annotated_tag(tag, target);
-            if !self.forge.tag_at(tag, target)? {
-                return Err(created
-                    .err()
-                    .unwrap_or(Error::Invalid("Created tag is missing")));
-            }
+            create_and_verify_tag(self.forge, tag, target)?;
         }
         let release = match existing {
             Some(record) => record,

@@ -1,13 +1,22 @@
 //! Stable release versions and maintenance ranges.
 
-use crate::{Bump, VersionStage};
+use crate::{Bump, ReleaseScheme, VersionScheme, VersionStage};
 use std::{cmp::Ordering, fmt};
 
-/// A stable SemVer version, preserving build metadata and arbitrary-length numbers.
+/// A stable release version parsed by its scheme.
+/// The legacy parser and arithmetic methods operate on SemVer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StableVersion(String);
+pub struct StableVersion(pub(crate) String);
 
 impl StableVersion {
+    /// Read stable version text from managed metadata without repository configuration.
+    pub fn parse_release(text: &str) -> Option<Self> {
+        VersionScheme::ALL.into_iter().find_map(|scheme| {
+            let version = scheme.implementation().parse_stable(text)?;
+            (version.as_str() == text).then_some(version)
+        })
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let (core, build) = text
             .split_once('+')
@@ -17,24 +26,26 @@ impl StableVersion {
         {
             return None;
         }
-        let numbers = core.split('.');
-        (numbers.clone().count() == 3
-            && numbers.into_iter().all(|n| {
-                !n.is_empty()
-                    && n.bytes().all(|b| b.is_ascii_digit())
-                    && (n == "0" || !n.starts_with('0'))
-            }))
-        .then(|| Self(text.to_owned()))
+        numeric_fields(core, 3).then(|| Self(text.to_owned()))
+    }
+
+    pub(crate) fn parse_four_part(text: &str) -> Option<Self> {
+        numeric_fields(text, 4).then(|| Self(text.to_owned()))
     }
 
     /// Compare versions ignoring build metadata.
     pub fn precedence(&self, other: &Self) -> Ordering {
+        VersionScheme::SemVer.implementation().compare(self, other)
+    }
+
+    pub(crate) fn compare_numbers(&self, other: &Self) -> Ordering {
         fn numbers(version: &str) -> impl Iterator<Item = (usize, &str)> {
             version
                 .split('+')
                 .next()
                 .unwrap()
                 .split('.')
+                .map(|n| n.trim_start_matches('0'))
                 .map(|n| (n.len(), n))
         }
         numbers(&self.0).cmp(numbers(&other.0))
@@ -42,23 +53,11 @@ impl StableVersion {
 
     /// Release impact of advancing to a known stable target.
     pub fn bump_to(&self, target: &Self) -> Bump {
-        let mut current = self.as_str().split(['.', '+']);
-        let mut next = target.as_str().split(['.', '+']);
-        if current.next() != next.next() {
-            Bump::Major
-        } else if current.next() != next.next() {
-            Bump::Minor
-        } else {
-            Bump::Patch
-        }
+        VersionScheme::SemVer.implementation().bump_to(self, target)
     }
 
     pub fn stage(&self) -> VersionStage {
-        if self.0.starts_with("0.") {
-            VersionStage::BelowOne
-        } else {
-            VersionStage::OneAndAbove
-        }
+        VersionScheme::SemVer.implementation().stage(self)
     }
 
     /// Increment the chosen field at any precision, dropping build metadata.
@@ -71,7 +70,10 @@ impl StableVersion {
         };
         let core = self.0.split('+').next().unwrap();
         let mut parts: Vec<_> = core.split('.').collect();
-        let number = parts[field];
+        let number = parts.get(field)?;
+        if parts.len() != 3 || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
         let next = increment(number);
         parts[field] = &next;
         parts[field + 1..].fill("0");
@@ -80,15 +82,25 @@ impl StableVersion {
 
     /// Select the first release version or increment the released baseline.
     pub fn next_release(baseline: Option<&Self>, initial: &Self, bump: Bump) -> Option<Self> {
-        match baseline {
-            Some(version) => version.bumped(bump),
-            None => (bump != Bump::None).then(|| initial.clone()),
-        }
+        VersionScheme::SemVer
+            .implementation()
+            .next_release(bump, baseline, initial, Default::default())
+            .expect("SemVer does not require a release date")
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+fn numeric_fields(text: &str, count: usize) -> bool {
+    let fields = text.split('.');
+    fields.clone().count() == count
+        && fields.into_iter().all(|field| {
+            !field.is_empty()
+                && field.bytes().all(|b| b.is_ascii_digit())
+                && (field == "0" || !field.starts_with('0'))
+        })
 }
 
 impl AsRef<str> for StableVersion {
@@ -134,7 +146,12 @@ impl VersionLine {
     }
 
     pub fn contains(&self, version: &StableVersion) -> bool {
-        !version.precedence(&self.lower).is_lt() && version.precedence(&self.upper).is_lt()
+        self.contains_with(version, VersionScheme::SemVer.implementation())
+    }
+
+    pub fn contains_with(&self, version: &StableVersion, scheme: &dyn ReleaseScheme) -> bool {
+        !scheme.compare(version, &self.lower).is_lt()
+            && scheme.compare(version, &self.upper).is_lt()
     }
 }
 

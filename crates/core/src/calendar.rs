@@ -1,17 +1,7 @@
 //! Calendar releases use the UTC date supplied by the caller.
 
-use crate::StableVersion;
-use serde::{Deserialize, Serialize};
+use crate::{Bump, CalVerPattern, Prerelease, StableVersion, VersionScheme};
 use std::str::FromStr;
-
-#[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum VersionScheme {
-    #[default]
-    SemVer,
-    CalVer,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BuildChannel {
@@ -34,9 +24,9 @@ impl FromStr for BuildChannel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UtcDate {
-    year: u16,
-    month: u8,
-    day: u8,
+    pub(crate) year: u16,
+    pub(crate) month: u8,
+    pub(crate) day: u8,
 }
 
 impl std::fmt::Display for UtcDate {
@@ -65,11 +55,7 @@ impl FromStr for UtcDate {
         let month: u8 = text[5..7].parse().map_err(|_| invalid)?;
         let day: u8 = text[8..].parse().map_err(|_| invalid)?;
         let last = match month {
-            2 if year.is_multiple_of(4)
-                && (!year.is_multiple_of(100) || year.is_multiple_of(400)) =>
-            {
-                29
-            }
+            2 if leap(year) => 29,
             2 => 28,
             4 | 6 | 9 | 11 => 30,
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -83,19 +69,56 @@ impl FromStr for UtcDate {
 }
 
 impl UtcDate {
+    pub(crate) fn iso_week(self) -> (u16, u8) {
+        // The first ISO week contains January 4. Day zero is a Monday.
+        fn year_start(year: u16) -> u32 {
+            let previous = u32::from(year) - 1;
+            365 * previous + previous / 4 - previous / 100 + previous / 400
+        }
+        fn first_monday(year: u16) -> u32 {
+            let january_fourth = year_start(year) + 3;
+            january_fourth - january_fourth % 7
+        }
+        let before_month = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        let day = year_start(self.year)
+            + before_month[usize::from(self.month - 1)]
+            + u32::from(self.month > 2 && leap(self.year))
+            + u32::from(self.day - 1);
+        let year = if day < first_monday(self.year) {
+            self.year - 1
+        } else if day >= first_monday(self.year + 1) {
+            self.year + 1
+        } else {
+            self.year
+        };
+        (year, ((day - first_monday(year)) / 7 + 1) as u8)
+    }
+
     /// Increment the highest released MICRO in this month, or start it at zero.
     pub fn next_calver(self, versions: impl Iterator<Item = impl AsRef<str>>) -> StableVersion {
-        let month = format!("{}.{}.", self.year, self.month);
-        versions
-            .filter(|v| v.as_ref().starts_with(&month))
-            .filter_map(|v| StableVersion::parse(v.as_ref()))
-            .max_by(StableVersion::precedence)
-            .and_then(|v| v.bumped(crate::Bump::Patch))
-            .unwrap_or_else(|| StableVersion::parse(&format!("{month}0")).unwrap())
+        CalVerPattern::default()
+            .advance(self, Bump::Patch, versions)
+            .expect("a full year is always supported")
     }
 
     /// Reuse a nightly tagged at the target, otherwise advance the day's highest counter.
     pub fn nightly(self, base: &StableVersion, target: &str, tags: &[(String, String)]) -> String {
+        VersionScheme::SemVer.implementation().prerelease(
+            base,
+            Prerelease::Nightly {
+                date: self,
+                target,
+                tags,
+            },
+        )
+    }
+
+    pub(crate) fn spell_nightly(
+        self,
+        base: &StableVersion,
+        target: &str,
+        tags: &[(String, String)],
+    ) -> String {
         let (number, metadata) = split_metadata(base.as_str());
         let prefix = format!(
             "{number}-nightly.{:04}{:02}{:02}.",
@@ -135,8 +158,18 @@ impl UtcDate {
     }
 }
 
+fn leap(year: u16) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+}
+
 /// Compose a snapshot with the full Git object ID before any build metadata.
 pub fn snapshot(base: &StableVersion, target: &str) -> String {
+    VersionScheme::SemVer
+        .implementation()
+        .prerelease(base, Prerelease::Snapshot { target })
+}
+
+pub(crate) fn spell_snapshot(base: &StableVersion, target: &str) -> String {
     let (version, metadata) = split_metadata(base.as_str());
     format!("{version}-snapshot.g{target}{metadata}")
 }

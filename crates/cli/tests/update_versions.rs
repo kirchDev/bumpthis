@@ -179,7 +179,7 @@ fn deploy_rejects_shared_image_tag_anchors() {
 }
 
 #[test]
-fn deploy_rejects_build_metadata_in_image_tags() {
+fn deploy_renders_build_metadata_in_image_tags() {
     for (updater, source) in [
         ("kustomize", "images: [{name: team/api, newTag: '1.2.3'}]"),
         (
@@ -187,7 +187,16 @@ fn deploy_rejects_build_metadata_in_image_tags() {
             "services: {api: {image: 'team/api:1.2.3'}}",
         ),
     ] {
-        assert_image_refused(updater, source, "2.0.0+build.7", "not a valid image tag");
+        let config = format!(
+            "version-files = [{{path='deploy.yaml', updater='{updater}', key='team/api'}}]"
+        );
+        let repo = repository(&[("bumpthis.toml", &config), ("deploy.yaml", source)]);
+        let result = repo.run("update-versions", &["deploy.yaml=2.0.0+build.7"]);
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            repo.git(&["show", ":deploy.yaml"])
+                .contains("2.0.0_build.7")
+        );
     }
 }
 
@@ -1054,6 +1063,25 @@ fn invalid_marker_aborts_every_release_target() {
         assert_eq!(repo.git(&["write-tree"]), original_index);
         assert_eq!(repo.git(&["status", "--porcelain"]), "");
     }
+}
+
+#[test]
+fn stages_four_part_marker_versions_for_the_owning_component() {
+    let repo = repository(&[
+        (
+            "bumpthis.toml",
+            "[components.api]\nversion-scheme = 'four-part'\n[components.web]\n[version-markers]\n'api/Dockerfile' = ['# api']\n'web/Dockerfile' = ['# web']\n",
+        ),
+        ("api/Dockerfile", "API=1.2.3.4 # api"),
+        ("web/Dockerfile", "WEB=1.2.3 # web"),
+    ]);
+    let result = repo.run(
+        "update-versions",
+        &["api/Dockerfile=1.2.4.5", "web/Dockerfile=1.2.4"],
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(repo.git(&["show", ":api/Dockerfile"]), "API=1.2.4.5 # api");
+    assert_eq!(repo.git(&["show", ":web/Dockerfile"]), "WEB=1.2.4 # web");
 }
 
 #[test]

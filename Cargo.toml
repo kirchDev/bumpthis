@@ -5,6 +5,7 @@ members = ["crates/*"]
 # Each linked member declares its own literal package version and MIT license.
 [workspace.package]
 edition = "2024"
+homepage = "https://bumpthis.dev"
 repository = "https://github.com/kirchDev/bumpthis"
 
 [workspace.lints.rust]
