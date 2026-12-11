@@ -96,7 +96,8 @@ export default defineNuxtConfig({
     hooks: prerenderAnchors(),
     prerender: {
       concurrency: 4,
-      failOnError: true
+      failOnError: true,
+      routes: source === 'releases' ? ['/main'] : []
     }
   }
 });

@@ -20,7 +20,10 @@ export default defineAppConfig({
         repo,
         path: 'docs',
         content: released,
-        refs: [{ tag, label: version, default: true }],
+        refs: [
+          { tag, label: version, default: true },
+          ...(released ? [{ branch: 'main', status: 'upcoming' as const }] : [])
+        ],
         generated: [
           {
             type: 'changelog',
@@ -30,13 +33,17 @@ export default defineAppConfig({
           }
         ]
       },
-      {
-        path: 'docs',
-        version: 'main',
-        default: !released,
-        status: 'upcoming',
-        origin: { repo, ref: released ? 'main' : 'dev', path: 'docs' }
-      }
+      ...(!released
+        ? [
+            {
+              path: 'docs',
+              version: 'main',
+              default: true,
+              status: 'upcoming' as const,
+              origin: { repo, ref: 'dev', path: 'docs' }
+            }
+          ]
+        : [])
     ],
     sourceOptions: { showRepo: false },
     navigation: [
