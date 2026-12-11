@@ -14,7 +14,7 @@
 [![Status: early development](https://img.shields.io/badge/status-early%20development-f59e0b?style=flat-square)](https://github.com/kirchDev/bumpthis/issues)
 [![License: MIT](https://img.shields.io/github/license/kirchDev/bumpthis?style=flat-square&color=10b981)](LICENSE)
 
-**[📚 Documentation](https://bumpthis.dev)** · [Playground](https://bumpthis.dev/playground) · [Compare tools](https://bumpthis.dev/getting-started/comparison)
+**[📚 Documentation](https://bumpthis.dev)**
 
 </div>
 
