@@ -1,0 +1,14 @@
+diff --git a/build/sources/sources-resolve.ts b/build/sources/sources-resolve.ts
+index e6b405bc78338ecafdc2b6e96f3d31c754dc5151..95981a9906932c8cfd92ac285e3e32c8c534f506 100644
+--- a/build/sources/sources-resolve.ts
++++ b/build/sources/sources-resolve.ts
+@@ -976,5 +976,8 @@ export interface DuxtVersionTag {
+  */
+ export function parseVersionTag(value: string): DuxtVersionTag | undefined {
+   const tag = value.trim();
+-  const at = tag.lastIndexOf('@');
++  // bumpthis publishes its CLI under bumpthis-vX.Y.Z.
++  const at = tag.startsWith('bumpthis-v')
++    ? 'bumpthis'.length
++    : tag.lastIndexOf('@');
+   if (at === 0) return undefined;

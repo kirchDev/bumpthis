@@ -1,4 +1,5 @@
-const repo = 'kirchDev/bumpthis';
+import { releaseSource, repository as repo } from './release-source';
+
 const tag = process.env.DOCS_RELEASE_TAG!;
 const version = process.env.DOCS_CLI_VERSION!;
 const imageTag = version.replace('+', '_');
@@ -19,13 +20,9 @@ export default defineAppConfig({
     since: { hideOlder: false },
     sources: [
       {
-        repo,
-        path: 'docs',
-        content: released,
-        refs: [
-          { tag, label: version, default: true },
-          ...(released ? [{ branch: 'main', status: 'upcoming' as const }] : [])
-        ],
+        ...(released
+          ? releaseSource
+          : { repo, path: 'docs', content: false, refs: [{ tag }] }),
         generated: [
           {
             type: 'changelog',
