@@ -1,3 +1,13 @@
+# 0.6.6 (2026-12-12)
+
+## Dependencies
+
+- update bumpthis-config to 0.6.6
+- update bumpthis-core to 0.6.6
+- update bumpthis-forge to 0.6.6
+- update bumpthis-git to 0.6.6
+- update bumpthis-mcp to 0.6.6
+
 # 0.6.5 (2026-12-12)
 
 ## Bug fixes

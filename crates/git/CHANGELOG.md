@@ -1,3 +1,9 @@
+# 0.6.6 (2026-12-12)
+
+## Dependencies
+
+- update bumpthis-core to 0.6.6
+
 # 0.6.0 (2026-12-11)
 
 ## Features
