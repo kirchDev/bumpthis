@@ -1,6 +1,6 @@
 [package]
 name = "bumpthis"
-version = "0.6.4"
+version = "0.6.5"
 description = "Predicts and explains the next release version from Conventional Commits."
 license = "MIT"
 publish = ["crates-io"]
@@ -20,9 +20,9 @@ name = "homebrew"
 test = true
 
 [dependencies]
-bumpthis-forge = { path = "../forge", version = "0.6.0" }
+bumpthis-forge = { path = "../forge", version = "0.6.5" }
 bumpthis-mcp = { path = "../mcp", version = "0.6.0" }
-bumpthis-config = { path = "../config", version = "0.6.0" }
+bumpthis-config = { path = "../config", version = "0.6.5" }
 bumpthis-git = { path = "../git", version = "0.6.0" }
 bumpthis-core = { path = "../core", version = "0.6.0" }
 clap = { version = "4.6", features = ["derive"] }

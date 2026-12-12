@@ -1,6 +1,6 @@
 [package]
 name = "bumpthis-forge"
-version = "0.6.0"
+version = "0.6.5"
 description = "GitHub, GitLab, Bitbucket Cloud, Forgejo and Gitea release forge adapters for bumpthis."
 license = "MIT"
 publish = ["crates-io"]
