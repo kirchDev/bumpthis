@@ -16,6 +16,7 @@ export default defineAppConfig({
     locales: ['en-GB'],
     version,
     feedback: false,
+    since: { hideOlder: false },
     sources: [
       {
         repo,
