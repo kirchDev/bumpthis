@@ -12,6 +12,7 @@ export default defineAppConfig({
       srcDark: '/wordmark-dark.svg',
       alt: 'bumpthis'
     },
+    ogImage: { accent: '#34d399', theme: 'dark' },
     locales: ['en-GB'],
     version,
     feedback: false,
