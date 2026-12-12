@@ -90,6 +90,8 @@ export default defineNuxtConfig({
   },
   nitro: {
     compatibilityDate: '2026-09-02',
+    // Duxt's prerender bundle uses BigInt literals, which require ES2020.
+    esbuild: { options: { target: 'es2020' } },
     publicAssets: [
       { dir: '../../dist/playground', baseURL: '/playground-assets' }
     ],
