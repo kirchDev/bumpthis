@@ -6,7 +6,7 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 
 | Command          | Note                                                                                                                                                                                         |
 | :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`     | **The gate**, and what CI runs: `oxlint`, `oxfmt`, `tsc`, the permission-policy parity check, then `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and the WASM playground build with its test. |
+| `pnpm check`     | **The gate**, and what CI runs: `oxlint`, `oxfmt`, `tsc`, the permission-policy parity and comparison note checks, then `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and the WASM playground build with its test. |
 | `pnpm check:fix` | Fixes lint and format, Rust included. `pnpm format` only checks.                                                                                                                             |
 
 ## Rust workspace
@@ -31,6 +31,11 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 
 - **Branch off `dev` and open PRs into `dev`.** The promotion PR rolls `dev` into `main`, from which bumpthis prepares releases.
 - **Merge the promotion PR with a merge commit, never a squash** — a squash turns every `feat:`/`fix:` into one `chore:` and nothing is released.
+
+## Comparison pages
+
+- **Give every Partly cell a short hover note.** Verify the limitation or condition in the project's documentation or code. Add a Yes or No note only if the rating would otherwise be misleading.
+- Give each area a `##` heading and its own table. Put the review date once in the introduction, keep source links out of rating cells and notes, and omit rows you cannot verify. See [The website](docs/8.contributing/8.website.md#comparison-pages).
 
 ## Permission policy
 
