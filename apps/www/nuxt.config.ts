@@ -1,36 +1,39 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { resolveLatestRefs } from '@kirchdev/duxt/sources-git';
+import { resolveSources, versionTagName } from '@kirchdev/duxt/sources-resolve';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { defineNuxtConfig } from 'nuxt/config';
 import { predict } from '../../dist/playground/predict.js';
+import { releaseSource } from './app/release-source';
 import { playgroundExample } from './playground-example';
 import prerenderAnchors from './prerender-anchors';
 import remarkDocLinks from './remark-doc-links';
 
-const repo = 'kirchDev/bumpthis';
-// Anonymous API calls share a 60-an-hour limit per runner address; CI passes
-// its read-only token so the lookup does not fail on a busy runner.
-const latest = await fetch(
-  `https://api.github.com/repos/${repo}/releases/latest`,
-  process.env.GITHUB_TOKEN
-    ? { headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } }
-    : undefined
-);
-if (!latest.ok)
-  throw new Error(`Could not read the latest CLI release (${latest.status})`);
-const { tag_name: tag } = (await latest.json()) as { tag_name: string };
+const releaseSources = resolveLatestRefs([releaseSource]);
+const editions = resolveSources(releaseSources);
+const tag = editions.find((edition) => edition.isDefault)?.ref;
+if (!tag) throw new Error('Could not resolve the default CLI release');
+const version = versionTagName(tag).replace(/^v/, '');
 
-const manifest = await fetch(
-  `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(tag)}/crates/cli/Cargo.toml`
-);
-if (!manifest.ok)
-  throw new Error(
-    `Could not read the CLI manifest at ${tag} (${manifest.status})`
-  );
-const version = (await manifest.text()).match(/^version\s*=\s*"([^"]+)"/m)?.[1];
-if (!version)
-  throw new Error(`No package version in the CLI manifest at ${tag}`);
+// Cloudflare serves only the generated assets. Export the release aliases
+// there as 301s, including the former version labels without a leading v.
+const aliases = releaseSources[0]?.releaseAliases ?? {};
+const releaseRedirects = editions.flatMap(({ ref, prefix }) => {
+  if (!ref) return [];
+  return (aliases[ref] ?? []).flatMap((releaseTag) => {
+    const release = versionTagName(releaseTag);
+    const paths = new Set([release, release.replace(/^v/, '')]);
+    return [...paths].map((path) => ({ from: `/${path}`, to: prefix }));
+  });
+});
+const redirects = [
+  ...releaseRedirects.map(({ from, to }) => `${from} ${to || '/'} 301`),
+  ...releaseRedirects.map(({ from, to }) => `${from}/* ${to}/:splat 301`)
+];
 
 const source = process.env.DOCS_SOURCE === 'releases' ? 'releases' : 'checkout';
-const icons = new Set<string>();
+// The old Guides indexes use this icon, which is absent from the checkout.
+const icons = new Set(source === 'releases' ? ['lucide:map'] : []);
 for (const folder of [
   '../../docs/',
   './app/',
@@ -83,6 +86,17 @@ export default defineNuxtConfig({
     }
   },
   linkChecker: { failOnError: true, report: { json: true } },
+  hooks: {
+    'nitro:init'(nitro) {
+      if (source !== 'releases' || !nitro.options.static) return;
+      nitro.hooks.hook('prerender:done', () => {
+        writeFileSync(
+          join(nitro.options.output.publicDir, '_redirects'),
+          `${redirects.join('\n')}\n`
+        );
+      });
+    }
+  },
   routeRules: {
     '/playground': { prerender: true },
     // Duxt also requests a Markdown version. The playground is a Vue route.
