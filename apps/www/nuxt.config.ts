@@ -6,8 +6,13 @@ import prerenderAnchors from './prerender-anchors';
 import remarkDocLinks from './remark-doc-links';
 
 const repo = 'kirchDev/bumpthis';
+// Anonymous API calls share a 60-an-hour limit per runner address; CI passes
+// its read-only token so the lookup does not fail on a busy runner.
 const latest = await fetch(
-  `https://api.github.com/repos/${repo}/releases/latest`
+  `https://api.github.com/repos/${repo}/releases/latest`,
+  process.env.GITHUB_TOKEN
+    ? { headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } }
+    : undefined
 );
 if (!latest.ok)
   throw new Error(`Could not read the latest CLI release (${latest.status})`);
@@ -41,9 +46,6 @@ for (const folder of [
     }
   }
 }
-const routes = ['/llms.txt', '/llms-full.txt', '/rss.xml'];
-// The crawler does not open the version switcher.
-if (source === 'releases') routes.push('/main');
 
 const playgroundEngine = await WebAssembly.compile(
   readFileSync(new URL('../../dist/playground/bumpthis.wasm', import.meta.url))
@@ -95,7 +97,7 @@ export default defineNuxtConfig({
     prerender: {
       concurrency: 4,
       failOnError: true,
-      routes
+      routes: source === 'releases' ? ['/main'] : []
     }
   }
 });
