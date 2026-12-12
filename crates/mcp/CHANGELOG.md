@@ -1,0 +1,17 @@
+# 0.6.0 (2026-12-11)
+
+## Features
+
+- **cli:** render release versions for platform targets ([0a4b4e7](https://github.com/kirchdev/bumpthis/commit/0a4b4e70c3df6e223934b0857ed3bfc9d0e5a4b0))
+
+# 0.5.0 (2026-12-08)
+
+## Features
+
+- **cli:** install bumpthis from npm and crates.io ([50c096e](https://github.com/kirchdev/bumpthis/commit/50c096eb037f08dc128e78da77d92032db480f38))
+
+# 0.1.0 (2026-12-07)
+
+## Features
+
+- **mcp:** serve read-only version predictions over stdio ([b3aeac7](https://github.com/kirchdev/bumpthis/commit/b3aeac732458f5b5f0ee5e1b414037d630c4c4bf))

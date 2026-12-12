@@ -1,0 +1,59 @@
+# 0.6.0 (2026-12-11)
+
+## Features
+
+- **core:** add the pep440 release scheme ([edfb4ee](https://github.com/kirchdev/bumpthis/commit/edfb4eebf19c65576c5466e55da3a9fa9fc4f3c3))
+- **core:** add the four-part version scheme ([6492834](https://github.com/kirchdev/bumpthis/commit/6492834dcf8e61cfcc7854130b5b9b32235115a7))
+- **core:** add sequential release versions ([8aed676](https://github.com/kirchdev/bumpthis/commit/8aed67671a9f63ed8e22c0b567478f98e308f87f))
+- **cli:** render release versions for platform targets ([0a4b4e7](https://github.com/kirchdev/bumpthis/commit/0a4b4e70c3df6e223934b0857ed3bfc9d0e5a4b0))
+- **cli:** support configurable CalVer patterns ([00cda79](https://github.com/kirchdev/bumpthis/commit/00cda79e9a25c2b95d6ec63e34f577ef41f095c2))
+- **cli:** add version targets for eight ecosystems ([6956235](https://github.com/kirchdev/bumpthis/commit/6956235d4b1400cc4f4cbdc9ad8b65f437ca3d60))
+
+# 0.5.0 (2026-12-08)
+
+## Features
+
+- **release:** attach build files without verification evidence ([ffb6bfa](https://github.com/kirchdev/bumpthis/commit/ffb6bfa6a6e158321e7b071270fd22194d92254c))
+- **cli:** publish to npm and crates.io without a stored token ([5bb61f5](https://github.com/kirchdev/bumpthis/commit/5bb61f5e819027605baf01b0a2f5cb7fb9853e86))
+- **changelog:** support custom release note templates ([20ff0ef](https://github.com/kirchdev/bumpthis/commit/20ff0efec5f04b8d04d4abab0082e03060d073e6))
+- **release:** comment on released pull requests and closed issues ([fb879d6](https://github.com/kirchdev/bumpthis/commit/fb879d6225eb7c14f799f9226d3cef490c9912f4))
+- **config:** provide a JSON schema for the configuration ([26ea631](https://github.com/kirchdev/bumpthis/commit/26ea6316cca0f7b0774adaa491ac37535c61d4c3))
+- **release:** raise the bump when a Rust API check requires it ([0f0e44f](https://github.com/kirchdev/bumpthis/commit/0f0e44f34dd4882b28cf847a947b17d333740ada))
+- **cli:** publish snapshot and nightly packages ([a62991b](https://github.com/kirchdev/bumpthis/commit/a62991bb83b766d79aa00af5709bdd07596ca396))
+- **release:** support committed change files ([dcecbb0](https://github.com/kirchdev/bumpthis/commit/dcecbb0bcbac5e018043fb0a84ba06f0244446a3))
+- **cli:** preview release pull requests and publication ([0b76430](https://github.com/kirchdev/bumpthis/commit/0b764301ce872d8bf5ead1a903b220c931850e40))
+- **release:** run commands before the release commit and after publication ([55744c0](https://github.com/kirchdev/bumpthis/commit/55744c09e45299e9984c1d2e0341262fa9ca6774))
+- **cli:** support all commands on Windows ([40b2219](https://github.com/kirchdev/bumpthis/commit/40b22190065851678cf49f91060128d8863d6c4a))
+- **config:** add the plugin foundation ([d70a9d0](https://github.com/kirchdev/bumpthis/commit/d70a9d0e662c70facfae55e9ba12d34eef5c4d28))
+- **release:** publish through registry plugins, with PyPI as the first one ([b21e4b3](https://github.com/kirchdev/bumpthis/commit/b21e4b3de600ae684d2ff7b57a1afe915624df0c))
+- **config:** update version files through plugins ([049bc99](https://github.com/kirchdev/bumpthis/commit/049bc99e13073048a7f21a944c5972187ce0fefb))
+- translate other commit formats through plugins ([2e9c635](https://github.com/kirchdev/bumpthis/commit/2e9c635d083b755d93bc34e59ac1df1daa5ad619))
+- **cli:** install bumpthis from npm and crates.io ([50c096e](https://github.com/kirchdev/bumpthis/commit/50c096eb037f08dc128e78da77d92032db480f38))
+
+## Bug fixes
+
+- publish previews and print plain paths on Windows ([18b47f8](https://github.com/kirchdev/bumpthis/commit/18b47f883e901bfe0f6525e92dd8aca5e047ac54))
+
+# 0.4.0 (2026-12-08)
+
+## Dependencies
+
+- update bumpthis-git to 0.4.0
+
+# 0.2.0 (2026-12-08)
+
+## Features
+
+- **release:** name the component in release titles and link its changes ([947a88e](https://github.com/kirchdev/bumpthis/commit/947a88eac7884222b6e098c90b992dfe7271a7e5))
+
+# 0.1.0 (2026-12-07)
+
+## Features
+
+- **config:** load release settings from the repository ([4bf6f5e](https://github.com/kirchdev/bumpthis/commit/4bf6f5e522b362de0005d91b17ca56450299aeee))
+- **config:** dispatch explicit version-files by updater ([48a3dbe](https://github.com/kirchdev/bumpthis/commit/48a3dbeb2e1e116b0dce53e1faf5fbcd7016dd03))
+- **config:** release changed components on a shared version line ([2d6245a](https://github.com/kirchdev/bumpthis/commit/2d6245a27c1a82ddbd118508a60e56b10805ca6f))
+
+## Bug fixes
+
+- **deps:** update dependencies and reorganize the documentation ([116246e](https://github.com/kirchdev/bumpthis/commit/116246e34e52f0f32fc3b1c65877012cd855f066))
