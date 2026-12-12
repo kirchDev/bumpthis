@@ -1,3 +1,9 @@
+# 0.6.5 (2026-12-12)
+
+## Bug fixes
+
+- **deps:** bump base64 from 0.22.1 to 0.23.1 ([c4708c6](https://github.com/kirchdev/bumpthis/commit/c4708c6b58204251aa1364860d6e65874f55f676))
+
 # 0.6.0 (2026-12-11)
 
 ## Features

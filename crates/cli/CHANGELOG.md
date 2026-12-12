@@ -1,3 +1,10 @@
+# 0.6.5 (2026-12-12)
+
+## Bug fixes
+
+- **deps:** bump base64 from 0.22.1 to 0.23.1 ([c4708c6](https://github.com/kirchdev/bumpthis/commit/c4708c6b58204251aa1364860d6e65874f55f676))
+- **deps:** bump jsonschema from 0.64.1 to 0.65.0 ([cc844d1](https://github.com/kirchdev/bumpthis/commit/cc844d1427368554ee43c5c29ec7af7294b9e821))
+
 # 0.6.4 (2026-12-12)
 
 # 0.6.3 (2026-12-11)

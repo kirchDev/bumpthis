@@ -1,3 +1,10 @@
+# 0.6.5 (2026-12-12)
+
+## Bug fixes
+
+- **deps:** bump dirs from 6.0.0 to 7.0.0 ([c09ffec](https://github.com/kirchdev/bumpthis/commit/c09ffec9d04f82531878aa0faf22b92a48aad622))
+- **deps:** bump jsonschema from 0.64.1 to 0.65.0 ([cc844d1](https://github.com/kirchdev/bumpthis/commit/cc844d1427368554ee43c5c29ec7af7294b9e821))
+
 # 0.6.0 (2026-12-11)
 
 ## Features
