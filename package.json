@@ -31,7 +31,7 @@
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",
     "typecheck": "tsc --noEmit",
-    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && pnpm cargo:fmt && pnpm cargo:clippy && pnpm cargo:test && pnpm check:playground && pnpm check:distribution",
+    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && node --test scripts/comparison-notes.test.ts && pnpm cargo:fmt && pnpm cargo:clippy && pnpm cargo:test && pnpm check:playground && pnpm check:distribution",
     "check:fix": "pnpm lint:fix && pnpm format:fix && pnpm cargo:fmt:fix",
     "check:gitlab": "cargo test -p bumpthis --test gitlab_component",
     "check:distribution": "bash scripts/check-distribution.sh",
