@@ -13,7 +13,7 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 
 ## Development setup
 
-Requires [rustup](https://rustup.rs/), Node **24+** and pnpm **12**. `rust-toolchain.toml` pins the Rust version, and rustup installs it on the first `cargo` call. After cloning, `pnpm install` wires the husky hooks. `pnpm check` is the gate CI runs — lint, format and the policy check for the meta layer, then `cargo fmt`, `cargo clippy` and `cargo test` for the workspace and the WASM playground's build and test. Keep it green before you push; `pnpm check:fix` fixes lint and format. On Linux, the offline CLI tests use `strace` to deny socket creation in the command and its subprocesses.
+Requires [rustup](https://rustup.rs/), Node **24+** and pnpm **12**. `rust-toolchain.toml` pins the Rust version, and rustup installs it on the first `cargo` call. After cloning, `pnpm install` wires the husky hooks. `pnpm check` is the gate CI runs — lint, format, the policy check and the comparison note test, then `cargo fmt`, `cargo clippy` and `cargo test` for the workspace and the WASM playground's build and test. Keep it green before you push; `pnpm check:fix` fixes lint and format. On Linux, the offline CLI tests use `strace` to deny socket creation in the command and its subprocesses.
 
 The [contributing pages](docs/8.contributing/index.md) explain why the repository is set up this way and hold the maintainer steps, including how to run and publish [the website](docs/8.contributing/8.website.md).
 
@@ -30,6 +30,10 @@ The [contributing pages](docs/8.contributing/index.md) explain why the repositor
 | `crates/playground` | The core as WebAssembly, with the browser demo                          |
 
 The Node package at the root is only the meta layer — lint, format, commit hooks and the `pnpm check` gate.
+
+## Comparison pages
+
+Give every Partly rating a short hover note that explains the limitation or condition, verified against the project's documentation or code. Add a Yes or No note only when the rating would otherwise be misleading. See the [comparison page guidelines](docs/8.contributing/8.website.md#comparison-pages) for table structure and verification.
 
 ## Brand
 
