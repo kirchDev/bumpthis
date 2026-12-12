@@ -9,7 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 bumpthis-core = { path = "../core", version = "0.6.0" }
 bumpthis-git = { path = "../git", version = "0.6.0" }
 serde = { version = "1", features = ["derive"] }
