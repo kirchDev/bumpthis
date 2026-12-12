@@ -1,6 +1,6 @@
 [package]
 name = "bumpthis-git"
-version = "0.6.0"
+version = "0.6.6"
 description = "Reads commits and tags from a Git repository for bumpthis."
 license = "MIT"
 publish = ["crates-io"]
@@ -9,10 +9,10 @@ homepage.workspace = true
 repository.workspace = true
 
 [dev-dependencies]
-bumpthis-core = { path = "../core", version = "0.6.0" }
+bumpthis-core = { path = "../core", version = "0.6.6" }
 
 [lints]
 workspace = true
 
 [dependencies]
-bumpthis-core = { path = "../core", version = "0.6.0" }
+bumpthis-core = { path = "../core", version = "0.6.6" }

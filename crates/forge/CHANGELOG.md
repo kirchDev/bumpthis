@@ -1,3 +1,10 @@
+# 0.6.6 (2026-12-12)
+
+## Dependencies
+
+- update bumpthis-core to 0.6.6
+- update bumpthis-git to 0.6.6
+
 # 0.6.5 (2026-12-12)
 
 ## Bug fixes

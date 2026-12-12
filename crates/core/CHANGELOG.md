@@ -1,3 +1,9 @@
+# 0.6.6 (2026-12-12)
+
+## Bug fixes
+
+- **deps:** bump minijinja from 2.24.0 to 3.1.0 ([5a024d7](https://github.com/kirchdev/bumpthis/commit/5a024d7e07b8651ff49fc492d9e991fc01113ea7))
+
 # 0.6.0 (2026-12-11)
 
 ## Features
