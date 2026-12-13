@@ -3,7 +3,7 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/_assets/brand/wordmark-dark.svg">
-    <img src="docs/_assets/brand/wordmark.svg" alt="bumpthis" height="48">
+    <img src="docs/_assets/brand/wordmark.svg" alt="bumpthis!" height="48">
   </picture>
 </h1>
 
@@ -38,18 +38,13 @@ cargo install --locked bumpthis
 
 Run it in a checkout with its release history and tags. Release binaries, the container image, the GitHub Action and the agent skills are covered in [Installation](https://bumpthis.dev/getting-started/installation); your [first run](https://bumpthis.dev/getting-started/first-run) walks through the read-only commands.
 
-## 🎨 Assets & branding
-
-The wordmark `bumpthis!` and the mark `b!` end in the Conventional Commits marker for a breaking change, with only the exclamation mark in emerald.
-
-> [!NOTE]
-> The wordmark is **AI-assisted placeholder artwork** — a stand-in to be replaced at some point, with no fixed timeline. No image generator was involved: it is typeset, not drawn.
-
-Files, colours, typeface and licence are on the [Branding](https://bumpthis.dev/contributing/branding) page.
-
 ## 🤝 Contributing
 
 PRs welcome — branch off `dev`, use Conventional Commits and keep `pnpm check` green. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## 🎨 Assets & Branding
+
+The [wordmark](docs/_assets/brand/wordmark.svg) is set in Geist Bold. The [Branding page](https://bumpthis.dev/contributing/branding) lists the assets and explains how to rebuild them.
 
 ## 🛣️ Versioning
 
