@@ -26,7 +26,7 @@ const releaseRedirects = editions.flatMap(({ ref, prefix }) => {
     return [...paths].map((path) => ({ from: `/${path}`, to: prefix }));
   });
 });
-const redirects = [
+const releaseAliasRules = [
   ...releaseRedirects.map(({ from, to }) => `${from} ${to || '/'} 301`),
   ...releaseRedirects.map(({ from, to }) => `${from}/* ${to}/:splat 301`)
 ];
@@ -88,8 +88,18 @@ export default defineNuxtConfig({
   linkChecker: { failOnError: true, report: { json: true } },
   hooks: {
     'nitro:init'(nitro) {
-      if (source !== 'releases' || !nitro.options.static) return;
+      if (!nitro.options.static) return;
       nitro.hooks.hook('prerender:done', () => {
+        // Export Duxt's redirect only in editions that contain the rename.
+        const redirects = Object.entries(nitro.options.routeRules).flatMap(
+          ([path, { redirect }]) =>
+            path.endsWith('/contributing/cut-a-release') &&
+            redirect?.statusCode === 301
+              ? [`${path} ${redirect.to} 301`]
+              : []
+        );
+        if (source === 'releases') redirects.push(...releaseAliasRules);
+        if (!redirects.length) return;
         writeFileSync(
           join(nitro.options.output.publicDir, '_redirects'),
           `${redirects.join('\n')}\n`
