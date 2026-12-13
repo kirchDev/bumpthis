@@ -13,9 +13,7 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 
 ## Development setup
 
-Requires [rustup](https://rustup.rs/), Node **24+** and pnpm **12**. `rust-toolchain.toml` pins the Rust version, and rustup installs it on the first `cargo` call. After cloning, `pnpm install` wires the husky hooks. `pnpm check` is the gate CI runs — lint, format, the policy check and the comparison note test, then `cargo fmt`, `cargo clippy` and `cargo test` for the workspace and the WASM playground's build and test. Keep it green before you push; `pnpm check:fix` fixes lint and format. On Linux, the offline CLI tests use `strace` to deny socket creation in the command and its subprocesses.
-
-The [contributing pages](docs/8.contributing/index.md) explain why the repository is set up this way and hold the maintainer steps, including how to run and publish [the website](docs/8.contributing/8.website.md).
+See [Development](docs/8.contributing/0.development.md) for local setup, CLI commands and the `pnpm check` gate. The [website guide](docs/8.contributing/8.website.md) covers running, building and publishing the docs site.
 
 ### Repository layout
 
@@ -59,7 +57,7 @@ Husky lints and formats staged files on commit; if a hook fails, fix it and comm
 
 ## Releases
 
-The crates share one version line: merging the promotion PR from `dev` into `main` with a merge commit opens or refreshes the managed release PR, and merging that PR publishes the crates that changed and their dependents. [Cut a release](docs/8.contributing/5.cut-a-release.md) covers the rehearsal, the release steps and retries, with [registry access](docs/8.contributing/6.registry-access.md) and the [GitLab Catalog component](docs/8.contributing/7.publish-the-gitlab-component.md) on their own pages.
+The crates share one version line: merging the promotion PR from `dev` into `main` with a merge commit opens or refreshes the managed release PR, and merging that PR publishes the crates that changed and their dependents. [Releases](docs/8.contributing/1.releases.md) covers the rehearsal, the release steps and retries, with [registry access](docs/8.contributing/6.registry-access.md) and the [GitLab Catalog component](docs/8.contributing/7.publish-the-gitlab-component.md) on their own pages.
 
 ## Agent instructions
 
