@@ -142,16 +142,29 @@ export default defineAppConfig({
         }
       ],
       demo: {
-        height: '8rem',
         tabs: [
           {
             label: 'Terminal',
             terminal: [
               { prompt: '~/search-app $' },
-              { command: 'git describe --tags --abbrev=0' },
+              { command: 'git tag --list' },
               { output: 'v1.3.2' },
               { command: 'bumpthis next' },
-              { output: '1.4.0 (minor)' }
+              { output: '1.4.0 (minor)' },
+              { command: 'bumpthis changelog' },
+              {
+                output: [
+                  '# 1.4.0',
+                  '',
+                  '## Features',
+                  '',
+                  '- export search results',
+                  '',
+                  '## Bug fixes',
+                  '',
+                  '- keep saved filters'
+                ].join('\n')
+              }
             ]
           }
         ]
@@ -272,6 +285,7 @@ export default defineAppConfig({
           }
         }
       ],
+      featuresTitle: 'Plan and publish releases',
       features: [
         {
           title: 'Manage releases in CI',
