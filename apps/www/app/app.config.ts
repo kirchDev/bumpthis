@@ -84,8 +84,9 @@ export default defineAppConfig({
     decisionLog: { section: 'contributing' },
     landing: {
       badge: {
-        label: 'v{version}',
-        icon: 'lucide:tag',
+        label: 'v{version} released',
+        icon: 'lucide:rocket',
+        variant: 'default',
         to: '/releases'
       },
       headline: 'Know what you’re releasing',
@@ -141,11 +142,10 @@ export default defineAppConfig({
         }
       ],
       demo: {
-        height: '16rem',
+        height: '8rem',
         tabs: [
           {
             label: 'Terminal',
-            icon: 'lucide:square-terminal',
             terminal: [
               { prompt: '~/search-app $' },
               { command: 'git describe --tags --abbrev=0' },
@@ -153,19 +153,26 @@ export default defineAppConfig({
               { command: 'bumpthis next' },
               { output: '1.4.0 (minor)' }
             ]
-          },
-          {
-            label: 'First run',
-            icon: 'lucide:book-open-text',
-            to: '/getting-started/first-run'
           }
         ]
       },
       showcase: [
         {
+          badge: 'Release prediction',
+          icon: 'lucide:git-commit-horizontal',
           title: 'See why the version changes',
           description:
-            'Check what each commit contributes. The explanation identifies the rule that applies to each commit and the commit that determines the bump.',
+            'Run bumpthis explain to see how Conventional Commits turn into a version bump.',
+          bullets: [
+            {
+              icon: 'lucide:list',
+              label: 'See the bump and rule for each commit.'
+            },
+            {
+              icon: 'lucide:git-commit-horizontal',
+              label: 'Find the commit that determines the next version.'
+            }
+          ],
           action: {
             label: 'Make your first prediction',
             to: '/getting-started/first-run'
@@ -189,9 +196,25 @@ export default defineAppConfig({
           }
         },
         {
+          badge: 'Monorepos',
+          icon: 'lucide:boxes',
           title: 'Release the parts of a monorepo that changed',
           description:
-            'Map each component to a directory. A version family gives components that release together the same version. Enable dependency bumps to release consumers when their dependencies change.',
+            'Set a directory for each component and choose how its version relates to the others.',
+          bullets: [
+            {
+              icon: 'lucide:folder-open',
+              label: 'Assign each changed path to its deepest component.'
+            },
+            {
+              icon: 'lucide:git-branch',
+              label: 'Keep releasing components on a shared version line.'
+            },
+            {
+              icon: 'lucide:package-check',
+              label: 'Opt in to releasing dependent packages.'
+            }
+          ],
           action: {
             label: 'Configure a monorepo',
             to: '/predict/release-a-monorepo'
@@ -219,9 +242,26 @@ export default defineAppConfig({
           }
         },
         {
+          badge: 'Playground',
+          icon: 'lucide:flask-conical',
           title: 'Try a release prediction in your browser',
           description:
-            'Change the base tag or edit the commits in the playground. The same prediction engine runs in the browser as WebAssembly and updates the version, release notes, and explanation as you edit.',
+            'Use the same prediction engine as the CLI, compiled to WebAssembly.',
+          bullets: [
+            {
+              icon: 'lucide:pencil',
+              label: 'Edit the last tag and commit messages.'
+            },
+            {
+              icon: 'lucide:list-tree',
+              label:
+                'Read the next version, commit decisions, and release notes.'
+            },
+            {
+              icon: 'lucide:external-link',
+              label: 'Share an example with its inputs.'
+            }
+          ],
           action: { label: 'Open the playground', to: '/playground' },
           full: true,
           demo: {
@@ -262,25 +302,31 @@ export default defineAppConfig({
           to: '/predict/check-a-rust-api'
         }
       ],
-      highlightsTitle: 'Release diagnostics and verification',
+      highlightsTitle: 'More tools for release workflows',
       highlights: [
         {
-          title: 'Diagnose a missing bump',
-          description:
-            'Run bumpthis doctor to check why no release is pending.',
+          title: 'Diagnose a missing bump with bumpthis doctor',
           icon: 'lucide:stethoscope'
         },
         {
-          title: 'Connect an agent',
-          description:
-            'Use the MCP server to inspect release predictions and notes.',
+          title: 'Inspect release predictions with MCP',
           icon: 'lucide:plug'
         },
         {
-          title: 'Sign and verify releases',
-          description:
-            'Sign Git tags and attach signed provenance for release artifacts.',
+          title: 'Sign Git tags and attach signed provenance',
           icon: 'lucide:badge-check'
+        },
+        {
+          title: 'Predict releases from local Git history',
+          icon: 'lucide:terminal'
+        },
+        {
+          title: 'Choose SemVer, CalVer, or another version scheme',
+          icon: 'lucide:calendar-days'
+        },
+        {
+          title: 'Update version files across packages',
+          icon: 'lucide:file-pen-line'
         }
       ]
     }
