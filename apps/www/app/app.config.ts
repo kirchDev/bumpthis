@@ -84,7 +84,7 @@ export default defineAppConfig({
     decisionLog: { section: 'contributing' },
     landing: {
       badge: {
-        label: '{version} released',
+        label: 'v{version} released',
         icon: 'lucide:rocket',
         variant: 'default',
         to: '/releases'
