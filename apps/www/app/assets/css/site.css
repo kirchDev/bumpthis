@@ -14,3 +14,10 @@ section:has(> #duxt-demo) > :not(h2) {
   max-width: 48rem;
   margin-inline: auto;
 }
+
+/* Let a full-width showcase frame use the width needed by the playground. */
+section[aria-labelledby^='duxt-showcase-']
+  > .flex-col
+  > :has(> [data-duxt-window]) {
+  align-self: stretch;
+}
