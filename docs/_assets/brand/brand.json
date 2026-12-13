@@ -15,6 +15,9 @@
     "file": "package/dist/fonts/geist-sans/Geist-Bold.ttf",
     "sha256": "f911b9088a14bbc90214a8c0c69fed11320f6976fb9445a90029b2196879b2f8"
   },
-  "faviconText": "b!",
+  "faviconSegments": [
+    { "text": "b", "color": "text" },
+    { "text": "!", "color": "accent" }
+  ],
   "outputs": ["docs/_assets/brand", "apps/www/public"]
 }
