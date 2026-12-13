@@ -224,7 +224,12 @@ export default defineAppConfig({
             'Change the base tag or edit the commits in the playground. The same prediction engine runs in the browser as WebAssembly and updates the version, release notes, and explanation as you edit.',
           action: { label: 'Open the playground', to: '/playground' },
           full: true,
-          demo: { type: 'frame', to: '/playground', height: '38rem' }
+          demo: {
+            type: 'frame',
+            to: '/playground',
+            height: '38rem',
+            chrome: false
+          }
         }
       ],
       features: [
