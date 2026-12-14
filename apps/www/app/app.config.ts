@@ -254,30 +254,28 @@ export default defineAppConfig({
         {
           badge: 'Playground',
           icon: 'lucide:flask-conical',
-          title: 'Try a release prediction in your browser',
+          title: 'See what your commits will release',
           description:
             'Use the same prediction engine as the CLI, compiled to WebAssembly.',
           bullets: [
             {
               icon: 'lucide:pencil',
-              label: 'Edit the last tag and commit messages.'
+              label: 'Try your own tag and commit messages.'
             },
             {
               icon: 'lucide:list-tree',
-              label:
-                'Read the next version, commit decisions, and release notes.'
+              label: 'See the predicted version and the rule for each commit.'
             },
             {
               icon: 'lucide:external-link',
-              label: 'Share an example with its inputs.'
+              label: 'Carry your inputs over to the full playground.'
             }
           ],
-          action: { label: 'Open the playground', to: '/playground' },
-          full: true,
+          action: { label: 'Explore the playground', to: '/playground' },
+          // The local showcase renders this demo inline.
           demo: {
             type: 'frame',
-            to: '/playground',
-            height: '38rem',
+            to: '/playground/embed',
             chrome: false
           }
         }
