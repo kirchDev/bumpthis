@@ -594,10 +594,7 @@ pub(crate) fn release_edits(
             Some(RootFile::Regular(bytes)) => {
                 let old = str::from_utf8(&bytes)
                     .map_err(|_| invalid(format!("Changelog '{path}' is not UTF-8.")))?;
-                if !old.is_empty() {
-                    text.push('\n');
-                    text.push_str(old);
-                }
+                text = super::changelog::insert_sections(old, &text);
             }
             Some(RootFile::NonRegular) => {
                 return Err(invalid(format!(
