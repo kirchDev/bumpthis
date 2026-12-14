@@ -11,7 +11,8 @@
 }
 
 section:has(> #duxt-demo) > :not(h2) {
-  max-width: 48rem;
+  width: 100%;
+  max-width: clamp(48rem, 60vw, 72rem);
   margin-inline: auto;
 }
 
