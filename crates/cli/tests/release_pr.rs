@@ -480,6 +480,47 @@ mod lifecycle {
     }
 
     #[test]
+    fn managed_candidate_checks_npm_ranges_against_the_prerelease() {
+        for (range, satisfied) in [(">=0.0.0 <1", false), (">=0.1.0-rc.1 <1", true)] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::create_dir(repo.0.join("companion")).unwrap();
+            for (file, contents) in [
+                (
+                    "package.json",
+                    r#"{"name":"widget","version":"0.0.0"}"#.to_owned(),
+                ),
+                (
+                    "companion/package.json",
+                    format!(r#"{{"name":"companion","peerDependencies":{{"widget":"{range}"}}}}"#),
+                ),
+            ] {
+                fs::write(repo.0.join(file), contents).unwrap();
+            }
+            repo.git(&["add", "."]);
+            repo.commit("feat: first release");
+            let path = mock_forge(&repo);
+            executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+            let result = release_with(&repo, &path, &["--prerelease", "rc", "--dry-run", "--json"]);
+            let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(result.status.success(), satisfied, "{doc}");
+            if !satisfied {
+                let blocked = doc["data"]["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|step| step["state"] == "blocked")
+                    .unwrap();
+                let message = blocked["action"].as_str().unwrap();
+                assert!(
+                    message.contains("error[manifest.invalid]")
+                        && message.contains("'0.1.0-rc.1' does not satisfy"),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn managed_candidate_writes_platform_versions_to_their_own_fields() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
