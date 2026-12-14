@@ -10,12 +10,6 @@
   --ring: var(--primary);
 }
 
-section:has(> #duxt-demo) > :not(h2) {
-  width: 100%;
-  max-width: clamp(48rem, 60vw, 72rem);
-  margin-inline: auto;
-}
-
 /* Let a full-width showcase frame use the width needed by the playground. */
 section[aria-labelledby^='duxt-showcase-']
   > .flex-col
