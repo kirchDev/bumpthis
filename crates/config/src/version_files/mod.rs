@@ -136,24 +136,25 @@ fn requirement(
     if requirement == "*" {
         return Ok(());
     }
-    let old = requirement
-        .strip_prefix(['^', '~', '='])
-        .unwrap_or(requirement);
-    let short = old.split('.').count() <= 2
-        && old
-            .split('.')
-            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    if !semver(old) && !short {
-        return Err(format!(
-            "Cannot preserve internal dependency constraint '{value}'."
-        ));
-    }
+    let old = literal_requirement_version(requirement)
+        .ok_or_else(|| format!("Cannot preserve internal dependency constraint '{value}'."))?;
     edit.replace(
         token,
         value,
         value.len() - old.len()..value.len(),
         new.as_str(),
     )
+}
+
+fn literal_requirement_version(requirement: &str) -> Option<&str> {
+    let version = requirement
+        .strip_prefix(['^', '~', '='])
+        .unwrap_or(requirement);
+    let short = version.split('.').count() <= 2
+        && version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (short || semver(version)).then_some(version)
 }
 
 enum Document<'s> {

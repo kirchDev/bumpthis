@@ -520,6 +520,68 @@ fn preserves_ordinary_short_constraints_and_versionless_local_links() {
 }
 
 #[test]
+fn keeps_satisfied_npm_ranges_verbatim() {
+    let consumer = r#"{
+  "name": "companion",
+  "dependencies": {"@scope/lib": ">=0.15.0  <1"},
+  "devDependencies": {"@scope/lib": "workspace:0.15.x || 0.16.x"},
+  "peerDependencies": {"alias": "npm:@scope/lib@0.15.0 - 0.16"},
+  "optionalDependencies": {"@scope/lib": ">=0.15.0"}
+}
+"#;
+    let repo = repository(&[
+        (
+            "lib/package.json",
+            r#"{"name":"@scope/lib","version":"0.15.0"}"#,
+        ),
+        ("consumer/package.json", consumer),
+    ]);
+    let result = repo.run("update-versions", &["lib/package.json=0.16.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]),
+        "lib/package.json"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("consumer/package.json")).unwrap(),
+        consumer
+    );
+}
+
+#[test]
+fn refuses_unsatisfied_and_invalid_npm_ranges_before_staging() {
+    let path = "consumer/package.json";
+    for (spec, reason) in [
+        ("npm:@scope/lib@>=0.15.0 <1", "does not satisfy"),
+        ("npm:@scope/lib@>=", "invalid"),
+    ] {
+        let consumer = format!(r#"{{"name":"companion","peerDependencies":{{"alias":"{spec}"}}}}"#);
+        let repo = repository(&[
+            (
+                "lib/package.json",
+                r#"{"name":"@scope/lib","version":"0.15.0"}"#,
+            ),
+            (path, &consumer),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=1.0.0", "--json"]);
+        let doc: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(2), "{doc}");
+        let error = &doc["error"];
+        assert_eq!(error["code"], "manifest.invalid");
+        assert_eq!(error["location"]["value"], path);
+        let message = error["message"].as_str().unwrap();
+        for detail in [reason, spec, "companion", "'alias'", "'1.0.0'"] {
+            assert!(message.contains(detail), "{message}");
+        }
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
 fn stages_only_the_released_package_for_unconstrained_internal_dependencies() {
     for (manifest, package, consumer) in [
         (
@@ -637,14 +699,15 @@ fn updates_local_cargo_identities_and_disambiguated_edges() {
 
 #[test]
 fn npm_v3_changes_manifest_entries_and_preserves_registry_packages_and_links() {
-    for group in [
-        "dependencies",
-        "devDependencies",
-        "optionalDependencies",
-        "peerDependencies",
+    for (group, spec, expected_spec) in [
+        ("dependencies", "^1.0.0", "^2.0.0"),
+        ("devDependencies", "^1.0.0", "^2.0.0"),
+        ("optionalDependencies", "^1.0.0", "^2.0.0"),
+        ("peerDependencies", "^1.0.0", "^2.0.0"),
+        ("peerDependencies", ">=1 <3", ">=1 <3"),
     ] {
         let root = format!(
-            r#"{{"name":"app","workspaces":["lib"],"version":"4.0.0","{group}":{{"lib":"^1.0.0"}}}}"#
+            r#"{{"name":"app","workspaces":["lib"],"version":"4.0.0","{group}":{{"lib":"{spec}"}}}}"#
         );
         let lock = format!(
             r#"{{"name":"app","lockfileVersion":3,"version":"4.0.0","packages":{{"":{root},"lib":{{"version":"1.0.0"}},"node_modules/lib":{{"resolved":"lib","link":true}},"node_modules/x/node_modules/lib":{{"version":"1.0.0","resolved":"registry","integrity":"abc"}}}}}}"#
@@ -665,7 +728,7 @@ fn npm_v3_changes_manifest_entries_and_preserves_registry_packages_and_links() {
         );
         let expected = lock
             .replace("4.0.0", "4.1.0")
-            .replace("^1.0.0", "^2.0.0")
+            .replace(spec, expected_spec)
             .replace(r#""lib":{"version":"1.0.0""#, r#""lib":{"version":"2.0.0""#);
         assert_eq!(repo.git(&["show", ":package-lock.json"]), expected);
     }

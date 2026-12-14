@@ -17,7 +17,6 @@ export default defineAppConfig({
     locales: ['en-GB'],
     version,
     feedback: false,
-    since: { hideOlder: false },
     sources: [
       {
         ...(released
@@ -83,9 +82,15 @@ export default defineAppConfig({
     sidebar: { pageIcons: false },
     decisionLog: { section: 'contributing' },
     landing: {
+      badge: {
+        label: 'v{version} released',
+        icon: 'lucide:rocket',
+        variant: 'default',
+        to: '/releases'
+      },
       headline: 'Know what you’re releasing',
       description:
-        'bumpthis reads Conventional Commits to predict the next version, explain the bump and publish your release.',
+        'bumpthis reads Conventional Commits to predict the next version, explain the bump, and publish your release.',
       command: {
         sync: 'install',
         choices: [
@@ -110,7 +115,7 @@ export default defineAppConfig({
           {
             label: 'GitHub Action',
             icon: 'simple-icons:githubactions',
-            command: `- uses: ${repo}@${tag}`
+            command: `- uses: ${repo}@${tag}\n  with:\n    version: ${tag}`
           }
         ]
       },
@@ -128,8 +133,7 @@ export default defineAppConfig({
         }
       ],
       stats: [
-        { value: '5', label: 'install methods', icon: 'lucide:download' },
-        { value: '6', label: 'CI platforms', icon: 'lucide:workflow' },
+        { value: '6', label: 'CI integrations', icon: 'lucide:workflow' },
         {
           value: '0',
           label: 'tokens for local predictions',
@@ -137,7 +141,6 @@ export default defineAppConfig({
         }
       ],
       demo: {
-        height: '22rem',
         tabs: [
           {
             label: 'Terminal',
@@ -145,67 +148,195 @@ export default defineAppConfig({
               { prompt: '~/search-app $' },
               { command: 'bumpthis next' },
               { output: '1.4.0 (minor)' },
-              { command: 'bumpthis explain' },
+              { command: 'bumpthis changelog' },
               {
                 output: [
-                  '54ead8e  fix: keep saved filters  patch (type mapping)',
-                  '7914f12  feat: export search results  minor (type mapping)',
-                  '54ead8e  strategy: unknown (none)',
-                  '7914f12  strategy: unknown (none)',
-                  'Deciding commit: 7914f12  feat: export search results',
-                  '1.4.0 (minor)'
+                  '# 1.4.0',
+                  '',
+                  '## Features',
+                  '',
+                  '- export search results',
+                  '',
+                  '## Bug fixes',
+                  '',
+                  '- keep saved filters'
                 ].join('\n')
               }
             ]
           }
         ]
       },
-      features: [
+      showcase: [
         {
-          title: 'Explain the next version',
-          description: 'See which commits change the version and why.',
-          icon: 'lucide:git-commit-horizontal'
+          badge: 'Release prediction',
+          icon: 'lucide:git-commit-horizontal',
+          title: 'See why the version changes',
+          description:
+            'Run bumpthis explain to see how Conventional Commits turn into a version bump.',
+          bullets: [
+            {
+              icon: 'lucide:list',
+              label: 'See the bump and rule for each commit.'
+            },
+            {
+              icon: 'lucide:git-commit-horizontal',
+              label: 'Find the commit that determines the next version.'
+            }
+          ],
+          action: {
+            label: 'Make your first prediction',
+            to: '/getting-started/first-run'
+          },
+          demo: {
+            type: 'terminal',
+            terminal: [
+              { prompt: '~/search-app $' },
+              { command: 'bumpthis explain' },
+              {
+                output: [
+                  '836e10b  fix: keep saved filters  patch (type mapping)',
+                  '860d7e2  feat: export search results  minor (type mapping)',
+                  '836e10b  strategy: unknown (none)',
+                  '860d7e2  strategy: unknown (none)',
+                  'Deciding commit: 860d7e2  feat: export search results',
+                  '1.4.0 (minor)'
+                ].join('\n')
+              }
+            ]
+          }
         },
+        {
+          badge: 'Monorepos',
+          icon: 'lucide:boxes',
+          title: 'Release the parts of a monorepo that changed',
+          description:
+            'Set a directory for each component and choose how its version relates to the others.',
+          bullets: [
+            {
+              icon: 'lucide:folder-open',
+              label: 'Assign each changed path to its deepest component.'
+            },
+            {
+              icon: 'lucide:git-branch',
+              label: 'Keep releasing components on a shared version line.'
+            },
+            {
+              icon: 'lucide:package-check',
+              label: 'Opt in to releasing dependent packages.'
+            }
+          ],
+          action: {
+            label: 'Configure a monorepo',
+            to: '/predict/release-a-monorepo'
+          },
+          demo: {
+            type: 'code',
+            files: [
+              {
+                name: 'bumpthis.toml',
+                language: 'toml',
+                code: [
+                  'bump-dependents = true',
+                  '',
+                  '[version-families]',
+                  'workspace = ["bumpthis", "bumpthis-core"]',
+                  '',
+                  '[components.bumpthis]',
+                  'path = "crates/cli"',
+                  '',
+                  '[components.bumpthis-core]',
+                  'path = "crates/core"'
+                ].join('\n')
+              }
+            ]
+          }
+        },
+        {
+          badge: 'Playground',
+          icon: 'lucide:flask-conical',
+          title: 'See what your commits will release',
+          description:
+            'Use the same prediction engine as the CLI, compiled to WebAssembly.',
+          bullets: [
+            {
+              icon: 'lucide:pencil',
+              label: 'Try your own tag and commit messages.'
+            },
+            {
+              icon: 'lucide:list-tree',
+              label: 'See the predicted version and the rule for each commit.'
+            },
+            {
+              icon: 'lucide:external-link',
+              label: 'Carry your inputs over to the full playground.'
+            }
+          ],
+          action: { label: 'Explore the playground', to: '/playground' },
+          // The local showcase renders this demo inline.
+          demo: {
+            type: 'frame',
+            to: '/playground/embed',
+            chrome: false
+          }
+        }
+      ],
+      featuresTitle: 'Plan and publish releases',
+      features: [
         {
           title: 'Manage releases in CI',
           description:
             'Prepare a release pull request, then tag and publish its merge.',
-          icon: 'lucide:git-pull-request'
-        },
-        {
-          title: 'Release a monorepo',
-          description:
-            'Version components independently or share a version across a family.',
-          icon: 'lucide:boxes'
-        },
-        {
-          title: 'Predict releases offline',
-          description:
-            'Read commits and release tags from your local Git checkout.',
-          icon: 'lucide:wifi-off'
+          icon: 'lucide:git-pull-request',
+          to: '/prepare/manage-a-release-pull-request'
         },
         {
           title: 'Preview release notes',
           description:
             'Review the changelog for the next release before tagging it.',
-          icon: 'lucide:file-text'
+          icon: 'lucide:file-text',
+          to: '/prepare/customize-release-notes'
         },
         {
-          title: 'Find out why a release is quiet',
-          description: 'Use doctor to see why no version bump is pending.',
-          icon: 'lucide:stethoscope'
+          title: 'Pass predictions to CI jobs',
+          description:
+            'Use the predicted version and bump in downstream build jobs.',
+          icon: 'lucide:workflow',
+          to: '/integrate/run-in-ci'
         },
         {
           title: 'Check Rust API changes',
           description:
             'Raise the planned bump when a public API change requires it.',
-          icon: 'lucide:shield-check'
+          icon: 'lucide:shield-check',
+          to: '/predict/check-a-rust-api'
         },
         {
-          title: 'Connect an agent',
+          title: 'Diagnose a missing bump',
           description:
-            'Use the MCP server to inspect release predictions and notes.',
-          icon: 'lucide:plug'
+            'Check release tags, configuration, and commits with bumpthis doctor.',
+          icon: 'lucide:stethoscope',
+          to: '/getting-started/first-run'
+        },
+        {
+          title: 'Update version files',
+          description:
+            'Stage new versions, internal dependency requirements, and lockfile updates in one edit.',
+          icon: 'lucide:file-pen-line',
+          to: '/prepare/update-version-files'
+        },
+        {
+          title: 'Sign and verify releases',
+          description:
+            'Sign Git tags and attach signed provenance to release artifacts.',
+          icon: 'lucide:badge-check',
+          to: '/publish/sign-and-verify-a-release'
+        },
+        {
+          title: 'Connect a coding agent',
+          description:
+            'Use MCP to give your coding agent access to release predictions and notes.',
+          icon: 'lucide:plug',
+          to: '/integrate/use-a-coding-agent'
         }
       ]
     }

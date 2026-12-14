@@ -480,6 +480,47 @@ mod lifecycle {
     }
 
     #[test]
+    fn managed_candidate_checks_npm_ranges_against_the_prerelease() {
+        for (range, satisfied) in [(">=0.0.0 <1", false), (">=0.1.0-rc.1 <1", true)] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::create_dir(repo.0.join("companion")).unwrap();
+            for (file, contents) in [
+                (
+                    "package.json",
+                    r#"{"name":"widget","version":"0.0.0"}"#.to_owned(),
+                ),
+                (
+                    "companion/package.json",
+                    format!(r#"{{"name":"companion","peerDependencies":{{"widget":"{range}"}}}}"#),
+                ),
+            ] {
+                fs::write(repo.0.join(file), contents).unwrap();
+            }
+            repo.git(&["add", "."]);
+            repo.commit("feat: first release");
+            let path = mock_forge(&repo);
+            executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+            let result = release_with(&repo, &path, &["--prerelease", "rc", "--dry-run", "--json"]);
+            let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(result.status.success(), satisfied, "{doc}");
+            if !satisfied {
+                let blocked = doc["data"]["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|step| step["state"] == "blocked")
+                    .unwrap();
+                let message = blocked["action"].as_str().unwrap();
+                assert!(
+                    message.contains("error[manifest.invalid]")
+                        && message.contains("'0.1.0-rc.1' does not satisfy"),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn managed_candidate_writes_platform_versions_to_their_own_fields() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
@@ -2351,6 +2392,30 @@ suite = ["cli", "lib"]
         assert!(prepared.status.success(), "{prepared:?}");
         let pull = merge_prepared(&repo, method);
         (repo, path, pull)
+    }
+
+    #[test]
+    fn publishes_the_new_sections_from_a_titled_shared_changelog() {
+        let (repo, path, _) = merged_packages_with(MergeMethod::Squash, "", |repo| {
+            fs::write(
+                repo.0.join("NEWS.md"),
+                "# CHANGELOG\n\nAll changes are recorded here.\n\n## Previous release\n\n- Older feature\n",
+            )
+            .unwrap();
+        });
+        let out = publish(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        let shared = repo.git(&["show", "HEAD^:NEWS.md"]);
+        let cli = shared.find("\n# cli 0.1.0 (2026-02-03)").unwrap();
+        let lib = shared.find("\n# lib 0.1.0 (2026-02-03)").unwrap();
+        let older = shared.find("\n## Previous release").unwrap();
+        assert!(shared.starts_with("# CHANGELOG\n\nAll changes are recorded here.\n"));
+        assert!(cli < lib && lib < older, "{shared}");
+        let record: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("release-lib-v0.1.0")).unwrap()).unwrap();
+        let body = record["body"].as_str().unwrap();
+        assert!(body.contains("introduce filters"), "{body}");
+        assert!(!body.contains("Older feature"), "{body}");
     }
 
     fn merge_prepared(repo: &Repo, method: MergeMethod) -> Value {
@@ -5040,6 +5105,83 @@ fi
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(repo.0.join("closed").exists());
+    }
+
+    #[test]
+    fn release_pr_places_the_new_section_under_a_changelog_title_or_at_the_top() {
+        for (old, before, after) in [
+            (
+                "# Changelog\n\nAll changes are recorded here.\n\n## Previous release\n",
+                "# Changelog\n\nAll changes are recorded here.\n\n",
+                "\n\n## Previous release",
+            ),
+            (
+                "# changelog\r\n\r\n## Previous release\r\n\r\n- Older feature\r\n",
+                "# changelog\r\n\r\n",
+                "\n\n## Previous release\r\n\r\n- Older feature",
+            ),
+            ("# Changelog", "# Changelog\n\n", ""),
+            ("# Changelog\n  ", "# Changelog\n  \n", ""),
+            ("# Unreleased\n", "", "\n\n# Unreleased"),
+            (
+                "# 0.9.0 (2026-02-01)\n\n# Changelog\n",
+                "",
+                "\n\n# 0.9.0 (2026-02-01)\n\n# Changelog",
+            ),
+        ] {
+            let repo = Repo::init(&["-b", "main"]);
+            fs::write(
+                repo.0.join("package.json"),
+                r#"{"name":"widget","version":"0.0.0"}"#,
+            )
+            .unwrap();
+            fs::write(repo.0.join("CHANGELOG.md"), old).unwrap();
+            repo.git(&["add", "CHANGELOG.md", "package.json"]);
+            repo.commit("feat: introduce filters");
+
+            let out = release(&repo, &mock_forge(&repo));
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                repo.git(&["show", "bumpthis/release/main:CHANGELOG.md"]),
+                format!(
+                    "{before}# 0.1.0 (2026-02-03)\n\n## Features\n\n- introduce filters{after}"
+                ),
+                "{old:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn release_pr_refresh_keeps_the_summary_in_a_titled_changelog() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"0.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("CHANGELOG.md"),
+            "# Changelog\n\nAll changes are recorded here.",
+        )
+        .unwrap();
+        repo.git(&["add", "CHANGELOG.md", "package.json"]);
+        repo.commit("feat: introduce filters");
+        let preview = String::from_utf8(repo.run("changelog", &[]).stdout).unwrap();
+        let summary = "> **Generated summary:** Filter the result list.";
+        let accepted = preview.replacen('\n', &format!("\n\n{summary}\n"), 1);
+        fs::write(repo.0.join("accepted.md"), accepted).unwrap();
+
+        let path = mock_forge(&repo);
+        let prepared = release_with(&repo, &path, &["--accept-summary", "accepted.md"]);
+        assert!(prepared.status.success(), "{prepared:?}");
+        let location = "bumpthis/release/main:CHANGELOG.md";
+        let frozen = repo.git(&["show", location]);
+        assert!(frozen.starts_with("# Changelog\n\nAll changes are recorded here.\n\n# 0.1.0"));
+        assert!(frozen.contains(summary), "{frozen}");
+
+        let refreshed = release(&repo, &path);
+        assert!(refreshed.status.success(), "{refreshed:?}");
+        assert_eq!(repo.git(&["show", location]), frozen);
     }
 
     #[test]

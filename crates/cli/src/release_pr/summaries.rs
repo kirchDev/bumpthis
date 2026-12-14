@@ -110,8 +110,7 @@ impl Summaries {
                     record.strip_prefix(&format!("Prepared {component} {version}. "))
                 })
                 .map(|api| format!("\n{api}"));
-            frozen
-                .strip_suffix(&old)
+            super::changelog::added_sections(&old, &frozen)
                 .unwrap_or("")
                 .trim_end_matches('\n')
                 .trim_start_matches("# ")

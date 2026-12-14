@@ -13,9 +13,7 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 
 ## Development setup
 
-Requires [rustup](https://rustup.rs/), Node **24+** and pnpm **12**. `rust-toolchain.toml` pins the Rust version, and rustup installs it on the first `cargo` call. After cloning, `pnpm install` wires the husky hooks. `pnpm check` is the gate CI runs — lint, format, the policy check and the comparison note test, then `cargo fmt`, `cargo clippy` and `cargo test` for the workspace and the WASM playground's build and test. Keep it green before you push; `pnpm check:fix` fixes lint and format. On Linux, the offline CLI tests use `strace` to deny socket creation in the command and its subprocesses.
-
-The [contributing pages](docs/8.contributing/index.md) explain why the repository is set up this way and hold the maintainer steps, including how to run and publish [the website](docs/8.contributing/8.website.md).
+See [Development](docs/8.contributing/0.development.md) for local setup, CLI commands and the `pnpm check` gate. The [website guide](docs/8.contributing/8.website.md) covers running, building and publishing the docs site.
 
 ### Repository layout
 
@@ -37,16 +35,7 @@ Give every Partly rating a short hover note that explains the limitation or cond
 
 ## Brand
 
-Use `b!` for the mark and `bumpthis!` for the wordmark in plain text. The exclamation mark comes from Conventional Commits such as `feat!: remove the legacy API`, where it tells bumpthis the change is breaking. Only the exclamation mark is emerald. The letters use the ink color. The SVGs outline DejaVu Sans Mono Bold (700), so they render without a font file.
-
-| Theme | Exclamation mark | Ink       | Background | ANSI truecolor    | ANSI 256  |
-| ----- | ---------------- | --------- | ---------- | ----------------- | --------- |
-| Light | `#047857`        | `#15171e` | `#ffffff`  | `38;2;4;120;87`   | `38;5;29` |
-| Dark  | `#34d399`        | `#e8ebf2` | `#0b0f17`  | `38;2;52;211;153` | `38;5;43` |
-
-`bumpthis --version` and `-V` show the bold wordmark with an emerald bang on a color terminal and print plain `bumpthis <version>` when stdout is redirected, `NO_COLOR` is nonempty, `TERM=dumb`, or `CLICOLOR=0`.
-
-Use `wordmark.svg` for the full name and `mark.svg` for the compact mark. Both have a `-dark.svg` variant. The favicon follows the color scheme, and `favicon-small.svg` is tuned for 16 px. The [brand directory](docs/_assets/brand/) contains the artwork and [theme.json](docs/_assets/brand/theme.json). The [branding page](docs/8.contributing/9.branding.md) lists every asset and where it is used. When updating the artwork, copy the favicon and both wordmarks to `apps/www/public/` for the [docs site](docs/8.contributing/8.website.md).
+The [branding page](docs/8.contributing/9.branding.md) lists the wordmark and favicon, their colours and font, and the command to rebuild them for the README and docs site.
 
 ## Branching & PRs
 
@@ -59,7 +48,7 @@ Husky lints and formats staged files on commit; if a hook fails, fix it and comm
 
 ## Releases
 
-The crates share one version line: merging the promotion PR from `dev` into `main` with a merge commit opens or refreshes the managed release PR, and merging that PR publishes the crates that changed and their dependents. [Cut a release](docs/8.contributing/5.cut-a-release.md) covers the rehearsal, the release steps and retries, with [registry access](docs/8.contributing/6.registry-access.md) and the [GitLab Catalog component](docs/8.contributing/7.publish-the-gitlab-component.md) on their own pages.
+The crates share one version line: merging the promotion PR from `dev` into `main` with a merge commit opens or refreshes the managed release PR, and merging that PR publishes the crates that changed and their dependents. [Releases](docs/8.contributing/1.releases.md) covers the rehearsal, the release steps and retries, with [registry access](docs/8.contributing/6.registry-access.md) and the [GitLab Catalog component](docs/8.contributing/7.publish-the-gitlab-component.md) on their own pages.
 
 ## Agent instructions
 

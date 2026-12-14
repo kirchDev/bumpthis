@@ -9,8 +9,3 @@
   --primary-foreground: #052e25;
   --ring: var(--primary);
 }
-
-section:has(> #duxt-demo) > :not(h2) {
-  max-width: 48rem;
-  margin-inline: auto;
-}

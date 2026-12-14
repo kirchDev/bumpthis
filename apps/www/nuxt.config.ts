@@ -26,7 +26,7 @@ const releaseRedirects = editions.flatMap(({ ref, prefix }) => {
     return [...paths].map((path) => ({ from: `/${path}`, to: prefix }));
   });
 });
-const redirects = [
+const releaseAliasRules = [
   ...releaseRedirects.map(({ from, to }) => `${from} ${to || '/'} 301`),
   ...releaseRedirects.map(({ from, to }) => `${from}/* ${to}/:splat 301`)
 ];
@@ -88,19 +88,26 @@ export default defineNuxtConfig({
   linkChecker: { failOnError: true, report: { json: true } },
   hooks: {
     'nitro:init'(nitro) {
-      if (source !== 'releases' || !nitro.options.static) return;
+      if (
+        !nitro.options.static ||
+        source !== 'releases' ||
+        !releaseAliasRules.length
+      )
+        return;
       nitro.hooks.hook('prerender:done', () => {
         writeFileSync(
           join(nitro.options.output.publicDir, '_redirects'),
-          `${redirects.join('\n')}\n`
+          `${releaseAliasRules.join('\n')}\n`
         );
       });
     }
   },
   routeRules: {
     '/playground': { prerender: true },
-    // Duxt also requests a Markdown version. The playground is a Vue route.
-    '/playground.md': { prerender: false }
+    '/playground/embed': { prerender: true, robots: false },
+    // Duxt also requests Markdown versions of these Vue routes.
+    '/playground.md': { prerender: false },
+    '/playground/embed.md': { prerender: false }
   },
   nitro: {
     compatibilityDate: '2026-09-02',

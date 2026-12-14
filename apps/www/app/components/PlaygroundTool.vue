@@ -8,6 +8,7 @@ import {
   visibleVersionFields
 } from '../../../../dist/playground/share.js';
 import { playgroundExample as example } from '../../playground-example';
+import { loadPlaygroundEngine } from '../utils/load-playground-engine';
 
 interface Input {
   version: 2;
@@ -248,19 +249,9 @@ onMounted(async () => {
     { immediate: true }
   );
   try {
-    const assets = '/playground-assets';
-    const adapterUrl = `${assets}/predict.js`;
-    const [response, { predict }] = await Promise.all([
-      fetch(`${assets}/bumpthis.wasm`),
-      import(/* @vite-ignore */ adapterUrl) as Promise<
-        typeof import('../../../../dist/playground/predict.js')
-      >
-    ]);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const engine = await WebAssembly.compile(await response.arrayBuffer());
-    forecast.value = (input) => predict(engine, input);
+    forecast.value = await loadPlaygroundEngine();
   } catch (error) {
-    loadError.value = `Could not load the WebAssembly release engine. ${error}`;
+    loadError.value = String(error);
   }
 });
 
@@ -326,7 +317,7 @@ async function openTransfer(importInput: boolean, event: MouseEvent) {
   } else {
     const shared = await shareInput(current.value);
     if (shared.fragment !== undefined) {
-      const url = new URL(location.href);
+      const url = new URL('/playground', location.origin);
       url.hash = shared.fragment;
       transferLabel.value = 'Link to this example';
       transferText.value = url.href;
