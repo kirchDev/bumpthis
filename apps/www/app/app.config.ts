@@ -147,8 +147,6 @@ export default defineAppConfig({
             label: 'Terminal',
             terminal: [
               { prompt: '~/search-app $' },
-              { command: 'git tag --list' },
-              { output: 'v1.3.2' },
               { command: 'bumpthis next' },
               { output: '1.4.0 (minor)' },
               { command: 'bumpthis changelog' },
@@ -314,33 +312,34 @@ export default defineAppConfig({
             'Raise the planned bump when a public API change requires it.',
           icon: 'lucide:shield-check',
           to: '/predict/check-a-rust-api'
-        }
-      ],
-      highlightsTitle: 'More tools for release workflows',
-      highlights: [
-        {
-          title: 'Diagnose a missing bump with bumpthis doctor',
-          icon: 'lucide:stethoscope'
         },
         {
-          title: 'Inspect release predictions with MCP',
-          icon: 'lucide:plug'
+          title: 'Diagnose a missing bump',
+          description:
+            'Check release tags, configuration, and commits with bumpthis doctor.',
+          icon: 'lucide:stethoscope',
+          to: '/getting-started/first-run'
         },
         {
-          title: 'Sign Git tags and attach signed provenance',
-          icon: 'lucide:badge-check'
+          title: 'Update version files',
+          description:
+            'Stage new versions, internal dependency requirements, and lockfile updates in one edit.',
+          icon: 'lucide:file-pen-line',
+          to: '/prepare/update-version-files'
         },
         {
-          title: 'Predict releases from local Git history',
-          icon: 'lucide:terminal'
+          title: 'Sign and verify releases',
+          description:
+            'Sign Git tags and attach signed provenance to release artifacts.',
+          icon: 'lucide:badge-check',
+          to: '/publish/sign-and-verify-a-release'
         },
         {
-          title: 'Choose SemVer, CalVer, or another version scheme',
-          icon: 'lucide:calendar-days'
-        },
-        {
-          title: 'Update version files across packages',
-          icon: 'lucide:file-pen-line'
+          title: 'Connect a coding agent',
+          description:
+            'Use MCP to give your coding agent access to release predictions and notes.',
+          icon: 'lucide:plug',
+          to: '/integrate/use-a-coding-agent'
         }
       ]
     }
