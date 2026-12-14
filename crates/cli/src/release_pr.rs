@@ -1,3 +1,4 @@
+pub(crate) mod changelog;
 mod commands;
 pub(crate) mod plan;
 mod summaries;
