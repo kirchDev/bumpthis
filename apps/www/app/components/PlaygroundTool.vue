@@ -326,7 +326,7 @@ async function openTransfer(importInput: boolean, event: MouseEvent) {
   } else {
     const shared = await shareInput(current.value);
     if (shared.fragment !== undefined) {
-      const url = new URL(location.href);
+      const url = new URL('/playground', location.origin);
       url.hash = shared.fragment;
       transferLabel.value = 'Link to this example';
       transferText.value = url.href;

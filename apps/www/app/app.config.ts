@@ -276,8 +276,8 @@ export default defineAppConfig({
           full: true,
           demo: {
             type: 'frame',
-            to: '/playground',
-            height: '38rem',
+            to: '/playground/embed',
+            height: '48rem',
             chrome: false
           }
         }
