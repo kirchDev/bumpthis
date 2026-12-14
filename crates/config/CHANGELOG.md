@@ -1,3 +1,9 @@
+# 0.6.8 (2026-12-14)
+
+## Bug fixes
+
+- **config:** preserve satisfied internal npm ranges ([834e8a4](https://github.com/kirchdev/bumpthis/commit/834e8a407e56365da2522a433d53c4bc3faf90d0))
+
 # 0.6.6 (2026-12-12)
 
 ## Dependencies

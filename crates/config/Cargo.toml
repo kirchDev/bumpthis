@@ -1,6 +1,6 @@
 [package]
 name = "bumpthis-config"
-version = "0.6.6"
+version = "0.6.8"
 description = "Loads the bumpthis configuration."
 license = "MIT"
 publish = ["crates-io"]
