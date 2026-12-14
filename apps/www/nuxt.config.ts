@@ -104,8 +104,10 @@ export default defineNuxtConfig({
   },
   routeRules: {
     '/playground': { prerender: true },
-    // Duxt also requests a Markdown version. The playground is a Vue route.
-    '/playground.md': { prerender: false }
+    '/playground/embed': { prerender: true, robots: false },
+    // Duxt also requests Markdown versions of these Vue routes.
+    '/playground.md': { prerender: false },
+    '/playground/embed.md': { prerender: false }
   },
   nitro: {
     compatibilityDate: '2026-09-02',

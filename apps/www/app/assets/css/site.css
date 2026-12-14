@@ -10,30 +10,9 @@
   --ring: var(--primary);
 }
 
-/* Let a full-width showcase frame use the width needed by the playground. */
+/* Stretch full-width frames past duxt's shared desktop self-start rule. */
 section[aria-labelledby^='duxt-showcase-']
   > .flex-col
   > :has(> [data-duxt-window]) {
   align-self: stretch;
-}
-
-@media (width >= 64rem) {
-  section[aria-labelledby^='duxt-showcase-'] > .flex-col > :has(> ul) {
-    display: grid;
-    max-width: none;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 4rem;
-
-    > :not(ul) {
-      grid-column: 1;
-      justify-self: start;
-    }
-
-    > ul {
-      align-self: center;
-      grid-column: 2;
-      grid-row: 2 / span 3;
-      margin-top: 0;
-    }
-  }
 }
