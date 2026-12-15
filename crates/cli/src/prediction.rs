@@ -363,6 +363,8 @@ pub struct Prediction {
     pub overrides: overrides::Overrides,
     pub note_date: Option<String>,
     pub note_links: Option<crate::changelog::LinkBase>,
+    pub note_pulls: Option<bumpthis_git::PullRequests>,
+    pub integration_branches: Vec<String>,
     pub changelog: bumpthis_core::changelog::ChangelogOptions,
     pub deciding_member: Option<String>,
     pub dependency_paths: Vec<Vec<String>>,
@@ -626,11 +628,16 @@ impl Prediction {
                 Some(bumpthis_config::changelog::format_date(&date, format))
             })
             .transpose()?;
+        let note_pulls = state
+            .pull_requests
+            .for_release_notes(&config.integration_branches, []);
         Ok(Self {
             api_evidence: None,
             overrides,
             note_date,
             note_links: None,
+            note_pulls,
+            integration_branches: config.integration_branches.clone(),
             changelog,
             candidate: None,
             deciding_member: None,
