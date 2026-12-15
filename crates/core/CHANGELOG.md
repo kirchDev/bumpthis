@@ -1,3 +1,9 @@
+# 0.7.0 (2026-12-15)
+
+## Features
+
+- **config:** show pull request numbers in release notes ([8dca8fa](https://github.com/kirchdev/bumpthis/commit/8dca8facf03cd812ef3d9b47edf6300698cc5f4c))
+
 # 0.6.6 (2026-12-12)
 
 ## Bug fixes
