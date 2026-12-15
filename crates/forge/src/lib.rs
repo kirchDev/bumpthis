@@ -280,6 +280,9 @@ pub trait ReleasePulls: Forge {
     fn bitbucket_cloud(&self) -> Option<&BitbucketCloud> {
         None
     }
+    fn github(&self) -> Option<&GitHub> {
+        None
+    }
     fn package_registry(&self) -> Option<&GitLab> {
         None
     }
