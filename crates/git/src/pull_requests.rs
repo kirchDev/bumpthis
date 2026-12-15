@@ -24,7 +24,7 @@ impl MergeStrategy {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct PullGroup {
     body: String,
     login: Option<String>,
@@ -32,14 +32,18 @@ struct PullGroup {
     pub strategy: MergeStrategy,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PullRequests {
     parents: HashMap<String, Vec<String>>,
+    order: Vec<String>,
+    merge_branches: HashMap<String, String>,
     /// Commit ID to PR number and the evidence for membership.
     members: HashMap<String, (u64, &'static str)>,
     groups: HashMap<u64, PullGroup>,
     /// Nearest merge that first introduced each side commit, before path filtering.
     introduced_by: HashMap<String, String>,
+    promotion_merges: HashSet<String>,
+    promotion_numbers: HashSet<u64>,
 }
 
 fn merge_number(commit: &Commit) -> Option<u64> {
@@ -48,6 +52,24 @@ fn merge_number(commit: &Commit) -> Option<u64> {
     }
     let marker = commit.subject.strip_prefix("Merge pull request #")?;
     pr_number(marker.split_whitespace().next()?)
+}
+
+fn merge_branch(subject: &str) -> Option<&str> {
+    if let Some(marker) = subject.strip_prefix("Merge pull request #") {
+        let (_, source) = marker.split_once(" from ")?;
+        return source
+            .split_whitespace()
+            .next()?
+            .split_once('/')
+            .map(|(_, branch)| branch);
+    }
+    if let Some(branch) = subject.strip_prefix("Merge branch '") {
+        return branch.split_once('\'').map(|(branch, _)| branch);
+    }
+    let (source, _) = subject
+        .strip_prefix("chore: merge ")?
+        .split_once(" into ")?;
+    Some(source)
 }
 
 pub(super) fn linear_marker(subject: &str, message: &str) -> Option<(u64, &'static str)> {
@@ -127,6 +149,100 @@ impl PullRequests {
         let group = self.groups.entry(number).or_default();
         group.body = body;
         group.login = login.map(|login| format!("@{login}"));
+    }
+
+    pub fn merge_commits(&self) -> impl Iterator<Item = &str> {
+        self.order
+            .iter()
+            .filter_map(|id| (self.parents[id].len() == 2).then_some(id.as_str()))
+    }
+
+    pub fn is_promotion_merge(&self, id: &str) -> bool {
+        self.promotion_merges.contains(id)
+    }
+
+    pub fn is_promotion_number(&self, number: u64) -> bool {
+        self.promotion_numbers.contains(&number)
+    }
+
+    /// Leave the membership used by corrections and version decisions intact.
+    pub fn for_release_notes<'a>(
+        &self,
+        branches: &[String],
+        heads: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+    ) -> Option<Self> {
+        if branches.is_empty() {
+            return None;
+        }
+        let mut observed = HashMap::new();
+        for (id, number, branch) in heads {
+            let head = Some((number, branch));
+            observed
+                .entry(id)
+                .and_modify(|previous| {
+                    if *previous != head {
+                        *previous = None;
+                    }
+                })
+                .or_insert(head);
+        }
+        let promotions: Vec<_> = self
+            .merge_commits()
+            .filter_map(|id| {
+                let head = observed.get(id).and_then(Option::as_ref);
+                let branch = head
+                    .map(|&(_, branch)| branch)
+                    .or_else(|| self.merge_branches.get(id).map(String::as_str))?;
+                if !branches.iter().any(|name| name == branch) {
+                    return None;
+                }
+                let number = head.map(|&(number, _)| number).or_else(|| {
+                    self.members.get(id).and_then(|&(number, source)| {
+                        (source != "merge ancestry").then_some(number)
+                    })
+                })?;
+                Some((id, number))
+            })
+            .collect();
+        if promotions.is_empty() {
+            return None;
+        }
+        let mut notes = self.clone();
+        for (id, number) in promotions {
+            notes.promotion_merges.insert(id.to_owned());
+            notes.promotion_numbers.insert(number);
+            notes.groups.entry(number).or_default();
+            notes
+                .members
+                .insert(id.to_owned(), (number, "promotion merge"));
+        }
+        notes.inherit_release_notes();
+        Some(notes)
+    }
+
+    pub fn refine_release_notes(&mut self, associations: HashMap<String, (u64, String)>) {
+        for (id, (number, title)) in associations {
+            if !self.is_promotion_merge(&id) && !self.is_promotion_number(number) {
+                self.members.insert(id, (number, "GitHub association"));
+                self.groups.entry(number).or_default().title = Some(title);
+            }
+        }
+        self.inherit_release_notes();
+    }
+
+    fn inherit_release_notes(&mut self) {
+        self.members
+            .retain(|_, (_, source)| *source != "merge ancestry");
+        for id in self.order.iter().rev() {
+            if !self.promotion_merges.contains(id)
+                && let Some(merge) = self.introduced_by.get(id)
+                && let Some(&(number, _)) = self.members.get(merge)
+            {
+                self.members
+                    .entry(id.clone())
+                    .or_insert((number, "merge ancestry"));
+            }
+        }
     }
 
     /// Apply confirmed associations only to attribution, after bump decisions.
@@ -216,6 +332,7 @@ pub(super) fn detect(commits: &[Commit], head: Option<&str>) -> PullRequests {
             .iter()
             .map(|c| (c.id.clone(), c.parents.clone()))
             .collect(),
+        order: commits.iter().map(|c| c.id.clone()).collect(),
         ..Default::default()
     };
     let graph: HashMap<_, _> = commits.iter().map(|c| (c.id.as_str(), c)).collect();
@@ -232,6 +349,13 @@ pub(super) fn detect(commits: &[Commit], head: Option<&str>) -> PullRequests {
             pulls
                 .introduced_by
                 .insert(id.to_owned(), String::from(merge_id));
+        }
+        if commit.parents.len() == 2
+            && let Some(branch) = merge_branch(&commit.subject)
+        {
+            pulls
+                .merge_branches
+                .insert(id.to_owned(), branch.to_owned());
         }
         let merge = merge_number(commit);
         if let Some(number) = merge {

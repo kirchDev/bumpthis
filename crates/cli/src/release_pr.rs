@@ -437,6 +437,9 @@ pub(crate) fn reconcile(
             else {
                 return Ok(());
             };
+            if let Some(hub) = client.github() {
+                crate::notes::enrich_managed(hub, plan.predictions.values_mut());
+            }
             let links = crate::changelog::LinkBase::new(&remote.repository, connection.forge);
             for prediction in plan.predictions.values_mut() {
                 prediction.note_links = Some(links.clone());

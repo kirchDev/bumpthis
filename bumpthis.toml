@@ -1,6 +1,7 @@
 # A crate releases when it or a crate it depends on changes.
 bump-dependents = true
 changelog-commit-links = true
+integration-branches = ["dev"]
 # People install the CLI. The other crates are its parts.
 latest-release = "bumpthis"
 trusted-publishing = true

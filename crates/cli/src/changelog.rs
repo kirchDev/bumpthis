@@ -205,7 +205,10 @@ pub(super) fn notes<'a>(
 }
 
 fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
-    let pulls = &prediction.state.pull_requests;
+    let pulls = prediction
+        .note_pulls
+        .as_ref()
+        .unwrap_or(&prediction.state.pull_requests);
     let overrides = &prediction.overrides;
     let report = overrides.rendered.as_ref().unwrap_or(&prediction.report);
     let options = &prediction.changelog;
@@ -215,13 +218,20 @@ fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
         .iter()
         .map(|commit| (&commit.id, commit))
         .collect();
+    let overridden = |id: &String| {
+        overrides.replacements.contains_key(id)
+            || prediction.state.corrections.corrected.contains(id)
+    };
+    let promoted = |id: &String| {
+        pulls
+            .entry(id)
+            .is_some_and(|(number, _)| pulls.is_promotion_number(number))
+    };
     let mut entries = changelog_entries(
         report,
         options,
         |id| {
-            if overrides.replacements.contains_key(id)
-                || prediction.state.corrections.corrected.contains(id)
-            {
+            if overridden(id) || promoted(id) || pulls.is_promotion_merge(id) {
                 None
             } else {
                 pulls.entry(id)
@@ -232,8 +242,13 @@ fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
                 return EntryDetails::default();
             };
             let mut details = EntryDetails {
-                author: (options.changelog_authors == Some(true))
-                    .then(|| pulls.login(id).unwrap_or(&commit.author).to_owned()),
+                author: (options.changelog_authors == Some(true)).then(|| {
+                    pulls
+                        .login(id)
+                        .filter(|_| !promoted(id))
+                        .unwrap_or(&commit.author)
+                        .to_owned()
+                }),
                 ..Default::default()
             };
             if let Some(base) = &prediction.note_links {
@@ -242,7 +257,7 @@ fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
                 }
                 if options.changelog_issue_references == Some(true) {
                     let mut numbers = closing_issues(&commit.message, base);
-                    if let Some(body) = pulls.body(id) {
+                    if let Some(body) = pulls.body(id).filter(|_| !promoted(id)) {
                         numbers.extend(closing_issues(body, base));
                     }
                     details.issues = numbers
@@ -257,13 +272,19 @@ fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
             details
         },
     );
-    for entry in &mut entries {
-        if overrides.replacements.contains_key(entry.id)
-            || prediction.state.corrections.corrected.contains(entry.id)
-        {
+    entries.retain_mut(|entry| {
+        let is_override = overridden(entry.id);
+        if is_override {
+            entry.pull_request = prediction
+                .state
+                .pull_requests
+                .entry(entry.id)
+                .map(|(number, _)| number);
+        } else if promoted(entry.id) {
             entry.pull_request = pulls.entry(entry.id).map(|(number, _)| number);
         }
-    }
+        is_override || !pulls.is_promotion_merge(entry.id)
+    });
     entries
 }
 
