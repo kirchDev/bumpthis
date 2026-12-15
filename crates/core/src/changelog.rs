@@ -37,6 +37,9 @@ pub struct ChangelogOptions {
     /// Link local issues closed by a commit or its pull request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changelog_issue_references: Option<bool>,
+    /// Show attributed pull request numbers in changelog entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog_pull_request_references: Option<bool>,
 }
 
 #[cfg_attr(feature = "config-schema", derive(schemars::JsonSchema))]
@@ -80,6 +83,9 @@ impl ChangelogOptions {
             changelog_issue_references: self
                 .changelog_issue_references
                 .or(parent.changelog_issue_references),
+            changelog_pull_request_references: self
+                .changelog_pull_request_references
+                .or(parent.changelog_pull_request_references),
             changelog_sentence_case: self
                 .changelog_sentence_case
                 .or(parent.changelog_sentence_case),
@@ -239,7 +245,11 @@ pub fn render_entries<'a, Id: Serialize + 'a>(
     let markdown = if let Some(source) = &options.changelog_template {
         render_template(source, heading, &entries, dependencies, notes)?
     } else {
-        let mut markdown = default_markdown(heading, &entries);
+        let mut markdown = markdown_with_references(
+            heading,
+            &entries,
+            options.changelog_pull_request_references == Some(true),
+        );
         if entries.is_empty() && !dependencies.is_empty() {
             markdown.push_str("\n## Dependencies\n\n");
             for (name, version) in dependencies {
@@ -324,6 +334,14 @@ pub fn changelog_entries<'a, Id>(
 }
 
 pub fn default_markdown<Id>(version: &str, entries: &[ChangelogEntry<Id>]) -> String {
+    markdown_with_references(version, entries, false)
+}
+
+fn markdown_with_references<Id>(
+    version: &str,
+    entries: &[ChangelogEntry<Id>],
+    show_pulls: bool,
+) -> String {
     let mut markdown = format!("# {version}\n");
     let mut previous = None;
     for entry in entries {
@@ -339,10 +357,22 @@ pub fn default_markdown<Id>(version: &str, entries: &[ChangelogEntry<Id>]) -> St
         if let Some(author) = &entry.details.author {
             write!(markdown, " ({author})").unwrap();
         }
-        if let Some(url) = &entry.details.commit_url {
-            let id = url.rsplit('/').next().unwrap_or_default();
-            let short = id.get(..7).unwrap_or(id);
-            write!(markdown, " ([{short}]({url}))").unwrap();
+        let pull = entry.pull_request.filter(|_| show_pulls);
+        let commit_url = &entry.details.commit_url;
+        if pull.is_some() || commit_url.is_some() {
+            markdown.push_str(" (");
+            if let Some(number) = pull {
+                write!(markdown, "#{number}").unwrap();
+                if commit_url.is_some() {
+                    markdown.push_str(", ");
+                }
+            }
+            if let Some(url) = commit_url {
+                let id = url.rsplit('/').next().unwrap_or_default();
+                let short = id.get(..7).unwrap_or(id);
+                write!(markdown, "[{short}]({url})").unwrap();
+            }
+            markdown.push(')');
         }
         for issue in &entry.details.issues {
             write!(markdown, " [#{}]({})", issue.number, issue.url).unwrap();

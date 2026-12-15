@@ -325,6 +325,10 @@
           "description": "Link local issues closed by a commit or its pull request.",
           "type": ["boolean", "null"]
         },
+        "changelog-pull-request-references": {
+          "description": "Show attributed pull request numbers in changelog entries.",
+          "type": ["boolean", "null"]
+        },
         "changelog-sections": {
           "description": "Ordered changelog sections and their commit types.",
           "items": {
@@ -817,6 +821,10 @@
     },
     "changelog-issue-references": {
       "description": "Link local issues closed by a commit or its pull request.",
+      "type": ["boolean", "null"]
+    },
+    "changelog-pull-request-references": {
+      "description": "Show attributed pull request numbers in changelog entries.",
       "type": ["boolean", "null"]
     },
     "changelog-sections": {
