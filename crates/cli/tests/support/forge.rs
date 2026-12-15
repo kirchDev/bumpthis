@@ -1,7 +1,7 @@
 use super::Repo;
-use std::fs;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use super::support::executable as script;
+use std::fs;
 
 pub fn executable(repo: &Repo, name: &str, body: &str) {
     let bin = repo.0.join("bin");
@@ -13,11 +13,13 @@ pub fn executable(repo: &Repo, name: &str, body: &str) {
         name
     };
     let path = bin.join(name);
-    fs::write(&path, body).unwrap();
     #[cfg(windows)]
-    install_launcher(&path);
+    {
+        fs::write(&path, body).unwrap();
+        install_launcher(&path);
+    }
     #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    script::write(&path, body);
 }
 
 fn install_launcher(script: &std::path::Path) {

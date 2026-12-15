@@ -31,14 +31,16 @@ fn offline_inspection_reports_missing_and_changed_local_files() {
 #[cfg(target_os = "linux")]
 #[test]
 fn install_publishes_only_verified_downloads_and_list_stays_offline() {
-    use std::{os::unix::fs::PermissionsExt, process::Command};
+    use std::process::Command;
     let repo = Repo::new();
     fs::write(repo.0.join("bumpthis.toml"),format!("[plugins.packages]\nkind='registry'\ninterpreter='python3'\nurl='https://example.invalid/program'\nsha256='{PIN}'")).unwrap();
     let bin = repo.0.join("bin");
     fs::create_dir(&bin).unwrap();
     let fake = bin.join("curl");
-    fs::write(&fake, "#!/bin/sh\ncase \" $* \" in *' --proto =https --proto-redir =https '*) cat \"$DOWNLOAD\";; *) exit 1;; esac\n").unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    support::executable::write(
+        &fake,
+        "#!/bin/sh\ncase \" $* \" in *' --proto =https --proto-redir =https '*) cat \"$DOWNLOAD\";; *) exit 1;; esac\n",
+    );
     let cache = repo.0.join("cache");
     let content = repo.0.join("download");
     let cmd = |action| {

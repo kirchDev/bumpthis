@@ -3,7 +3,7 @@
 mod commit_rules;
 mod support;
 
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
 use support::Repo;
 
 fn action(repo: &Repo, provider: &str, arch: &str, tag: &str, command: &str) -> Command {
@@ -53,16 +53,14 @@ fn release_assets(repo: &Repo) {
     )
     .unwrap();
     let curl = repo.0.join("curl");
-    fs::write(
+    support::executable::write(
         &curl,
         r#"#!/bin/sh
 while [ "$1" != -o ]; do shift; done
 echo "$3" >> downloads
 case "$3" in 'https://[fd00::1]/assets/v1.2.3/'*|'https://[fd00::1]/assets/bumpthis-v1.2.3/'*) cp "${3##*/}" "$2";; *) exit 11;; esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mut sums = String::new();
     for triple in ["x86_64", "aarch64"] {
         let asset = format!("bumpthis-{triple}-unknown-linux-musl.tar.gz");
@@ -186,7 +184,7 @@ fn preview_publishes_a_check_without_accessing_comments_when_opted_out() {
     )
     .unwrap();
     let curl = repo.0.join("curl");
-    fs::write(
+    support::executable::write(
         &curl,
         r#"#!/bin/sh
 set -eu
@@ -200,9 +198,7 @@ case "$url" in
 esac
 printf '\n200:50'
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let out = preview_command(&repo)
         .args(["pr-preview", "publish", "--no-comment", "--json"])
         .env(
@@ -354,7 +350,7 @@ fn managed_release_checks_the_title_even_when_forecast_inputs_are_missing() {
 
 fn mock_preview_api(repo: &Repo) {
     let curl = repo.0.join("curl");
-    fs::write(
+    support::executable::write(
         &curl,
         r#"#!/bin/sh
 set -eu
@@ -369,9 +365,7 @@ case "$url" in
 esac
 printf '\n200:50'
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 }
 
 fn preview_report_for(repo: &Repo, title: &str, head: &str, branch: &str) -> serde_json::Value {
