@@ -174,8 +174,103 @@ fn action_installs_the_checked_archive_for_the_runner_and_passes_through_status(
 }
 
 #[test]
-fn preview_calculates_against_the_pr_base_with_paginated_renames() {
+fn preview_publishes_a_check_without_accessing_comments_when_opted_out() {
     use serde_json::json;
+    let repo = Repo::new();
+    let pull = json!({"number":43,"state":"open","title":"fix: search","changed_files":1,
+        "base":{"sha":"a".repeat(40),"ref":"dev"},"head":{"sha":"b".repeat(40),"ref":"topic"}});
+    fs::write(repo.0.join("pull"), pull.to_string()).unwrap();
+    fs::write(
+        repo.0.join("event"),
+        json!({"pull_request":pull}).to_string(),
+    )
+    .unwrap();
+    let curl = repo.0.join("curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/sh
+set -eu
+request=$(cat)
+for url; do :; done
+case "$url" in
+  */pulls/43) cat pull ;;
+  */commits/*/check-runs\?*) echo '{"check_runs":[]}' ;;
+  */check-runs) printf '%s' "$request" > check-request; echo '{}' ;;
+  *) touch unexpected-request; exit 1 ;;
+esac
+printf '\n200:50'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = preview_command(&repo)
+        .args(["pr-preview", "publish", "--no-comment", "--json"])
+        .env(
+            "PREVIEW_REPORT",
+            r#"{"state":"success","summary":"Preview of the next release"}"#,
+        )
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let request = fs::read_to_string(repo.0.join("check-request")).unwrap();
+    assert!(request.contains("bumpthis / PR title"), "{request}");
+    assert!(request.contains("Preview of the next release"), "{request}");
+    assert!(!repo.0.join("unexpected-request").exists());
+}
+
+#[test]
+fn preview_uses_the_base_rules_and_lists_only_this_pulls_commits() {
+    let repo = Repo::init(&["-b", "dev"]);
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[version-targets.\".\".oci]\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: initial release");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.git(&["switch", "-qc", "topic"]);
+    fs::write(repo.0.join("feature"), "feature").unwrap();
+    fs::write(repo.0.join("bumpthis.toml"), "invalid-head-setting = true").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("feat(cli): index results");
+    repo.git(&["switch", "-q", "dev"]);
+    fs::write(repo.0.join("cleanup"), "cleanup").unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("fix: base cleanup");
+    repo.git(&["checkout", "--detach", "-q"]);
+    mock_preview_api(&repo);
+    let head = repo.git(&["rev-parse", "topic"]);
+    for (method, wording) in [("merge", "merge commit"), ("rebase", "rebase merge")] {
+        fs::write(
+            repo.0.join("rules"),
+            serde_json::json!([{"type":"pull_request","parameters":{"allowed_merge_methods":[method]}}]).to_string(),
+        ).unwrap();
+        let report = preview_report_for(&repo, "fix: title only", &head, "topic");
+        assert_eq!(report["state"], "success", "{report}");
+        let summary = report["summary"].as_str().unwrap();
+        assert!(
+            summary.contains(wording) && summary.contains("1.1.0"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("## Features") && summary.contains("index results"),
+            "{summary}"
+        );
+        assert!(
+            !summary.contains("base cleanup") && !summary.contains("title only"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("## Platform versions") && summary.contains("moving OCI tag"),
+            "{summary}"
+        );
+        assert_eq!(report["versionTargets"][0]["target"], "oci");
+    }
+}
+
+#[test]
+fn squash_preview_uses_base_rules_and_covers_both_ends_of_a_rename() {
     let repo = Repo::new();
     commit_rules::configure(&repo);
     let config_file = repo.0.join("bumpthis.toml");
@@ -185,50 +280,76 @@ fn preview_calculates_against_the_pr_base_with_paginated_renames() {
         format!("{config}\n[components.api]\n[components.ui]\n"),
     )
     .unwrap();
+    for dir in ["api", "ui"] {
+        fs::create_dir(repo.0.join(dir)).unwrap();
+    }
+    fs::write(repo.0.join("api/old"), "endpoint").unwrap();
     repo.git(&["add", "."]);
     repo.commit("chore: configure");
     repo.git(&["tag", "api-v1.2.0"]);
     repo.git(&["tag", "ui-v2.0.0"]);
     let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-qc", "topic"]);
+    repo.git(&["mv", "api/old", "ui/new"]);
+    repo.commit("chore: rename endpoint");
+    let renamed = repo.git(&["rev-parse", "HEAD"]);
+    fs::create_dir(repo.0.join(".changeset")).unwrap();
+    fs::write(
+        repo.0.join(".changeset/api.md"),
+        "---\napi: minor\n---\nUse the API.\n",
+    )
+    .unwrap();
+    repo.git(&["add", ".changeset"]);
+    repo.commit("chore: write release note");
+    let with_note = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["checkout", "--detach", "-q", &base]);
-    fs::write(&config_file, "").unwrap();
+    fs::write(&config_file, "invalid-working-copy = true").unwrap();
     fs::write(repo.0.join("rules.wasm"), b"untrusted working copy").unwrap();
     mock_preview_api(&repo);
-    fs::write(
-        repo.0.join("first"),
-        json!(vec![json!({"filename":"docs/file"}); 100]).to_string(),
-    )
-    .unwrap();
-    fs::write(
-        repo.0.join("second"),
-        r#"[{"filename":"ui/new","previous_filename":"api/old"}]"#,
-    )
-    .unwrap();
-    for (count, title, state, detail) in [
-        (101, "SEARCH+ add endpoint", "success", "1.3.0"),
-        (101, "fix: move endpoint", "success", "1.2.1"),
-        (102, "fix: move endpoint", "success", "incomplete"),
-        (102, "fix: handwritten", "success", "1.3.0"),
-        (102, "bad title", "failure", "1.3.0"),
+    fs::write(repo.0.join("rules"), "[]").unwrap();
+    for (id, title, state, detail) in [
+        (&renamed, "SEARCH+ add endpoint", "success", "1.3.0"),
+        (&renamed, "fix: move endpoint", "success", "2.0.1"),
+        (&with_note, "fix: handwritten", "success", "1.3.0"),
+        (&with_note, "bad title", "failure", "Use the API."),
     ] {
-        if title == "fix: handwritten" {
-            fs::write(
-                repo.0.join("blob"),
-                r#"{"encoding":"base64","content":"LS0tCmFwaTogbWlub3IKLS0tClVzZSB0aGUgQVBJLgo="}"#,
-            )
-            .unwrap();
-            fs::write(repo.0.join("second"),json!([{"filename":"ui/new","previous_filename":"api/old"},{"filename":".changeset/api.md","status":"added","sha":"a".repeat(40)}]).to_string()).unwrap();
-        }
-        let report = preview_report(&repo, title, count);
+        let report = preview_report_for(&repo, title, id, "topic");
         assert_eq!(report["state"], state, "{report}");
+        let summary = report["summary"].as_str().unwrap();
         assert!(
-            report["summary"].as_str().unwrap().contains(detail),
+            summary.contains("squash merge") && summary.contains(detail),
             "{report}"
         );
-        if count == 101 && title.starts_with("fix:") {
-            assert!(report["summary"].as_str().unwrap().contains("2.0.1"));
+        if id == &renamed && title.starts_with("fix:") {
+            assert!(summary.contains("1.2.1"), "{summary}");
         }
     }
+}
+
+#[test]
+fn managed_release_checks_the_title_even_when_forecast_inputs_are_missing() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    mock_preview_api(&repo);
+    let head = "b".repeat(40);
+    let report = preview_report_for(&repo, "chore: release dev", &head, "bumpthis/release/dev");
+    assert_eq!(report["state"], "success", "{report}");
+    assert!(
+        report["summary"]
+            .as_str()
+            .unwrap()
+            .contains("release notes in the managed pull request body")
+    );
+    let report = preview_report_for(&repo, "bad title", &head, "bumpthis/release/dev");
+    assert_eq!(report["state"], "failure", "{report}");
+    let report = preview_report_for(&repo, "feat: search", &head, "topic");
+    assert_eq!(report["state"], "success", "{report}");
+    assert!(
+        report["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Forecast unavailable")
+    );
 }
 
 fn mock_preview_api(repo: &Repo) {
@@ -241,9 +362,9 @@ cat > /dev/null
 for url; do :; done
 case "$url" in
   */pulls/43) cat pull ;;
-  */git/blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) cat blob ;;
-  */files\?per_page=100\&page=1) cat first ;;
-  */files\?per_page=100\&page=2) cat second ;;
+  */graphql) echo '{"data":{"repository":{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":true}}}' ;;
+  */rules/branches/dev\?*) cat rules ;;
+  */branches/dev) echo '{"protection":{"enabled":false}}' ;;
   *) exit 1 ;;
 esac
 printf '\n200:50'
@@ -253,10 +374,10 @@ printf '\n200:50'
     fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn preview_report(repo: &Repo, title: &str, count: usize) -> serde_json::Value {
+fn preview_report_for(repo: &Repo, title: &str, head: &str, branch: &str) -> serde_json::Value {
     use serde_json::{Value, json};
     let base = repo.git(&["rev-parse", "HEAD"]);
-    let pull = json!({"number":43,"state":"open","title":title,"base":{"sha":base,"ref":"dev"},"head":{"sha":"b".repeat(40)},"changed_files":count});
+    let pull = json!({"number":43,"state":"open","title":title,"base":{"sha":base,"ref":"dev"},"head":{"sha":head,"ref":branch},"changed_files":1});
     fs::write(repo.0.join("pull"), pull.to_string()).unwrap();
     fs::write(
         repo.0.join("event"),
@@ -264,8 +385,19 @@ fn preview_report(repo: &Repo, title: &str, count: usize) -> serde_json::Value {
     )
     .unwrap();
     fs::write(repo.0.join("output"), "").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+    let out = preview_command(repo)
         .args(["pr-preview", "calculate"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let output = fs::read_to_string(repo.0.join("output")).unwrap();
+    let report: Value = serde_json::from_str(output.strip_prefix("report=").unwrap()).unwrap();
+    report
+}
+
+fn preview_command(repo: &Repo) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bumpthis"));
+    command
         .current_dir(&repo.0)
         .env("XDG_CACHE_HOME", repo.0.join("cache"))
         .env("GITHUB_SERVER_URL", "https://acme.ghe.com")
@@ -282,13 +414,8 @@ fn preview_report(repo: &Repo, title: &str, count: usize) -> serde_json::Value {
                     .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
             )
             .unwrap(),
-        )
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let output = fs::read_to_string(repo.0.join("output")).unwrap();
-    let report: Value = serde_json::from_str(output.strip_prefix("report=").unwrap()).unwrap();
-    report
+        );
+    command
 }
 
 #[test]
@@ -301,8 +428,7 @@ fn preview_names_the_install_command_for_a_missing_base_plugin() {
     repo.git(&["add", "bumpthis.toml"]);
     repo.commit("chore: configure");
     mock_preview_api(&repo);
-    fs::write(repo.0.join("first"), r#"[{"filename":"src/file"}]"#).unwrap();
-    let report = preview_report(&repo, "SEARCH+ enable", 1);
+    let report = preview_report_for(&repo, "SEARCH+ enable", &"b".repeat(40), "topic");
     assert_eq!(report["state"], "error", "{report}");
     let summary = report["summary"].as_str().unwrap();
     assert!(

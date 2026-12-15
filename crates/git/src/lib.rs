@@ -24,6 +24,7 @@ pub use files::{
     worktree_root,
 };
 pub use paths::{ComponentHistory, ProposedChange};
+pub mod preview;
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;

@@ -194,6 +194,36 @@ fn empty_sections_show_only_genuine_breaking_changes() {
 }
 
 #[test]
+fn opt_in_notes_show_the_attributed_pull_request_with_the_commit_link() {
+    let repo = Repo::new();
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/demo/widgets.git",
+    ]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "changelog-pull-request-references = true\nchangelog-commit-links = true\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("fix(cli): restore search\n\nCloses #17\n\nPull-Request: #42");
+    let id = repo.git(&["rev-parse", "HEAD"]);
+    let out = repo.run("changelog", &[]);
+    assert!(out.status.success(), "{out:?}");
+    let markdown = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        markdown.contains(&format!(
+            "- **cli:** restore search (#42, [{}](https://github.com/demo/widgets/commit/{id}))",
+            &id[..7]
+        )),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("#17"), "{markdown}");
+}
+
+#[test]
 fn offline_entries_credit_authors_and_link_commits_and_closing_references() {
     let repo = Repo::new();
     repo.git(&["remote", "add", "origin", "git@gitlab.com:team/demo.git"]);

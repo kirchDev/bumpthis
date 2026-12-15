@@ -56,7 +56,10 @@ enum Command {
     /// Create a Markdown change file for one or more components.
     Changeset(changeset::Args),
     /// Calculate or publish the current GitHub pull request preview.
-    PrPreview { mode: pr_preview::Mode },
+    PrPreview {
+        #[command(subcommand)]
+        mode: pr_preview::Mode,
+    },
     /// Run a quoted command from a CI adapter.
     #[command(hide = true)]
     CiRun {

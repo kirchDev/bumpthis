@@ -39,27 +39,29 @@ impl Scratch {
         }
     }
 
+    pub(super) fn command(&self) -> std::process::Command {
+        let mut command = local_git();
+        command
+            .env("GIT_DIR", self.0.join("objects.git"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=bumpthis",
+                "-c",
+                "user.email=bumpthis@localhost",
+                "-c",
+                "core.attributesFile=",
+            ]);
+        command
+    }
+
     pub(super) fn git(&self, args: &[&str]) -> Result<GitOutput<'_>, Error> {
-        capture(
-            &self.0,
-            local_git()
-                .env("GIT_DIR", self.0.join("objects.git"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env(
-                    "GIT_CONFIG_GLOBAL",
-                    if cfg!(windows) { "NUL" } else { "/dev/null" },
-                )
-                .env("GIT_ATTR_NOSYSTEM", "1")
-                .args([
-                    "-c",
-                    "user.name=bumpthis",
-                    "-c",
-                    "user.email=bumpthis@localhost",
-                    "-c",
-                    "core.attributesFile=",
-                ])
-                .args(args),
-        )
+        capture(&self.0, self.command().args(args))
     }
 
     pub(super) fn for_repository(path: &Path) -> Result<Self, Error> {

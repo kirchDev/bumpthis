@@ -5,7 +5,7 @@ use super::{
 use crate::version_files::Result;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use yaml_serde::Value;
+use yaml_serde::{Deserializer, Mapping, Value};
 
 #[derive(Deserialize)]
 struct Header {
@@ -53,6 +53,46 @@ struct Resolution {
     kind: Option<String>,
 }
 
+fn documents(source: &str) -> impl Iterator<Item = Result<Value>> {
+    Deserializer::from_str(source).map(|doc| Value::deserialize(doc).map_err(|e| e.to_string()))
+}
+
+fn read_document<'a, T: Deserialize<'a>>(source: &'a str, index: usize) -> Result<T> {
+    let doc = Deserializer::from_str(source)
+        .nth(index)
+        .ok_or("Missing pnpm workspace document.")?;
+    T::deserialize(doc).map_err(|e| e.to_string())
+}
+
+fn is_package_manager(importers: &Mapping) -> bool {
+    importers.values().all(|importer| {
+        importer.as_mapping().is_some_and(|fields| {
+            fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    Some("configDependencies" | "packageManagerDependencies")
+                )
+            })
+        })
+    }) && importers.values().any(|importer| {
+        importer
+            .as_mapping()
+            .is_some_and(|fields| !fields.is_empty())
+    })
+}
+
+fn workspace_document(documents: &[Value]) -> Result<usize> {
+    let mut candidates = documents.iter().enumerate().filter_map(|(index, doc)| {
+        let importers = doc.get("importers")?.as_mapping()?;
+        (!is_package_manager(importers)).then_some(index)
+    });
+    match (candidates.next(), candidates.next()) {
+        (Some(index), None) => Ok(index),
+        (None, _) => Err("Missing pnpm workspace document.".into()),
+        _ => Err("Multiple pnpm workspace documents.".into()),
+    }
+}
+
 fn replace(edit: &mut Editor, token: &str, old: &str, new: &str) -> Result<()> {
     if token != old {
         return Err(format!("Expected {old}, found {token}."));
@@ -76,14 +116,33 @@ pub(super) fn update(
         source,
         replacements: vec![],
     };
-    *format = yaml_serde::from_str::<Header>(edit.source)
-        .map_err(|e| e.to_string())?
-        .version;
+    let mut expected = Vec::new();
+    let parsed = documents(source).try_for_each(|document| {
+        expected.push(document?);
+        Ok::<(), String>(())
+    });
+    let workspace = if parsed.is_ok() && expected.len() == 1 {
+        Ok(0)
+    } else {
+        workspace_document(&expected)
+    };
+    // Keep an available workspace version even if a later document failed to parse.
+    let selected = workspace.and_then(|index| {
+        *format = read_document::<Header>(source, index)?.version;
+        Ok(index)
+    });
+    if expected.is_empty()
+        && let Ok(header) = yaml_serde::from_str::<Header>(source)
+    {
+        *format = header.version;
+    }
+    parsed?;
+    let workspace = selected?;
     if format != "9.0" {
         return Err("Expected pnpm lockfile v9.".into());
     }
-    let lock: Lock = yaml_serde::from_str(edit.source).map_err(|e| e.to_string())?;
-    let mut expected: Value = yaml_serde::from_str(source).map_err(|e| e.to_string())?;
+    let lock: Lock = read_document(source, workspace)?;
+    let expected_workspace = &mut expected[workspace];
     for project in &projects[..importer_count] {
         let path = if project.directory.is_empty() {
             "."
@@ -139,7 +198,8 @@ pub(super) fn update(
                 ));
             }
             replace(&mut edit, entry.specifier, old, new)?;
-            expected["importers"][path][locked_group][key]["specifier"] = Value::String(new.into());
+            expected_workspace["importers"][path][locked_group][key]["specifier"] =
+                Value::String(new.into());
         }
         if let (Some(old), Some(new)) = (
             project.before["version"].as_str(),
@@ -159,7 +219,7 @@ pub(super) fn update(
                     new,
                 )?;
                 if old != new {
-                    expected["packages"][id]["version"] = Value::String(new.into());
+                    expected_workspace["packages"][id]["version"] = Value::String(new.into());
                 }
             }
         }
@@ -175,7 +235,7 @@ pub(super) fn update(
     }
     let result = edit.finish();
     if let Some(text) = &result {
-        let actual: Value = yaml_serde::from_str(text).map_err(|e| e.to_string())?;
+        let actual = documents(text).collect::<Result<Vec<_>>>()?;
         if actual != expected {
             return Err("Editing a shared YAML scalar would change other lockfile data.".into());
         }

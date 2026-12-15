@@ -22,6 +22,7 @@ pub struct GitHub {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppIdentity {
     email: String,
+    slug: String,
 }
 
 impl AppIdentity {
@@ -33,6 +34,7 @@ impl AppIdentity {
     fn new(user_id: u64, slug: &str) -> Self {
         Self {
             email: format!("{user_id}+{slug}[bot]@users.noreply.github.com"),
+            slug: slug.into(),
         }
     }
 

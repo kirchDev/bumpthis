@@ -1,15 +1,19 @@
 # region gitignore-sync
-# stacks: core, agents, git, node, rust, vscode, intellij, macos, windows, linux
+# stacks: core, agents, tituskirch-skills, git, node, rust, vscode, intellij, macos, windows, linux
 # ─────────────────────────────────────────
 
 # region core@v1
 .DS_Store
 # endregion
 
-# region agents@v2
+# region agents@v4
 .claude/settings.local.json
 .claude/worktrees/
 .codex/config.toml
+# endregion
+
+# region tituskirch-skills@v1
+.tituskirch-skills.local.json
 # endregion
 
 # region git@v1
@@ -100,3 +104,8 @@ $RECYCLE.BIN/
 
 # Private local notes — never committed.
 /tmp_ai.md
+
+# Project skills installed by `skills add` — never vendored (see AGENTS.md).
+/.agents/skills/
+/.claude/skills/
+/skills-lock.json
