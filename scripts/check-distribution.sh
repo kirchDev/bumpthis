@@ -21,7 +21,13 @@ for name in bumpthis-{config,core,forge,git,mcp}; do
 done
 cli=("$scratch"/bumpthis-[0-9]*)
 version=${cli[0]##*/bumpthis-}
-CARGO_PROFILE_DEV_DEBUG=0 cargo install --debug --path "${cli[0]}" --config "$patches" \
+# The archive lockfile can already prefer newer registry releases over the patches.
+cp Cargo.lock "${cli[0]}/Cargo.lock"
+cargo metadata --format-version 1 --manifest-path "${cli[0]}/Cargo.toml" --config "$patches" \
+  > "$scratch/resolved.json"
+jq -e 'all(.packages[] | select(.name | startswith("bumpthis-")); .source == null)' \
+  "$scratch/resolved.json" > /dev/null
+CARGO_PROFILE_DEV_DEBUG=0 cargo install --locked --debug --path "${cli[0]}" --config "$patches" \
   --root "$scratch/install" --target-dir "$scratch/cargo"
 binary="$scratch/install/bin/bumpthis"
 test "$("$binary" --version)" = "bumpthis $version"
