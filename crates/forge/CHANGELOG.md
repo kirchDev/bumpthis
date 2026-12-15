@@ -1,3 +1,9 @@
+# 0.7.0 (2026-12-15)
+
+## Features
+
+- **cli:** publish merge-aware pull request preview checks ([b496cab](https://github.com/kirchdev/bumpthis/commit/b496cab40fdc87656793561592f8d8cb50fece9e))
+
 # 0.6.6 (2026-12-12)
 
 ## Dependencies
