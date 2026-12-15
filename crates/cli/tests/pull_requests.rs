@@ -10,6 +10,241 @@ fn data(repo: &Repo, command: &str) -> Value {
 }
 
 #[test]
+fn configured_promotion_keeps_each_direct_commit_in_the_changelog() {
+    let repo = Repo::init(&["-b", "main"]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "changelog-pull-request-references = true\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.git(&["tag", "api-v1.0.0"]);
+    repo.git(&["tag", "web-v1.0.0"]);
+    repo.git(&["switch", "-qc", "dev"]);
+    std::fs::create_dir(repo.0.join("api")).unwrap();
+    std::fs::write(repo.0.join("api/index"), "feature").unwrap();
+    repo.git(&["add", "api"]);
+    repo.commit("feat(api): index results");
+    let feature = repo.git(&["rev-parse", "HEAD"]);
+    std::fs::create_dir(repo.0.join("web")).unwrap();
+    std::fs::write(repo.0.join("web/index"), "fix").unwrap();
+    std::fs::write(repo.0.join("api/index"), "fix").unwrap();
+    repo.git(&["add", "api", "web"]);
+    repo.commit("fix(api): skip stale results");
+    let fix = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&[
+        "merge",
+        "--no-ff",
+        "-qm",
+        "Merge pull request #17 from example/dev\n\nfeat: Promote dev",
+        "dev",
+    ]);
+
+    let grouped = data(&repo, "changelog");
+    assert_eq!(grouped["entries"].as_array().unwrap().len(), 1);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "changelog-pull-request-references = true\nintegration-branches = ['dev']\n",
+    )
+    .unwrap();
+    let notes = data(&repo, "changelog");
+    assert_eq!(notes["nextVersion"], grouped["nextVersion"]);
+    let entries = notes["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    for (entry, (id, subject)) in entries
+        .iter()
+        .zip([(&feature, "index results"), (&fix, "skip stale results")])
+    {
+        assert_eq!(entry["id"], id.as_str());
+        assert_eq!(entry["subject"], subject);
+        assert_eq!(entry["scope"], "api");
+        assert_eq!(entry["pullRequest"], 17);
+    }
+    assert_eq!(
+        notes["markdown"].as_str().unwrap().matches("(#17)").count(),
+        2
+    );
+    let attribution = data(&repo, "explain");
+    assert!(
+        attribution["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|commit| commit["pullRequest"] == 17)
+    );
+    repo.git(&[
+        "commit",
+        "--amend",
+        "-qm",
+        "chore: merge dev into main (#17)",
+    ]);
+    assert_eq!(data(&repo, "changelog")["entries"], notes["entries"]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "integration-branches = ['dev']\n[components.api]\npath = 'api'\n[components.web]\npath = 'web'\n",
+    )
+    .unwrap();
+    for (name, expected) in [("api", vec![&feature, &fix]), ("web", vec![&fix])] {
+        let out = repo.run("changelog", &["--json", "--component", name]);
+        assert!(out.status.success(), "{out:?}");
+        let doc = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+        let ids: Vec<_> = doc["data"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn github_refines_promotion_notes_without_absorbing_nested_pull_requests() {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    let repo = Repo::init(&["-b", "main"]);
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        "integration-branches = ['release/dev']\nchangelog-authors = true\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/demo/widgets.git",
+    ]);
+    repo.git(&["switch", "-qc", "release/dev"]);
+    repo.commit("feat(api): index results");
+    let indexed = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["switch", "-qc", "topic"]);
+    repo.commit("feat: show matching files");
+    repo.commit("fix: skip stale files");
+    repo.git(&["switch", "-q", "release/dev"]);
+    repo.git(&[
+        "merge",
+        "--no-ff",
+        "-qm",
+        "Merge pull request #15 from demo/topic\n\nfeat: Matching files",
+        "topic",
+    ]);
+    repo.commit("fix: preserve whitespace (#16)");
+    repo.commit("fix: refresh index");
+    let rebase_first = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit("fix: rebuild index");
+    let rebase_last = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit("fix(api): skip stale results");
+    repo.commit("feat: cancelled experiment");
+    let cancelled = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit(&format!("revert: {cancelled}"));
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&[
+        "merge",
+        "--no-ff",
+        "-qm",
+        "feat: Promote changes",
+        "release/dev",
+    ]);
+    let promotion = repo.git(&["rev-parse", "HEAD"]);
+
+    let offline = data(&repo, "changelog");
+    assert!(
+        offline["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["pullRequest"] != 17)
+    );
+    let bin = repo.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let curl = bin.join("curl");
+    fs::write(&curl, r#"#!/bin/sh
+cat >/dev/null
+for url do :; done
+test "$FAIL_LOOKUP" != 1 || exit 1
+case "$url" in
+  */commits/"$REBASE_FIRST"/pulls*|*/commits/"$REBASE_LAST"/pulls*) printf '[%s,%s]\n200' "$PROMOTION" "$REBASE";;
+  */commits/*/pulls*) printf '[%s]\n200' "$PROMOTION";;
+  */commits/"$INDEXED") printf '{"author":{"login":"index-author"}}\n200';;
+  */commits/*) printf '{"author":null}\n200';;
+  *) exit 1;;
+esac
+"#).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let pull = |number, title: &str, head: &str, merge: &str| {
+        serde_json::json!({
+            "number": number, "title": title, "merged_at": "2026-01-01",
+            "user": { "login": if number == 17 { "maintainer" } else { "pr-author" } },
+            "head": {"ref": head}, "merge_commit_sha": merge,
+            "base": {"repo": {"full_name": "demo/widgets"}}
+        })
+    };
+    let online = |fail: bool| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .env("PATH", &path)
+            .env("GITHUB_TOKEN", "mock-token")
+            .env_remove("GH_TOKEN")
+            .env(
+                "PROMOTION",
+                pull(17, "feat: Promotion title", "release/dev", &promotion).to_string(),
+            )
+            .env(
+                "REBASE",
+                pull(18, "fix: Rebased index fixes", "index", &rebase_last).to_string(),
+            )
+            .env("INDEXED", &indexed)
+            .env("REBASE_FIRST", &rebase_first)
+            .env("REBASE_LAST", &rebase_last)
+            .env("FAIL_LOOKUP", if fail { "1" } else { "0" })
+            .args(["changelog", "--github", "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+    };
+    assert_eq!(online(true), offline);
+    let enriched = online(false);
+    assert_eq!(enriched["nextVersion"], offline["nextVersion"]);
+    let entries = enriched["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 5, "{entries:?}");
+    for (number, subject) in [
+        (15, "Matching files"),
+        (16, "preserve whitespace"),
+        (17, "index results"),
+        (17, "skip stale results"),
+        (18, "Rebased index fixes"),
+    ] {
+        assert!(
+            entries
+                .iter()
+                .any(|e| e["pullRequest"] == number && e["subject"] == subject),
+            "{entries:?}"
+        );
+    }
+    let author = |subject| {
+        &entries
+            .iter()
+            .find(|entry| entry["subject"] == subject)
+            .unwrap()["author"]
+    };
+    assert_eq!(author("index results"), "@index-author");
+    assert_eq!(author("skip stale results"), "Tester");
+    assert_eq!(author("Rebased index fixes"), "@pr-author");
+}
+
+#[test]
 fn merge_notes_use_the_pr_title_and_only_surviving_member_bumps() {
     for (cancel_feature, next, section) in
         [(false, "1.1.0", "Features"), (true, "1.0.1", "Bug fixes")]
@@ -103,7 +338,7 @@ fn explains_history_evidence_and_keeps_unattributed_commits_separate() {
 #[cfg(unix)]
 #[test]
 fn github_refines_notes_without_changing_the_forecast() {
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{fs, process::Command};
 
     let repo = Repo::new();
     fs::write(
@@ -127,7 +362,7 @@ fn github_refines_notes_without_changing_the_forecast() {
     let bin = repo.0.join("bin");
     fs::create_dir(&bin).unwrap();
     let curl = bin.join("curl");
-    fs::write(
+    support::executable::write(
         &curl,
         r#"#!/bin/sh
 cat >/dev/null
@@ -141,9 +376,7 @@ if [ -n "$ONLY_COMMIT" ]; then
 fi
 printf '%s\n200' "$FIXTURE"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

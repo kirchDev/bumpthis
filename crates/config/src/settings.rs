@@ -157,6 +157,7 @@ pub struct Config {
     pub comment_mention: String,
     pub prerelease_labels: BTreeMap<String, String>,
     pub changelog: ChangelogOptions,
+    pub integration_branches: Vec<String>,
     pub attachments: BTreeMap<String, Vec<String>>,
     pub verification: Verification,
     pub release_comments: bool,
@@ -207,6 +208,7 @@ impl Default for Config {
                 .map(|name| (name.into(), format!("release: {name}")))
                 .collect(),
             changelog: ChangelogOptions::default(),
+            integration_branches: Vec::new(),
             draft: false,
             major_tag: false,
             signoff: None,
@@ -401,6 +403,9 @@ pub(crate) struct Settings {
     /// Layout for a changelog shared by multiple components.
     #[serde(skip_serializing_if = "Option::is_none")]
     changelog_aggregation: Option<ChangelogAggregation>,
+    /// Head branches whose promotion merges keep individual commit entries in release notes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    integration_branches: Vec<String>,
     /// Groups of components that always release together.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(test, schemars(extend(
@@ -632,6 +637,7 @@ impl Settings {
             version_files: config.version_files.clone(),
             version_targets: config.version_targets.clone(),
             changelog: config.changelog.clone(),
+            integration_branches: config.integration_branches.clone(),
             api_minimum: config.api_minimum,
             version_scheme: config.version_scheme,
             calver_pattern: config.calver_pattern.map(|pattern| pattern.to_string()),
@@ -749,6 +755,7 @@ impl Settings {
             release_as: release_as(self.release_as.as_deref(), self.version_scheme)?,
             initial_version: self.version_scheme.implementation().default_initial(),
             changelog: self.changelog,
+            integration_branches: self.integration_branches,
             attachments: self.attachments,
             verification: self.verification,
             notifications: self.notifications,

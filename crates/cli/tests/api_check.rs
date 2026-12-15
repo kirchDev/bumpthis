@@ -33,7 +33,7 @@ fn first_release_reports_the_missing_baseline_only_on_request() {
 #[cfg(unix)]
 #[test]
 fn compares_committed_component_apis_and_only_warns_above_the_claim() {
-    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{env, fs, process::Command};
 
     let removed = "pub fn new() {}";
     let additive = "pub fn old() {}\npub fn new() {}";
@@ -111,7 +111,7 @@ fn compares_committed_component_apis_and_only_warns_above_the_claim() {
         // Stand in for the optional executable, at its process boundary.
         // Match a removed function in the two selected manifests' source trees.
         let checker = repo.0.join("cargo-semver-checks");
-        fs::write(
+        support::executable::write(
             &checker,
             r#"#!/bin/sh
 set -eu
@@ -135,9 +135,7 @@ pub fn new() {}') [ "$threshold" = minor ] && exit 0; exit 100 ;;
   *) exit 101 ;;
 esac
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(checker, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let path = env::join_paths(
             std::iter::once(repo.0.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
         )
@@ -173,11 +171,7 @@ esac
 #[cfg(unix)]
 #[test]
 fn unavailable_checker_preserves_prediction_and_explains_the_fix() {
-    use std::{
-        env, fs,
-        os::unix::fs::{PermissionsExt, symlink},
-        process::Command,
-    };
+    use std::{env, fs, os::unix::fs::symlink, process::Command};
     for (case, expected, cause) in [
         (
             "missing executable",
@@ -207,12 +201,10 @@ fn unavailable_checker_preserves_prediction_and_explains_the_fix() {
         symlink(git, bin.join("git")).unwrap();
         if case == "build error" {
             let checker = bin.join("cargo-semver-checks");
-            fs::write(
+            support::executable::write(
                 &checker,
                 "#!/bin/sh\necho 'error: cannot build sample' >&2\nexit 101\n",
-            )
-            .unwrap();
-            fs::set_permissions(checker, fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
         let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
             .current_dir(&repo.0)
@@ -236,7 +228,7 @@ fn unavailable_checker_preserves_prediction_and_explains_the_fix() {
 #[test]
 fn api_check_uses_the_selected_components_release_rules_and_predicted_bump() {
     use serde_json::json;
-    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{env, fs, process::Command};
 
     for (file, config, baseline, bump, expected) in [
         (
@@ -277,8 +269,7 @@ fn api_check_uses_the_selected_components_release_rules_and_predicted_bump() {
         repo.commit("feat!: replace sibling API");
 
         let checker = repo.0.join("cargo-semver-checks");
-        fs::write(&checker, "#!/bin/sh\nexit 100\n").unwrap();
-        fs::set_permissions(checker, fs::Permissions::from_mode(0o755)).unwrap();
+        support::executable::write(&checker, "#!/bin/sh\nexit 100\n");
         let path = env::join_paths(
             std::iter::once(repo.0.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
         )
@@ -299,7 +290,7 @@ fn api_check_uses_the_selected_components_release_rules_and_predicted_bump() {
 #[cfg(unix)]
 #[test]
 fn api_minimum_precedes_dependents_and_shared_versions() {
-    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{env, fs, process::Command};
 
     let repo = Repo::new();
     let config = "bump-dependents=true\n[version-families]\nsuite=['lib','app']\n[components.app]\n[components.lib]\napi-minimum=true\n";
@@ -332,8 +323,7 @@ fn api_minimum_precedes_dependents_and_shared_versions() {
     repo.git(&["add", "api.rs"]);
     repo.commit("chore: remove function");
     let checker = repo.0.join("cargo-semver-checks");
-    fs::write(&checker, "#!/bin/sh\nexit 100\n").unwrap();
-    fs::set_permissions(checker, fs::Permissions::from_mode(0o755)).unwrap();
+    support::executable::write(&checker, "#!/bin/sh\nexit 100\n");
     let path = env::join_paths(
         std::iter::once(repo.0.clone()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )

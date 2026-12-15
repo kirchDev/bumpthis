@@ -1,7 +1,7 @@
 #![cfg(unix)]
 mod support;
 
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, process::Command};
 use support::Repo;
 
 #[test]
@@ -14,7 +14,7 @@ fn sends_only_previewed_entry_text_and_preserves_canonical_notes() {
         repo.commit("feat(ui): add filters\n\nprivate commit body");
         repo.commit("chore: internal bookkeeping");
         let curl = repo.0.join("curl");
-        fs::write(
+        support::executable::write(
             &curl,
             r#"#!/bin/sh
 echo call >> calls
@@ -22,9 +22,7 @@ printf '%s\n' "$@" > argv
 cat > request
 printf '%s\n200' '{"choices":[{"message":{"content":"Filter <results> by [category]."}}]}'
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let path = std::env::join_paths(
             std::iter::once(repo.0.clone())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -127,8 +125,10 @@ fn failure_returns_canonical_notes_and_only_calls_the_provider_for_current_entri
             .unwrap();
         }
         let curl = repo.0.join("curl");
-        fs::write(&curl, "#!/bin/sh\ntouch contacted\ncat >/dev/null\nprintf '%s' \"$ANSWER\"\nexit \"$STATUS\"\n").unwrap();
-        fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+        support::executable::write(
+            &curl,
+            "#!/bin/sh\ntouch contacted\ncat >/dev/null\nprintf '%s' \"$ANSWER\"\nexit \"$STATUS\"\n",
+        );
         let path = std::env::join_paths(
             std::iter::once(repo.0.clone())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),

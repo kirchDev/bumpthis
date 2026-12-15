@@ -5,6 +5,10 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[cfg(unix)]
+#[allow(dead_code)]
+pub mod executable;
+
 pub struct Repo(pub PathBuf);
 
 impl Repo {

@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(unix)]
+#[path = "support/executable.rs"]
+mod executable;
+
 struct Repository(PathBuf);
 
 impl Repository {
@@ -144,7 +148,6 @@ fn read_only_commands_work_in_a_local_checkout_without_credentials() {
 #[test]
 fn repository_reads_respect_caller_trust_without_inheriting_credentials() {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
 
     let repo = Repository::new();
     let bin = repo.0.join("bin");
@@ -152,7 +155,7 @@ fn repository_reads_respect_caller_trust_without_inheriting_credentials() {
     let git = bin.join("git");
     // Let real Git handle every operation. The probe fails even if the
     // credential is passed to just one of the merge-inspection subprocesses.
-    fs::write(
+    executable::write(
         &git,
         r#"#!/bin/sh
 : > "${0%/*}/called"
@@ -161,9 +164,7 @@ case "$(env) $*" in *config-secret-sentinel*) exit 99 ;; esac
 if [ "$PWD" = "${0%/bin/git}" ]; then export GIT_TEST_ASSUME_DIFFERENT_OWNER=1; fi
 PATH=${PATH#*:} exec git "$@"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

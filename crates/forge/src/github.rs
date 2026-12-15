@@ -300,6 +300,8 @@ pub struct CommitPull {
     pub title: String,
     pub body: String,
     pub login: Option<String>,
+    pub head_ref: Option<String>,
+    pub merge_commit_sha: Option<String>,
 }
 
 impl GitHub {
@@ -327,6 +329,11 @@ impl GitHub {
     }
 
     pub fn merged_pull_details(&self, id: &ObjectId) -> Result<Option<CommitPull>, Error> {
+        let mut pulls = self.merged_commit_pulls(id)?;
+        Ok(if pulls.len() == 1 { pulls.pop() } else { None })
+    }
+
+    pub fn merged_commit_pulls(&self, id: &ObjectId) -> Result<Vec<CommitPull>, Error> {
         #[derive(Deserialize)]
         struct User {
             login: String,
@@ -339,6 +346,13 @@ impl GitHub {
             title: String,
             merged_at: Option<String>,
             base: Base,
+            head: Option<Head>,
+            merge_commit_sha: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Head {
+            #[serde(rename = "ref")]
+            branch: Option<String>,
         }
         #[derive(Deserialize)]
         struct Base {
@@ -355,9 +369,9 @@ impl GitHub {
             None,
         )?;
         if pulls.len() == 100 {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        let mut merged = pulls.into_iter().filter(|pr| {
+        let merged = pulls.into_iter().filter(|pr| {
             pr.merged_at.is_some()
                 && pr
                     .base
@@ -365,19 +379,24 @@ impl GitHub {
                     .full_name
                     .eq_ignore_ascii_case(self.repository.project())
         });
-        Ok(match (merged.next(), merged.next()) {
-            (Some(pr), None) => Some(CommitPull {
+        Ok(merged
+            .map(|pr| CommitPull {
                 number: pr.number,
                 title: pr.title,
                 body: pr.body.unwrap_or_default(),
                 login: pr.user.map(|u| u.login),
-            }),
-            _ => None,
-        })
+                head_ref: pr.head.and_then(|head| head.branch),
+                merge_commit_sha: pr.merge_commit_sha,
+            })
+            .collect())
     }
 }
 
 impl crate::ReleasePulls for GitHub {
+    fn github(&self) -> Option<&Self> {
+        Some(self)
+    }
+
     fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
         Ok(crate::ReleaseComments::GitHub(self))
     }
