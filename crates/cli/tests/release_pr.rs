@@ -254,6 +254,19 @@ mod lifecycle {
         .unwrap();
         repo.git(&["add", "bumpthis.toml"]);
         repo.commit("chore: configure Apple candidates");
+        let preview = release_with(&repo, &path, &["--prerelease", "rc", "--dry-run", "--json"]);
+        assert!(preview.status.success(), "{preview:?}");
+        let doc: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        let body = doc["data"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|step| step["action"].as_str())
+            .find_map(|action| action.strip_prefix("Create pull request: "))
+            .expect("release PR body");
+        assert!(body.contains("## Features"), "{body}");
+        assert!(!body.contains("oci:"), "{body}");
+        assert!(!body.contains("apple:"), "{body}");
         let out = release_with(&repo, &path, &["--prerelease", "rc"]);
         assert!(out.status.success(), "{out:?}");
         assert!(

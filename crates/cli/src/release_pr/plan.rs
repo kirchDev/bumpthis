@@ -408,11 +408,7 @@ pub(super) fn edits(
         if let Some(api) = &prediction.api_evidence {
             section.push_str(&format!("\n{api}\n"));
         }
-        let mut pull = pull_section(&config, &name, &section);
-        for target in &prediction.version_targets {
-            pull.push_str(&format!("\n- {}\n", target.summary()));
-        }
-        pull_notes.push(pull);
+        pull_notes.push(pull_section(&config, &name, &section));
         notes.entry(path).or_default().push(section);
     }
     let edits = release_edits(root, target, &config, &versions, notes, Some(owners))?;
