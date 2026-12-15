@@ -338,7 +338,7 @@ fn explains_history_evidence_and_keeps_unattributed_commits_separate() {
 #[cfg(unix)]
 #[test]
 fn github_refines_notes_without_changing_the_forecast() {
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{fs, process::Command};
 
     let repo = Repo::new();
     fs::write(
@@ -362,7 +362,7 @@ fn github_refines_notes_without_changing_the_forecast() {
     let bin = repo.0.join("bin");
     fs::create_dir(&bin).unwrap();
     let curl = bin.join("curl");
-    fs::write(
+    support::executable::write(
         &curl,
         r#"#!/bin/sh
 cat >/dev/null
@@ -376,9 +376,7 @@ if [ -n "$ONLY_COMMIT" ]; then
 fi
 printf '%s\n200' "$FIXTURE"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(curl, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )

@@ -24,7 +24,41 @@ jobs:
   check:
     name: CI
     uses: kirchDev/workflows/.github/workflows/_ci-check.yml@debf50d0adad4eddb0cfa9097cb68f7d3bdfa650 # v0.23.0
+    with:
+      remote-source-cache-command: bash scripts/ci-rust-cache.sh
+
+  detect:
+    if: github.base_ref == 'dev'
+    uses: kirchDev/workflows/.github/workflows/_detect-changes.yml@debf50d0adad4eddb0cfa9097cb68f7d3bdfa650 # v0.23.0
+    permissions:
+      contents: read
+      pull-requests: read
+    with:
+      # The changed-files API can return at most 3,000 files.
+      force: ${{ github.event.pull_request.changed_files == null || github.event.pull_request.changed_files >= 3000 }}
+      filters: |
+        windows:
+          - 'crates/**'
+          - 'Cargo.toml'
+          - 'Cargo.lock'
+          - 'rust-toolchain.toml'
+          - '.cargo/**'
+          - 'bumpthis.toml'
+          - '.github/workflows/ci.yml'
+          - '.github/workflows/build-cli-windows.yml'
+          - 'scripts/ci-rust-cache.sh'
+          - 'skills/bumpthis/SKILL.md'
+          - 'integrations/**'
+          - 'examples/gitlab/.gitlab-ci.yml'
+          - 'examples/plugins/commit-rules.wat'
+          - 'examples/version-file-plugin/edition.wasm'
 
   windows:
     name: Windows CLI
+    needs: detect
+    if: >-
+      !cancelled() && (github.base_ref == 'main' ||
+      needs.detect.result != 'success' || needs.detect.outputs.changes != '[]')
     uses: ./.github/workflows/build-cli-windows.yml
+    with:
+      cache-rust: true

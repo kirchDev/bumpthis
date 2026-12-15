@@ -15,7 +15,7 @@ fn no_pending_release_succeeds_without_registry_or_remote() {
 #[test]
 fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
     use serde_json::{Value, json};
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{fs, process::Command};
     let repo = Repo::new();
     let remote = Repo::new();
     repo.git(&["remote", "add", "origin", remote.0.to_str().unwrap()]);
@@ -58,8 +58,7 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
     let head = repo.git(&["rev-parse", "HEAD"]);
     let bin = repo.0.join("bin");
     fs::create_dir(&bin).unwrap();
-    fs::write(bin.join("npm"), include_str!("fixtures/registry-npm.py")).unwrap();
-    fs::set_permissions(bin.join("npm"), fs::Permissions::from_mode(0o755)).unwrap();
+    support::executable::write(&bin.join("npm"), include_str!("fixtures/registry-npm.py"));
     fs::write(repo.0.join("preview-source"), &head).unwrap();
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -214,7 +213,7 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
 #[test]
 #[cfg(unix)]
 fn cargo_snapshot_rebuilds_the_same_crate_on_retry() {
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{fs, process::Command};
     let repo = Repo::new();
     fs::create_dir_all(repo.0.join("lib/src")).unwrap();
     fs::write(
@@ -244,8 +243,7 @@ fn cargo_snapshot_rebuilds_the_same_crate_on_retry() {
         ("curl", include_str!("fixtures/release-curl.py")),
     ] {
         let path = bin.join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        support::executable::write(&path, script);
     }
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
