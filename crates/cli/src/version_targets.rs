@@ -9,14 +9,27 @@ pub(crate) fn assess_prediction(
     name: &str,
     prediction: &Prediction,
 ) -> Result<Vec<TargetVersion>, Diagnostic> {
-    let (Some(head), Some(version)) = (&prediction.state.target, prediction.version_text()) else {
+    let Some(head) = &prediction.state.target else {
         return Ok(Vec::new());
     };
     let root = bumpthis_git::worktree_root(path)?;
+    assess_prediction_at(&root, &head.id, config, name, prediction)
+}
+
+pub(crate) fn assess_prediction_at(
+    root: &Path,
+    revision: &str,
+    config: &Config,
+    name: &str,
+    prediction: &Prediction,
+) -> Result<Vec<TargetVersion>, Diagnostic> {
+    let Some(version) = prediction.version_text() else {
+        return Ok(Vec::new());
+    };
     let version = ReleaseVersion::parse(version)
         .or_else(|| ReleaseVersion::parse_preview_with(version, prediction.release_scheme()))
         .expect("scheme produced a release version");
-    version_targets::assess(&root, &head.id, config, name, &version, true)
+    version_targets::assess(root, revision, config, name, &version, true)
 }
 
 pub(crate) fn assess_all(

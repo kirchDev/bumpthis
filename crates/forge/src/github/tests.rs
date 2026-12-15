@@ -558,93 +558,80 @@ fn validates_ref_names_and_normalizes_complete_object_ids() {
 }
 
 #[test]
-fn preview_updates_its_bot_comment_and_rechecks_before_setting_status() {
+fn preview_updates_only_the_app_check_for_this_pr_and_head() {
     let pr = json!({"number":43,"state":"open","title":"fix: search","changed_files":1,
-        "base":{"sha":"a".repeat(40),"ref":"dev"},"head":{"sha":"b".repeat(40)}});
+        "base":{"sha":"a".repeat(40),"ref":"dev"},"head":{"sha":SHA,"ref":"topic"}});
     let expected = serde_json::from_value(pr.clone()).unwrap();
-    let check = || Exchange("GET", "/pulls/43", None, 200, pr.clone());
-    let marker = "<!-- bumpthis:pr-preview -->\n";
-    let manual = json!({"id":4,"user":{"login":"someone","type":"User"},"body":marker});
-    let owned = json!({"id":7,"user":{"login":"github-actions[bot]","type":"Bot"},"body":marker});
-    let body = format!(
-        "{marker}Assuming one squash commit with the current PR title on base `aaaaaaaaaaaa`, using the PR’s changed paths.\n\nsummary"
-    );
-    for (existing, moved, comment_code, status_code, outcome) in [
-        (true, false, 200, 200, "delivered"),
-        (false, true, 200, 200, "stale"),
-        (
-            false,
-            false,
-            403,
+    let current = || Exchange("GET", "/pulls/43", None, 200, pr.clone());
+    let name = "bumpthis / PR title";
+    let external = "bumpthis:pr-preview:43";
+    let app: AppIdentity = "42+release-app".parse().unwrap();
+    let candidates = || {
+        Exchange(
+            "GET",
+            "/commits/abcdefabcdefabcdefabcdefabcdefabcdefabcd/check-runs?check_name=bumpthis%20%2F%20PR%20title&filter=all&per_page=100&page=1",
+            None,
             200,
-            "missing write permission for comment",
-        ),
-        (
-            false,
-            false,
-            200,
-            403,
-            "missing write permission for title status",
-        ),
-        (
-            false,
-            false,
-            403,
-            403,
-            "missing write permission for comment, title status",
-        ),
-    ] {
-        let comments = if existing {
-            json!([manual, owned])
-        } else {
-            json!([manual])
-        };
-        let mut last = pr.clone();
-        if moved {
-            last["title"] = json!("edited");
-        }
-        let mut calls = vec![
-            check(),
+            json!({"check_runs": [
+                {"id":9,"name":name,"head_sha":SHA,"external_id":external,"app":{"slug":"github-actions"}},
+                {"id":10,"name":name,"head_sha":SHA,"external_id":"bumpthis:pr-preview:99","app":{"slug":"release-app"}},
+                {"id":11,"name":name,"head_sha":SHA,"external_id":external,"app":{"slug":"release-app"}},
+            ]}),
+        )
+    };
+    let payload = json!({"name":name,"external_id":external,"status":"completed","conclusion":"failure",
+        "output":{"title":"Invalid PR title","summary":"summary"}});
+    for code in [200, 403] {
+        let github = server(vec![
+            current(),
+            candidates(),
+            current(),
             Exchange(
-                "GET",
-                "/issues/43/comments?per_page=100&page=1",
-                None,
-                200,
-                comments,
-            ),
-            check(),
-            Exchange(
-                if existing { "PATCH" } else { "POST" },
-                if existing {
-                    "/issues/comments/7"
-                } else {
-                    "/issues/43/comments"
-                },
-                Some(json!({"body":body})),
-                comment_code,
+                "PATCH",
+                "/check-runs/11",
+                Some(payload.clone()),
+                code,
                 json!({}),
             ),
-            Exchange("GET", "/pulls/43", None, 200, last),
-        ];
-        if !moved {
-            calls.push(Exchange("POST","/statuses/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            Some(json!({"context":"bumpthis / PR title","state":"failure","description":"Invalid PR title"})),status_code,json!({})));
-        }
-        assert_eq!(
-            server(calls)
-                .publish_preview(&expected, "summary", "failure", "Invalid PR title")
-                .unwrap(),
-            outcome
+        ]);
+        let result = github.publish_preview(
+            &expected,
+            "summary",
+            "failure",
+            "Invalid PR title",
+            &app,
+            false,
         );
+        if code == 403 {
+            assert!(result.unwrap_err().to_string().contains("checks: write"));
+        } else {
+            assert_eq!(result.unwrap(), "delivered");
+        }
     }
-    for field in ["/base/ref", "/base/sha", "/head/sha", "/state", "/title"] {
+    for field in [
+        "/base/ref",
+        "/base/sha",
+        "/head/sha",
+        "/head/ref",
+        "/state",
+        "/title",
+    ] {
         let mut changed = pr.clone();
         *changed.pointer_mut(field).unwrap() = json!("changed");
-        assert!(
-            server(vec![Exchange("GET", "/pulls/43", None, 200, changed)])
-                .current_preview(&expected)
-                .unwrap()
-                .is_none()
+        let stale = Exchange("GET", "/pulls/43", None, 200, changed);
+        let github = server(vec![current(), candidates(), stale]);
+        assert_eq!(
+            github
+                .publish_preview(
+                    &expected,
+                    "summary",
+                    "failure",
+                    "Invalid PR title",
+                    &app,
+                    true
+                )
+                .unwrap(),
+            "stale"
         );
     }
 }
