@@ -109,7 +109,7 @@ fn github_refines_promotion_notes_without_absorbing_nested_pull_requests() {
     let repo = Repo::init(&["-b", "main"]);
     fs::write(
         repo.0.join("bumpthis.toml"),
-        "integration-branches = ['release/dev']\n",
+        "integration-branches = ['release/dev']\nchangelog-authors = true\n",
     )
     .unwrap();
     repo.git(&["add", "bumpthis.toml"]);
@@ -123,6 +123,7 @@ fn github_refines_promotion_notes_without_absorbing_nested_pull_requests() {
     ]);
     repo.git(&["switch", "-qc", "release/dev"]);
     repo.commit("feat(api): index results");
+    let indexed = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["switch", "-qc", "topic"]);
     repo.commit("feat: show matching files");
     repo.commit("fix: skip stale files");
@@ -171,6 +172,8 @@ test "$FAIL_LOOKUP" != 1 || exit 1
 case "$url" in
   */commits/"$REBASE_FIRST"/pulls*|*/commits/"$REBASE_LAST"/pulls*) printf '[%s,%s]\n200' "$PROMOTION" "$REBASE";;
   */commits/*/pulls*) printf '[%s]\n200' "$PROMOTION";;
+  */commits/"$INDEXED") printf '{"author":{"login":"index-author"}}\n200';;
+  */commits/*) printf '{"author":null}\n200';;
   *) exit 1;;
 esac
 "#).unwrap();
@@ -182,6 +185,7 @@ esac
     let pull = |number, title: &str, head: &str, merge: &str| {
         serde_json::json!({
             "number": number, "title": title, "merged_at": "2026-01-01",
+            "user": { "login": if number == 17 { "maintainer" } else { "pr-author" } },
             "head": {"ref": head}, "merge_commit_sha": merge,
             "base": {"repo": {"full_name": "demo/widgets"}}
         })
@@ -200,6 +204,7 @@ esac
                 "REBASE",
                 pull(18, "fix: Rebased index fixes", "index", &rebase_last).to_string(),
             )
+            .env("INDEXED", &indexed)
             .env("REBASE_FIRST", &rebase_first)
             .env("REBASE_LAST", &rebase_last)
             .env("FAIL_LOOKUP", if fail { "1" } else { "0" })
@@ -228,6 +233,15 @@ esac
             "{entries:?}"
         );
     }
+    let author = |subject| {
+        &entries
+            .iter()
+            .find(|entry| entry["subject"] == subject)
+            .unwrap()["author"]
+    };
+    assert_eq!(author("index results"), "@index-author");
+    assert_eq!(author("skip stale results"), "Tester");
+    assert_eq!(author("Rebased index fixes"), "@pr-author");
 }
 
 #[test]

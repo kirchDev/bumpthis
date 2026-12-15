@@ -74,6 +74,20 @@ fn enrich(hub: &GitHub, prediction: &mut Prediction, release_notes: bool) {
             );
         }
         apply_note_associations(prediction, &pulls);
+        if credit && let Some(notes) = &prediction.note_pulls {
+            for commit in &mut prediction.state.commits {
+                if associations.contains_key(&commit.id)
+                    && !notes.is_promotion_merge(&commit.id)
+                    && notes
+                        .entry(&commit.id)
+                        .is_some_and(|(number, _)| notes.is_promotion_number(number))
+                    && let Ok(id) = ObjectId::new(&commit.id)
+                    && let Ok(Some(login)) = hub.commit_author_login(&id)
+                {
+                    commit.author = format!("@{login}");
+                }
+            }
+        }
     }
     prediction
         .state
