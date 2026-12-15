@@ -520,6 +520,68 @@ fn preserves_ordinary_short_constraints_and_versionless_local_links() {
 }
 
 #[test]
+fn keeps_satisfied_npm_ranges_verbatim() {
+    let consumer = r#"{
+  "name": "companion",
+  "dependencies": {"@scope/lib": ">=0.15.0  <1"},
+  "devDependencies": {"@scope/lib": "workspace:0.15.x || 0.16.x"},
+  "peerDependencies": {"alias": "npm:@scope/lib@0.15.0 - 0.16"},
+  "optionalDependencies": {"@scope/lib": ">=0.15.0"}
+}
+"#;
+    let repo = repository(&[
+        (
+            "lib/package.json",
+            r#"{"name":"@scope/lib","version":"0.15.0"}"#,
+        ),
+        ("consumer/package.json", consumer),
+    ]);
+    let result = repo.run("update-versions", &["lib/package.json=0.16.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        repo.git(&["diff", "--cached", "--name-only"]),
+        "lib/package.json"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("consumer/package.json")).unwrap(),
+        consumer
+    );
+}
+
+#[test]
+fn refuses_unsatisfied_and_invalid_npm_ranges_before_staging() {
+    let path = "consumer/package.json";
+    for (spec, reason) in [
+        ("npm:@scope/lib@>=0.15.0 <1", "does not satisfy"),
+        ("npm:@scope/lib@>=", "invalid"),
+    ] {
+        let consumer = format!(r#"{{"name":"companion","peerDependencies":{{"alias":"{spec}"}}}}"#);
+        let repo = repository(&[
+            (
+                "lib/package.json",
+                r#"{"name":"@scope/lib","version":"0.15.0"}"#,
+            ),
+            (path, &consumer),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=1.0.0", "--json"]);
+        let doc: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result.status.code(), Some(2), "{doc}");
+        let error = &doc["error"];
+        assert_eq!(error["code"], "manifest.invalid");
+        assert_eq!(error["location"]["value"], path);
+        let message = error["message"].as_str().unwrap();
+        for detail in [reason, spec, "companion", "'alias'", "'1.0.0'"] {
+            assert!(message.contains(detail), "{message}");
+        }
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    }
+}
+
+#[test]
 fn stages_only_the_released_package_for_unconstrained_internal_dependencies() {
     for (manifest, package, consumer) in [
         (
@@ -637,14 +699,15 @@ fn updates_local_cargo_identities_and_disambiguated_edges() {
 
 #[test]
 fn npm_v3_changes_manifest_entries_and_preserves_registry_packages_and_links() {
-    for group in [
-        "dependencies",
-        "devDependencies",
-        "optionalDependencies",
-        "peerDependencies",
+    for (group, spec, expected_spec) in [
+        ("dependencies", "^1.0.0", "^2.0.0"),
+        ("devDependencies", "^1.0.0", "^2.0.0"),
+        ("optionalDependencies", "^1.0.0", "^2.0.0"),
+        ("peerDependencies", "^1.0.0", "^2.0.0"),
+        ("peerDependencies", ">=1 <3", ">=1 <3"),
     ] {
         let root = format!(
-            r#"{{"name":"app","workspaces":["lib"],"version":"4.0.0","{group}":{{"lib":"^1.0.0"}}}}"#
+            r#"{{"name":"app","workspaces":["lib"],"version":"4.0.0","{group}":{{"lib":"{spec}"}}}}"#
         );
         let lock = format!(
             r#"{{"name":"app","lockfileVersion":3,"version":"4.0.0","packages":{{"":{root},"lib":{{"version":"1.0.0"}},"node_modules/lib":{{"resolved":"lib","link":true}},"node_modules/x/node_modules/lib":{{"version":"1.0.0","resolved":"registry","integrity":"abc"}}}}}}"#
@@ -665,7 +728,7 @@ fn npm_v3_changes_manifest_entries_and_preserves_registry_packages_and_links() {
         );
         let expected = lock
             .replace("4.0.0", "4.1.0")
-            .replace("^1.0.0", "^2.0.0")
+            .replace(spec, expected_spec)
             .replace(r#""lib":{"version":"1.0.0""#, r#""lib":{"version":"2.0.0""#);
         assert_eq!(repo.git(&["show", ":package-lock.json"]), expected);
     }
@@ -697,6 +760,107 @@ fn pnpm_v9_updates_local_importers_and_injected_package_metadata() {
             .replace("workspace:^1.0.0", "workspace:^2.0.0")
             .replace("version: 1.0.0", "version: 2.0.0");
         assert_eq!(repo.git(&["show", ":pnpm-lock.yaml"]), expected.trim_end());
+    }
+}
+
+#[test]
+fn pnpm_12_preserves_the_package_manager_document_when_updating_workspace_versions() {
+    let manager = "--- # pnpm bootstrap\nlockfileVersion: '9.0'\nimporters:\n  .:\n    packageManagerDependencies:\n      pnpm: {specifier: '1.0.0', version: '1.0.0'}\n";
+    let config = "--- # bootstrap config\nimporters:\n  .: {configDependencies: {}}\n  tools: {}\n";
+    let workspace = "--- # workspace\nlockfileVersion: '9.0'\nimporters:\n  lib: {}\n  app:\n    configDependencies: {}\n    dependencies:\n      lib: {specifier: 'workspace:^1.0.0', version: 'file:lib'} # pin\npackages:\n  lib@file:lib:\n    resolution: {directory: lib, type: directory}\n    version: 1.0.0 # local package\n";
+    for (before, after) in [(manager, ""), ("", config), (config, manager)] {
+        let lock = format!("{before}{workspace}{after}").replace('\n', "\r\n");
+        let repo = repository(&[
+            ("pnpm-workspace.yaml", "packages: [app, lib]\n"),
+            ("lib/package.json", r#"{"name":"lib","version":"1.0.0"}"#),
+            (
+                "app/package.json",
+                r#"{"dependencies":{"lib":"workspace:^1.0.0"}}"#,
+            ),
+            ("pnpm-lock.yaml", &lock),
+        ]);
+        let result = repo.run("update-versions", &["lib/package.json=2.0.0"]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let updated = workspace.replace("1.0.0", "2.0.0");
+        let expected = format!("{before}{updated}{after}").replace('\n', "\r\n");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("pnpm-lock.yaml")).unwrap(),
+            expected
+        );
+        assert_eq!(repo.git(&["show", ":pnpm-lock.yaml"]), expected.trim_end());
+    }
+}
+
+#[test]
+fn pnpm_12_stages_no_lockfile_edit_when_no_scalar_changes() {
+    let lock = "---\nimporters: {.: {configDependencies: {}}}\n---\nlockfileVersion: 9.0\nimporters: {.: {}}\n";
+    let repo = repository(&[
+        ("package.json", r#"{"name":"app","version":"1.0.0"}"#),
+        ("pnpm-lock.yaml", lock),
+    ]);
+    let result = repo.run("update-versions", &["package.json=2.0.0"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "M  package.json");
+    assert_eq!(
+        fs::read_to_string(repo.0.join("pnpm-lock.yaml")).unwrap(),
+        lock
+    );
+}
+
+#[test]
+fn rejects_invalid_pnpm_streams_before_staging_any_file() {
+    let manager = "---\nlockfileVersion: '9.0'\nimporters: {.: {packageManagerDependencies: {}}}\n";
+    let config = "---\nimporters: {.: {configDependencies: {}}}\n";
+    let workspace = "---\nlockfileVersion: '9.0'\nimporters: {.: {}}\n";
+    for (lock, version, reason) in [
+        (
+            format!("{manager}{config}"),
+            "unknown",
+            Some("Missing pnpm workspace document"),
+        ),
+        (
+            format!("{workspace}{manager}{workspace}"),
+            "unknown",
+            Some("Multiple pnpm workspace documents"),
+        ),
+        (
+            format!("{manager}{}", workspace.replace("9.0", "6.0")),
+            "6.0",
+            Some("Expected pnpm lockfile v9"),
+        ),
+        (
+            format!("{workspace}{manager}---\ninvalid: [\n"),
+            "9.0",
+            None,
+        ),
+    ] {
+        let repo = repository(&[
+            ("package.json", r#"{"name":"app","version":"1.0.0"}"#),
+            ("pnpm-lock.yaml", &lock),
+        ]);
+        let result = repo.run("update-versions", &["package.json=2.0.0"]);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        for expected in [
+            "lockfile.invalid",
+            "pnpm-lock.yaml",
+            "package.json",
+            &format!("format version {version}"),
+        ]
+        .into_iter()
+        .chain(reason)
+        {
+            assert!(stderr.contains(expected), "{stderr}");
+        }
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
     }
 }
 

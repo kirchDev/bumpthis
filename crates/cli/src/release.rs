@@ -129,10 +129,8 @@ fn sections(
                 "Expected newly prepended dated release sections in '{path}'."
             ))
         };
-        let mut added = merged.strip_suffix(&old).ok_or_else(malformed)?;
-        if !old.is_empty() {
-            added = added.strip_suffix('\n').ok_or_else(malformed)?;
-        }
+        let mut added =
+            crate::release_pr::changelog::added_sections(&old, &merged).ok_or_else(malformed)?;
         while !added.is_empty() {
             let (name, version, date) =
                 section_header(added, config, &names).ok_or_else(malformed)?;

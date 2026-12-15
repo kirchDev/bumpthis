@@ -1,4 +1,5 @@
-use super::{Editor, ReleaseVersion, Result, Versions, requirement};
+use super::{Editor, ReleaseVersion, Result, Versions, literal_requirement_version};
+use js_semver::{Range, Version};
 use serde::{
     Deserialize, Deserializer,
     de::{Error as _, MapAccess, Visitor},
@@ -193,15 +194,47 @@ impl Package<'_> {
                 {
                     continue;
                 }
-                requirement(
-                    edit,
-                    span,
-                    &value,
-                    value.len() - spec.len(),
-                    version.version,
-                )?;
+                if spec == "*" {
+                    continue;
+                }
+                let new = version.version;
+                if let Some(old) = literal_requirement_version(spec) {
+                    edit.replace(
+                        span,
+                        &value,
+                        value.len() - old.len()..value.len(),
+                        new.as_str(),
+                    )?;
+                } else {
+                    self.check_range(key, &value, spec, new)?;
+                }
             }
         }
         Ok(())
+    }
+
+    fn check_range(
+        &self,
+        dependency: &str,
+        value: &str,
+        spec: &str,
+        new: &ReleaseVersion,
+    ) -> Result<()> {
+        let reason = match Range::parse(spec) {
+            Ok(range) => {
+                if Version::parse(new.as_str()).is_ok_and(|version| range.satisfies(&version)) {
+                    return Ok(());
+                }
+                "does not satisfy"
+            }
+            Err(_) => "cannot be checked against invalid",
+        };
+        let package = self
+            .name
+            .as_ref()
+            .map_or_else(String::new, |name| format!(" in package '{name}'"));
+        Err(format!(
+            "Version '{new}' {reason} internal dependency constraint '{value}' for '{dependency}'{package}."
+        ))
     }
 }
