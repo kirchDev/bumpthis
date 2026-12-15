@@ -1,3 +1,9 @@
+# 0.7.1 (2026-12-15)
+
+## Bug fixes
+
+- **cli:** keep direct commits separate in promotion notes ([8ecf7f9](https://github.com/kirchdev/bumpthis/commit/8ecf7f9e914cd820d8f0e665b3b86ca805b1c260))
+
 # 0.7.0 (2026-12-15)
 
 ## Features
