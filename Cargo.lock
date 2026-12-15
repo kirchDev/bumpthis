@@ -159,7 +159,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bumpthis"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.23.1",
  "bumpthis-config",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "bumpthis-config"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "bumpthis-core",
  "bumpthis-git",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "bumpthis-forge"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.23.1",
  "bumpthis-core",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "bumpthis-git"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "bumpthis-core",
 ]
