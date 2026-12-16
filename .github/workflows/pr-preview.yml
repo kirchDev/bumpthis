@@ -9,7 +9,7 @@ permissions: {}
 
 env:
   # Must support every key in bumpthis.toml. Raise it with the Action pins below.
-  BUMPTHIS_CLI_VERSION: bumpthis-v0.6.0
+  BUMPTHIS_CLI_VERSION: bumpthis-v0.7.1
 
 concurrency:
   group: bumpthis-pr-preview-${{ github.event.pull_request.number }}
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@36b4b8abb6eeb6de8d1eb21515a50bb4d918aa7a # bumpthis-v0.6.0
+        uses: kirchDev/bumpthis@003e1e61ab7b677d66fddf144ef21ec9e4e1f5a1 # bumpthis-v0.7.1
         with:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
@@ -50,11 +50,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
-      statuses: write
+      checks: write
+      pull-requests: read
     steps:
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@36b4b8abb6eeb6de8d1eb21515a50bb4d918aa7a # bumpthis-v0.6.0
+        uses: kirchDev/bumpthis@003e1e61ab7b677d66fddf144ef21ec9e4e1f5a1 # bumpthis-v0.7.1
         with:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
@@ -63,4 +63,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PREVIEW_REPORT: ${{ needs.calculate.outputs.report }}
-        run: bumpthis pr-preview publish
+        run: bumpthis pr-preview publish --no-comment
