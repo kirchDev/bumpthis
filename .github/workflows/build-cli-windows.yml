@@ -35,7 +35,7 @@ jobs:
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ steps.rust-cache.outputs.key }}
+          key: ${{ steps.rust-cache.outputs.key }}-compact
           path: ${{ steps.rust-cache.outputs.paths }}
           # Reuse unchanged dependencies after a version or lockfile update.
           # The cache version includes the pinned toolchain path. Cargo validates the lock.
@@ -46,10 +46,10 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
           RUST_TEST_THREADS: '6'
+        shell: cmd
         run: |
-          # Avoid starting the Git for Windows cmd wrapper for every Git operation.
-          $gitBin = Join-Path (Split-Path (Get-Command git.exe).Source) '../mingw64/bin'
-          if (Test-Path "$gitBin/git.exe") { $env:PATH = "$gitBin;$env:PATH" }
+          rem Call Git directly instead of starting the cmd wrapper for every operation.
+          set "PATH=%ProgramFiles%\Git\mingw64\bin;%PATH%"
           node scripts/ci-cli-tests.mjs ${{ matrix.shard }} ${{ strategy.job-total }}
       - name: Test the release binary against all local fixtures
         if: ${{ !inputs.ci }}
@@ -76,12 +76,24 @@ jobs:
           path: bumpthis-x86_64-pc-windows-msvc.tar.gz
           if-no-files-found: error
           overwrite: true
-      - name: Save Rust dependencies once
+      - name: Omit dependency test data from the cache
+        id: compact
+        continue-on-error: true
         if: >-
           github.event_name == 'push' && matrix.shard == 0 &&
           steps.rust-cache.outputs.cacheable == 'true' && steps.restore.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          # These 9,206 upstream test files account for nearly half of the registry
+          # tree. The library never reads them. Keep the complete .crate archive.
+          cargo_home=${CARGO_HOME:-"$HOME/.cargo"}
+          for fixtures in "$cargo_home"/registry/src/*/yaml-edit-0.3.6/test-data; do
+            if [[ -d "$fixtures" ]]; then mv "$fixtures" "$cargo_home/yaml-edit-test-data"; fi
+          done
+      - name: Save Rust dependencies once
+        if: steps.compact.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ steps.rust-cache.outputs.key }}
+          key: ${{ steps.rust-cache.outputs.key }}-compact
           path: ${{ steps.rust-cache.outputs.paths }}
