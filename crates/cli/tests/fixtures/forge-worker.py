@@ -9,6 +9,8 @@ from pathlib import Path
 script = Path("bin/forge-curl").resolve()
 code = compile(script.read_bytes(), str(script), "exec")
 # Local IPC only. recv_bytes never deserializes a Python object.
+if os.name != "nt":
+    os.umask(0o077)
 address = None if os.name == "nt" else str(script.with_suffix(".sock"))
 with Listener(address, family="AF_PIPE" if os.name == "nt" else "AF_UNIX") as listener:
     print(listener.address, flush=True)

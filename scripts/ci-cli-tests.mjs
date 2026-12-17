@@ -33,11 +33,19 @@ if (index >= cliCount) {
   const total = count - cliCount;
   // Select exact names from libtest, including new cases without maintaining a list.
   test.push('--test', 'release_pr');
-  const tests = read(...test, '--', '--list')
+  const listing = read(...test, '--', '--list');
+  const tests = listing
     .split(/\r?\n/)
     .filter((line) => line.endsWith(': test'))
     .map((line) => line.slice(0, -6))
     .sort();
+  const expected = listing.match(/^(\d+) tests?, \d+ benchmarks?$/m);
+  if (
+    tests.length !== Number(expected?.[1]) ||
+    new Set(tests).size !== tests.length
+  ) {
+    throw new Error('Could not enumerate every release test exactly once');
+  }
   // The workspace rehearsal includes two offline builds and gets a runner of its own.
   const rehearsal =
     'lifecycle::rehearses_the_first_workspace_release_from_the_repository_configuration';
