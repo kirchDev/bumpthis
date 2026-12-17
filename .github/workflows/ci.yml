@@ -71,7 +71,7 @@ jobs:
     cache-mode: read
     uses: ./.github/workflows/build-cli-windows.yml
     with:
-      cache-rust: true
+      ci: true
 
   check-cache:
     name: Checks Cache
@@ -87,7 +87,7 @@ jobs:
     if: github.event_name == 'push'
     uses: ./.github/workflows/build-cli-windows.yml
     with:
-      cache-rust: true
+      ci: true
 
   workspace:
     name: Workspace

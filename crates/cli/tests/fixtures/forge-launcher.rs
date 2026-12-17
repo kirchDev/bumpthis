@@ -70,7 +70,7 @@ fn run(mut command: Command) -> ! {
 
 // multiprocessing.connection uses message boundaries on Windows and a
 // big-endian size on Unix streams. The last field carries curl's stdin.
-fn rehearsal(address: &str) {
+fn forward_request(address: &str) {
     use std::io::{self, Read};
     let mut request = Vec::new();
     for arg in env::args().skip(1) {
@@ -111,7 +111,7 @@ fn main() {
     }
     if script.file_name().unwrap() == "curl" {
         if let Ok(address) = fs::read_to_string(script.with_extension("ipc")) {
-            return rehearsal(&address);
+            return forward_request(&address);
         }
     }
     let body = fs::read(&script).unwrap();

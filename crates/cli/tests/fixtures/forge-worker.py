@@ -1,4 +1,4 @@
-"""Keep one interpreter for the workspace rehearsal's sequential curl calls."""
+"""Keep one interpreter for the local forge's sequential curl calls."""
 import contextlib
 import io
 import os
@@ -6,7 +6,7 @@ import sys
 from multiprocessing.connection import Listener
 from pathlib import Path
 
-script = Path("bin/curl").resolve()
+script = Path("bin/forge-curl").resolve()
 code = compile(script.read_bytes(), str(script), "exec")
 # Local IPC only. recv_bytes never deserializes a Python object.
 address = None if os.name == "nt" else str(script.with_suffix(".sock"))
