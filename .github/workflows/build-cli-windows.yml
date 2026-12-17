@@ -35,19 +35,29 @@ jobs:
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ steps.rust-cache.outputs.key }}-compact
+          key: ${{ steps.rust-cache.outputs.key }}-sources-${{ hashFiles('crates/*/src/**') }}
           path: ${{ steps.rust-cache.outputs.paths }}
           # Reuse unchanged dependencies after a version or lockfile update.
           # The cache version includes the pinned toolchain path. Cargo validates the lock.
           restore-keys: bumpthis-rust-v1-Windows-X64-x86_64-pc-windows-msvc-release-
+      - name: Cache the offline rehearsal's own development builds
+        if: matrix.shard == 6 && steps.rust-cache.outputs.cacheable == 'true'
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.rust-cache.outputs.key }}-rehearsal
+          path: target/debug
       - name: Test CLI shard
         if: inputs.ci
         env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
           RUST_TEST_THREADS: '6'
         shell: cmd
         run: |
           rem Call Git directly instead of starting the cmd wrapper for every operation.
           set "PATH=%ProgramFiles%\Git\mingw64\bin;%PATH%"
+          node scripts/ci-source-times.mjs || exit /b 1
           node scripts/ci-cli-tests.mjs ${{ matrix.shard }} ${{ strategy.job-total }}
       - name: Test the release binary against all local fixtures
         if: ${{ !inputs.ci }}
@@ -91,5 +101,5 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ steps.rust-cache.outputs.key }}-compact
+          key: ${{ steps.rust-cache.outputs.key }}-sources-${{ hashFiles('crates/*/src/**') }}
           path: ${{ steps.rust-cache.outputs.paths }}

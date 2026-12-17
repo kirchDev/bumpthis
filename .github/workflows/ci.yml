@@ -55,6 +55,7 @@ jobs:
           - '.github/workflows/build-cli-windows.yml'
           - 'scripts/ci-rust-cache.sh'
           - 'scripts/ci-cli-tests.mjs'
+          - 'scripts/ci-source-times.mjs'
           - 'skills/bumpthis/SKILL.md'
           - 'integrations/**'
           - 'examples/gitlab/.gitlab-ci.yml'
