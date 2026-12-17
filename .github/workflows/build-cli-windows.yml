@@ -15,7 +15,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.cache-rust && '["cli 0 4","cli 1 4","cli 2 4","cli 3 4","release 0 10","release 1 10","release 2 10","release 3 10","release 4 10","release 5 10","release 6 10","release 7 10","release 8 10","release 9 10"]' || '["publish"]') }}
+        shard: >-
+          ${{ fromJSON(inputs.cache-rust &&
+          '["cli 0 5","cli 1 5","cli 2 5","cli 3 5","cli 4 5",
+          "release 0 12","release 1 12","release 2 12","release 3 12",
+          "release 4 12","release 5 12","release 6 12","release 7 12",
+          "release 8 12","release 9 12","release 10 12","release 11 12"]'
+          || '["publish"]') }}
     runs-on: windows-2022
     env:
       TARGET: x86_64-pc-windows-msvc
@@ -40,20 +46,24 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
-        run: node scripts/ci-cli-tests.mjs ${{ matrix.shard }}
+        run: |
+          # Avoid starting the Git for Windows cmd wrapper for every Git operation.
+          $gitBin = Join-Path (Split-Path (Get-Command git.exe).Source) '../mingw64/bin'
+          if (Test-Path "$gitBin/git.exe") { $env:PATH = "$gitBin;$env:PATH" }
+          node scripts/ci-cli-tests.mjs ${{ matrix.shard }}
       - name: Test the release binary against all local fixtures
         if: ${{ !inputs.cache-rust }}
         run: |
           cargo fetch --locked --target $env:TARGET
           cargo test --locked --release --target $env:TARGET -p bumpthis --no-fail-fast
       - name: Package the tested executable
-        if: matrix.shard == 'publish' || matrix.shard == 'cli 0 4'
+        if: matrix.shard == 'publish' || matrix.shard == 'cli 0 5'
         env:
           PROFILE: ${{ inputs.cache-rust && 'debug' || 'x86_64-pc-windows-msvc/release' }}
         shell: bash
         run: /usr/bin/tar --mtime=@0 --owner=0 --group=0 -czf "bumpthis-$TARGET.tar.gz" -C "target/$PROFILE" bumpthis.exe
       - name: Smoke-test the extracted archive
-        if: matrix.shard == 'publish' || matrix.shard == 'cli 0 4'
+        if: matrix.shard == 'publish' || matrix.shard == 'cli 0 5'
         shell: bash
         run: |
           mkdir unpacked

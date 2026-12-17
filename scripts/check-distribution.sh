@@ -27,7 +27,7 @@ cargo metadata --format-version 1 --manifest-path "${cli[0]}/Cargo.toml" --confi
   > "$scratch/resolved.json"
 jq -e 'all(.packages[] | select(.name | startswith("bumpthis-")); .source == null)' \
   "$scratch/resolved.json" > /dev/null
-CARGO_PROFILE_DEV_DEBUG=0 cargo install --locked --debug --path "${cli[0]}" --config "$patches" \
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_BUILD_DIR="$PWD/target" cargo install --locked --debug --path "${cli[0]}" --config "$patches" \
   --root "$scratch/install" --target-dir "$scratch/cargo"
 binary="$scratch/install/bin/bumpthis"
 test "$("$binary" --version)" = "bumpthis $version"

@@ -33,11 +33,17 @@ if (group === 'release') {
     .filter((line) => line.endsWith(': test'))
     .map((line) => line.slice(0, -6))
     .sort();
-  const names = tests.filter((_, i) => i % total === shard);
+  // The workspace rehearsal includes two offline builds and gets a runner of its own.
+  const rehearsal =
+    'lifecycle::rehearses_the_first_workspace_release_from_the_repository_configuration';
+  const names =
+    shard === 0
+      ? tests.filter((name) => name === rehearsal)
+      : tests
+          .filter((name) => name !== rehearsal)
+          .filter((_, i) => i % (total - 1) === shard - 1);
   if (!names.length) throw new Error('Empty release shard');
-  if (
-    names.some((name) => name.includes('rehearses_the_first_workspace_release'))
-  ) {
+  if (shard === 0) {
     run('fetch', '--locked', '--target', process.env.TARGET);
     // Share dependency builds but leave the rehearsal's binaries in its own workspace.
     process.env.CARGO_BUILD_BUILD_DIR = resolve('target');
@@ -55,8 +61,26 @@ if (group === 'release') {
     .map((target) => target.name)
     .sort();
   if (shard === 0) test.push('--bins', '--examples');
-  for (const [i, name] of targets.entries()) {
-    if (i % total === shard) test.push('--test', name);
+  // Approximate seconds from the Windows test log. New suites share the remaining capacity.
+  const weights = {
+    update_versions: 67,
+    foreign: 51,
+    tui: 37,
+    pull_requests: 29,
+    linked: 26,
+    next: 24,
+    components: 17,
+    mcp: 17,
+    doctor: 16,
+    changesets: 15,
+    discovery: 15
+  };
+  const weight = (name) => weights[name] ?? 5;
+  const loads = Array(total).fill(0);
+  for (const name of targets.sort((a, b) => weight(b) - weight(a))) {
+    const runner = loads.indexOf(Math.min(...loads));
+    loads[runner] += weight(name);
+    if (runner === shard) test.push('--test', name);
   }
   run(...test);
 } else {
