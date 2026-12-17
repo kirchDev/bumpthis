@@ -83,6 +83,31 @@ mod lifecycle {
     }
 
     #[test]
+    fn github_release_only_rejects_publish_on_the_target_before_preparing() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), "[publish]\n").unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("feat: first release");
+        fs::remove_file(repo.0.join("bumpthis.toml")).unwrap();
+        let path = mock_forge(&repo);
+        let before = repo.git(&["show-ref"]);
+
+        let out = release_with(&repo, &path, &["--github-release-only", "--json"]);
+
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "release.github_only_config", "{doc}");
+        assert!(
+            doc["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("[publish]")
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("writes").exists());
+    }
+
+    #[test]
     fn calendar_release_checks_manifest_compatibility_before_writing() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
@@ -2341,6 +2366,32 @@ changelog-template = """
 
     fn merged_group(method: MergeMethod) -> (Repo, std::ffi::OsString, Value) {
         merged_packages(method, "")
+    }
+
+    #[test]
+    fn github_release_only_rejects_artifacts_in_the_merged_release_configuration() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "verification.artifacts = { lib = ['widget.tar.gz'] }",
+        );
+        fs::remove_file(repo.0.join("bumpthis.toml")).unwrap();
+        repo.git(&["add", "-u", "bumpthis.toml"]);
+        repo.commit("chore: remove artifact policy");
+        let before = repo.git(&["show-ref"]);
+
+        let out = publish_with(&repo, &path, "17", &["--github-release-only", "--json"]);
+
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "release.github_only_config", "{doc}");
+        assert!(
+            doc["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("verification.artifacts")
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("writes").exists());
     }
 
     fn merged_packages(method: MergeMethod, settings: &str) -> (Repo, std::ffi::OsString, Value) {
