@@ -9,7 +9,7 @@ use std::{
 #[allow(dead_code)]
 pub mod executable;
 
-pub struct Repo(pub PathBuf);
+pub struct Repo(pub PathBuf, pub std::sync::OnceLock<std::process::Child>);
 
 impl Repo {
     pub fn new() -> Self {
@@ -24,7 +24,7 @@ impl Repo {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&path).unwrap();
-        let repo = Self(path);
+        let repo = Self(path, Default::default());
         let mut args = vec!["init", "-q", "--template="];
         args.extend_from_slice(options);
         repo.git(&args);
@@ -72,6 +72,10 @@ impl Repo {
 
 impl Drop for Repo {
     fn drop(&mut self) {
+        if let Some(worker) = self.1.get_mut() {
+            let _ = worker.kill();
+            let _ = worker.wait();
+        }
         let _ = fs::remove_dir_all(&self.0);
     }
 }
