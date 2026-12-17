@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 use std::process::ExitCode;
 
 use crate::{lint::print_warning, prediction::ForecastArgs, repository::report_import};
-use bumpthis_core::{Bump, Diagnostic, Location, Rule};
-use bumpthis_git::{TagFormat, reachable_tags};
+use bumpthis_core::{Bump, Diagnostic, Location, RevertTarget, Rule};
+use bumpthis_git::{CommitKind, TagFormat, reachable_tags};
 
 pub fn run(args: ForecastArgs, json: bool) -> Result<ExitCode, Diagnostic> {
     Ok(inspect(args, true)?.print(json))
@@ -221,13 +221,14 @@ impl Report {
     }
 
     fn check_range(&mut self, prediction: crate::prediction::Prediction) {
-        self.information.extend(prediction.overrides.evidence);
-        if prediction.overrides.conflict {
+        let mut overrides = prediction.overrides;
+        self.information.append(&mut overrides.evidence);
+        if overrides.conflict {
             self.findings.push(Diagnostic::new(
                 "doctor.conflicting_release_as",
                 format!(
                     "Conflicting Release-As values. Selected {}.",
-                    prediction.overrides.forced.as_ref().unwrap().version
+                    overrides.forced.as_ref().unwrap().version
                 ),
                 "Revert the obsolete override or align the Release-As values.",
             ));
@@ -244,7 +245,26 @@ impl Report {
                 .push("The unreleased range produces no bump under the configured rules.".into());
         }
         for (commit, decision) in state.commits.into_iter().zip(report.commits) {
-            if decision.rule == Rule::UnresolvedRevert {
+            let cancelled_unresolved = decision.rule == Rule::Cancelled
+                && decision.cancelled_by.is_some()
+                && matches!(commit.revert, Some(RevertTarget::Unresolved))
+                && matches!(
+                    commit.kind,
+                    CommitKind::Ordinary
+                        | CommitKind::Merge {
+                            resolution_change: true
+                        }
+                )
+                && decision
+                    .commit
+                    .as_ref()
+                    .is_ok_and(|c| c.kind.eq_ignore_ascii_case("revert"))
+                && !overrides.covers_commit(&state.pull_requests, &commit.id);
+            if matches!(
+                decision.rule,
+                Rule::UnresolvedRevert | Rule::UnresolvedRevertType
+            ) || cancelled_unresolved
+            {
                 self.findings.push(
                     Diagnostic::new(
                         "doctor.unresolved_revert",

@@ -26,6 +26,10 @@ pub enum HistoryEffect<Id> {
     Revert(RevertTarget<Id>),
     /// A revert that also carries its own release instruction for this component.
     RevertWithInstructions(RevertTarget<Id>),
+    /// An unresolved revert that cannot contribute through its commit type.
+    UnscoredUnresolvedRevert {
+        instructions: bool,
+    },
     /// Preserve the rollback in the graph and score its corrected release entry separately.
     CorrectedRevert {
         target: RevertTarget<Id>,
@@ -82,11 +86,24 @@ pub fn bump_history<Id: Ord + Clone>(
     let mut positions = BTreeMap::<Id, Vec<Position>>::new();
     for (i, effect) in effects.into_iter().enumerate() {
         let c = &mut report.commits[i];
+        let scored_revert = matches!(
+            effect,
+            HistoryEffect::Revert(RevertTarget::Unresolved)
+                | HistoryEffect::RevertWithInstructions(RevertTarget::Unresolved)
+        ) && c.bump != Bump::None
+            && rules.revert_type_enabled()
+            && c.commit
+                .as_ref()
+                .is_ok_and(|commit| commit.kind.eq_ignore_ascii_case("revert"));
         let origin = match effect {
-            HistoryEffect::Revert(_) => None,
-            HistoryEffect::RevertWithInstructions(_) | HistoryEffect::CorrectedRevert { .. } => {
-                Some(Origin::RevertInstructions(i))
-            }
+            _ if scored_revert => Some(Origin::Change(i)),
+            HistoryEffect::Revert(_)
+            | HistoryEffect::UnscoredUnresolvedRevert {
+                instructions: false,
+            } => None,
+            HistoryEffect::RevertWithInstructions(_)
+            | HistoryEffect::UnscoredUnresolvedRevert { instructions: true }
+            | HistoryEffect::CorrectedRevert { .. } => Some(Origin::RevertInstructions(i)),
             _ => Some(Origin::Change(i)),
         };
         // A rollback can both reverse an older contribution and introduce new
@@ -121,6 +138,7 @@ pub fn bump_history<Id: Ord + Clone>(
                 continue;
             }
             HistoryEffect::Revert(target) | HistoryEffect::RevertWithInstructions(target) => target,
+            HistoryEffect::UnscoredUnresolvedRevert { .. } => RevertTarget::Unresolved,
             HistoryEffect::CorrectedRevert { target, dropped } => {
                 let entry = if dropped {
                     (Bump::None, Rule::OverrideOnly)
@@ -132,6 +150,10 @@ pub fn bump_history<Id: Ord + Clone>(
             }
         };
 
+        if scored_revert {
+            c.rule = Rule::UnresolvedRevertType;
+            continue;
+        }
         c.bump = Bump::None;
         let (target, introduced) = match target {
             RevertTarget::Unresolved => {
