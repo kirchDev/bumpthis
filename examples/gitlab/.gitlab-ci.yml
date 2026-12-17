@@ -1,8 +1,8 @@
 # Use the same CLI release in the URL and in the version input.
 include:
-  - remote: https://raw.githubusercontent.com/kirchDev/bumpthis/bumpthis-v0.4.0/integrations/gitlab/templates/bumpthis.yml
+  - remote: https://raw.githubusercontent.com/kirchDev/bumpthis/bumpthis-v0.7.1/integrations/gitlab/templates/bumpthis.yml
     inputs:
-      version: '0.4.0'
+      version: '0.7.1'
       command: next
       # image: registry.example.com/mirrors/bumpthis
 
