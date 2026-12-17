@@ -9,7 +9,7 @@ pub(crate) fn load(
     repo: IntegratedRelease,
 ) -> Result<VerifiedRelease, Diagnostic> {
     let head = repo.commit.clone();
-    let release = VerifiedRelease::from_commit(client, base, repo, head, None, Vec::new())?;
+    let release = VerifiedRelease::from_commit(client, base, repo, head, None, Vec::new(), false)?;
     for item in &release.releases {
         if item.section.version.candidate_base().is_some() {
             return Err(invalid("Direct releases require a stable version."));

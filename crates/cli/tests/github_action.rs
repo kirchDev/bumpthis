@@ -6,6 +6,152 @@ mod support;
 use std::{fs, process::Command};
 use support::Repo;
 
+fn reusable_release(repo: &Repo, operation: &str) -> Command {
+    let path = std::env::var_os("PATH").unwrap();
+    let paths = std::iter::once(repo.0.clone()).chain(std::env::split_paths(&path));
+    let mut command = Command::new("bash");
+    command
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../integrations/github/reusable-release/release.sh"
+        ))
+        .arg(operation)
+        .current_dir(&repo.0)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env("GITHUB_OUTPUT", repo.0.join("outputs"))
+        .env("GITHUB_EVENT_NAME", "push")
+        .env("GITHUB_REF", "refs/heads/stable/v1")
+        .env("GITHUB_SHA", "fixture-sha")
+        .env("GITHUB_REPOSITORY", "org/widget")
+        .env("PUSH_DELETED", "false");
+    command
+}
+
+#[test]
+fn reusable_release_finds_the_managed_merge_at_the_pushed_commit() {
+    let repo = Repo::new();
+    support::executable::write(
+        &repo.0.join("gh"),
+        r#"#!/bin/sh
+case "$*" in *repos/org/widget/commits/fixture-sha/pulls*) ;; *) exit 2 ;; esac
+cat <<'JSON'
+[[],[
+  {"number":7,"merged_at":"now","merge_commit_sha":"older-sha",
+   "head":{"ref":"bumpthis/release/stable/v1","repo":{"full_name":"org/widget"}},
+   "base":{"ref":"stable/v1","repo":{"full_name":"org/widget"}}},
+  {"number":8,"merged_at":"now","merge_commit_sha":"fixture-sha",
+   "head":{"ref":"bumpthis/release/stable/v1","repo":{"full_name":"org/fork"}},
+   "base":{"ref":"stable/v1","repo":{"full_name":"org/widget"}}},
+  {"number":9,"merged_at":"now","merge_commit_sha":"fixture-sha",
+   "head":{"ref":"bumpthis/release/stable/v1","repo":{"full_name":"org/widget"}},
+   "base":{"ref":"stable/v1","repo":{"full_name":"org/widget"}}}
+]]
+JSON
+"#,
+    );
+
+    let out = reusable_release(&repo, "identify").output().unwrap();
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        fs::read_to_string(repo.0.join("outputs")).unwrap(),
+        "pr=9\n"
+    );
+}
+
+#[test]
+fn reusable_release_distinguishes_direct_pushes_from_failed_discovery() {
+    let repo = Repo::new();
+    support::executable::write(&repo.0.join("sleep"), "#!/bin/sh\nexit 0\n");
+    support::executable::write(
+        &repo.0.join("gh"),
+        "#!/bin/sh\n[ -z \"$LOOKUP_FAILED\" ] || exit 1\nprintf '[[]]\\n'\n",
+    );
+    let outputs = repo.0.join("outputs");
+    let direct = reusable_release(&repo, "identify")
+        .env("LOOKUP_FAILED", "")
+        .output()
+        .unwrap();
+    assert!(direct.status.success(), "{direct:?}");
+    assert_eq!(fs::read_to_string(&outputs).unwrap(), "pr=\n");
+    fs::remove_file(&outputs).unwrap();
+
+    let failed = reusable_release(&repo, "identify")
+        .env("LOOKUP_FAILED", "1")
+        .output()
+        .unwrap();
+    assert!(!failed.status.success(), "{failed:?}");
+    assert!(!outputs.exists());
+
+    let tag = reusable_release(&repo, "identify")
+        .env("GITHUB_REF", "refs/tags/v1")
+        .env("LOOKUP_FAILED", "")
+        .output()
+        .unwrap();
+    assert!(!tag.status.success(), "{tag:?}");
+    assert!(!outputs.exists());
+}
+
+#[test]
+fn reusable_release_reports_the_selected_public_release_on_reruns() {
+    let repo = Repo::new();
+    support::executable::write(
+        &repo.0.join("bumpthis"),
+        r#"#!/bin/sh
+case "$*" in
+  *'release --pr=9 --json --write --github-release-only --project=org/widget --target=stable/v1 --github-app-signing=123+release'*) ;;
+  *) exit 2 ;;
+esac
+cat <<'JSON'
+{"ok":true,"command":"release","data":{"releases":[{"component":"web","tag":"web/2.1.0","version":"2.1.0"},{"component":"api","tag":"api/1.2.3","version":"1.2.3"}]}}
+JSON
+"#,
+    );
+    support::executable::write(&repo.0.join("gh"), "#!/bin/sh\ncat forge-releases.json\n");
+    let apply = |component: &str| {
+        reusable_release(&repo, "apply")
+            .env("MANAGED_PR", "9")
+            .env("SIGNING_IDENTITY", "123+release")
+            .env("COMPONENT", component)
+            .output()
+            .unwrap()
+    };
+    let outputs = repo.0.join("outputs");
+    let empty = "release-created=false\ntag-name=\nversion=\n";
+    assert!(!apply("").status.success(), "ambiguous component");
+    assert!(!outputs.exists());
+    let absent = apply("absent");
+    assert!(absent.status.success(), "{absent:?}");
+    assert_eq!(fs::read_to_string(&outputs).unwrap(), empty);
+
+    for (draft, expected) in [
+        (true, empty),
+        (
+            false,
+            "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\n",
+        ),
+        (
+            false,
+            "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\n",
+        ),
+    ] {
+        fs::remove_file(&outputs).unwrap();
+        fs::write(
+            repo.0.join("forge-releases.json"),
+            format!(r#"[[{{"tag_name":"api/1.2.3","draft":{draft}}}]]"#),
+        )
+        .unwrap();
+        let out = apply("api");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fs::read_to_string(&outputs).unwrap(), expected);
+    }
+
+    fs::remove_file(&outputs).unwrap();
+    fs::write(repo.0.join("forge-releases.json"), "[[]]").unwrap();
+    assert!(!apply("api").status.success(), "release unconfirmed");
+    assert!(!outputs.exists());
+}
+
 fn action(repo: &Repo, provider: &str, arch: &str, tag: &str, command: &str) -> Command {
     let mut cmd = Command::new("bash");
     for prefix in ["GITHUB", "FORGEJO", "GITEA"] {

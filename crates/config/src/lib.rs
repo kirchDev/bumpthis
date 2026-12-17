@@ -217,17 +217,90 @@ fn preview_at_root(root: &Path, source: Option<&str>) -> Result<Preview, Diagnos
 
 /// Load only the config recorded at the release target, independent of the index and working tree.
 pub fn load_at_revision(root: &Path, revision: &str) -> Result<Config, Diagnostic> {
+    load_release_config(root, revision, false)
+}
+
+/// Load the release configuration with package publishing and verified artifacts disabled.
+pub fn load_github_release_at_revision(root: &Path, revision: &str) -> Result<Config, Diagnostic> {
+    load_release_config(root, revision, true)
+}
+
+fn load_release_config(
+    root: &Path,
+    revision: &str,
+    github_release_only: bool,
+) -> Result<Config, Diagnostic> {
     let commit = bumpthis_git::resolve_commit(root, revision)?;
     let files = revision_files(root, &commit, foreign::NAMES)?;
     if files.is_empty() {
         return discovery::at_revision(root, &commit);
     }
     let mut config = parse(root, Some(&commit), &files)?;
+    if github_release_only {
+        check_github_release_config(&files, &config)?;
+    }
     if config.bump_dependents {
         config.dependencies = dependencies_at_revision(root, &commit, &config)?;
     }
     config.import_notice(None)?;
     Ok(config)
+}
+
+fn check_github_release_config(files: &Files, config: &Config) -> Result<(), Diagnostic> {
+    use serde::de::IgnoredAny;
+
+    #[derive(serde::Deserialize)]
+    struct ReleaseSettings {
+        publish: Option<IgnoredAny>,
+        verification: Option<VerificationSettings>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct VerificationSettings {
+        artifacts: Option<IgnoredAny>,
+    }
+
+    let (name, data) = files
+        .first_key_value()
+        .expect("configuration source exists");
+    let text = file_text(name, data)?;
+    // Resolved settings lose the distinction between absent and empty tables.
+    let settings: Option<ReleaseSettings> = match name.as_str() {
+        "bumpthis.toml" => toml::from_str(text).map(Some).map_err(|e| e.to_string()),
+        "bumpthis.yaml" => yaml_serde::from_str(text)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        "bumpthis.json" => serde_json::from_str(text)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        _ => Ok(None),
+    }
+    .map_err(|message| {
+        Diagnostic::new(
+            "config.invalid_document",
+            message,
+            "Check the release configuration.",
+        )
+        .at(Location::File(name.clone()))
+    })?;
+    let blocked =
+        if !config.publish.is_empty() || settings.as_ref().is_some_and(|s| s.publish.is_some()) {
+            "[publish]"
+        } else if !config.verification.artifacts.is_empty()
+            || settings
+                .and_then(|s| s.verification)
+                .is_some_and(|v| v.artifacts.is_some())
+        {
+            "verification.artifacts"
+        } else {
+            return Ok(());
+        };
+    Err(Diagnostic::new(
+        "release.github_only_config",
+        format!("GitHub-only releases cannot use {blocked}."),
+        format!("Remove {blocked} from the release configuration."),
+    )
+    .at(Location::File(name.clone())))
 }
 
 fn revision_files(

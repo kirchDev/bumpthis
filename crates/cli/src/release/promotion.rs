@@ -44,7 +44,7 @@ pub(crate) fn plan(
     let mut versions = BTreeMap::new();
     let mut notes = BTreeMap::<&str, Vec<String>>::new();
     let mut pull_notes = Vec::new();
-    let candidate = publications(client, &repo)?;
+    let candidate = publications(client, &repo, false)?;
     for publication in candidate.releases {
         if client.bitbucket_cloud().is_some()
             || !publication.attachments.is_empty()
