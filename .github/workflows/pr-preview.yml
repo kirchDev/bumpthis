@@ -9,7 +9,7 @@ permissions: {}
 
 env:
   # Must support every key in bumpthis.toml. Raise it with the Action pins below.
-  BUMPTHIS_CLI_VERSION: bumpthis-v0.6.0
+  BUMPTHIS_CLI_VERSION: bumpthis-v0.7.1
 
 concurrency:
   group: bumpthis-pr-preview-${{ github.event.pull_request.number }}
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@36b4b8abb6eeb6de8d1eb21515a50bb4d918aa7a # bumpthis-v0.6.0
+        uses: kirchDev/bumpthis@003e1e61ab7b677d66fddf144ef21ec9e4e1f5a1 # bumpthis-v0.7.1
         with:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
@@ -48,19 +48,35 @@ jobs:
     needs: calculate
     if: needs.calculate.outputs.report != ''
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-      statuses: write
+    permissions: {}
     steps:
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@36b4b8abb6eeb6de8d1eb21515a50bb4d918aa7a # bumpthis-v0.6.0
+        uses: kirchDev/bumpthis@003e1e61ab7b677d66fddf144ef21ec9e4e1f5a1 # bumpthis-v0.7.1
         with:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
 
+      - name: Fetch the Release App key
+        id: key
+        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
+        with:
+          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
+          cloud_region: eu
+          set_env: false
+          secrets: |
+            3a3459f0-c986-4ff3-a36b-b4550012d41e > RELEASE_APP_PEM
+
+      - name: Mint a Release App token for this repository
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23li3hNqtsZ8fDlwqH
+          private-key: ${{ steps.key.outputs.RELEASE_APP_PEM }}
+          permission-checks: write
+          permission-pull-requests: read
+
       - name: Deliver the current preview
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
           PREVIEW_REPORT: ${{ needs.calculate.outputs.report }}
-        run: bumpthis pr-preview publish
+        run: bumpthis pr-preview publish --no-comment --github-app 287319172+kirchdev-release

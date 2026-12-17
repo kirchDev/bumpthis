@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: Release-owned files
+
+on:
+  pull_request:
+    branches: [main, dev]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  release-owned-files:
+    name: Release-owned files
+    uses: kirchDev/workflows/.github/workflows/_release-owned-files.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0

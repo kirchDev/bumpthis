@@ -23,7 +23,7 @@ pub(crate) enum Provider {
 #[derive(clap::Args)]
 pub struct Args {
     /// Commit to the target branch and publish the stable release in this run.
-    #[arg(long, conflicts_with_all = ["promote", "prerelease"])]
+    #[arg(long, conflicts_with_all = ["promote", "prerelease", "github_release_only"])]
     direct: bool,
     /// Allow changes to the managed branch and its pull request.
     #[arg(long)]
@@ -36,7 +36,7 @@ pub struct Args {
     #[command(flatten)]
     plan: PlanArgs,
     /// Prepare a stable release from this published candidate PR.
-    #[arg(long, value_name = "CANDIDATE_PR", conflicts_with_all = ["prerelease","accept_summary","clear_summaries"])]
+    #[arg(long, value_name = "CANDIDATE_PR", conflicts_with_all = ["prerelease","accept_summary","clear_summaries","github_release_only"])]
     promote: Option<u64>,
 }
 
@@ -85,6 +85,9 @@ pub(crate) struct Connection {
     /// Require GitHub to sign the managed commit as the bot of this GitHub App.
     #[arg(long, value_name = "USER_ID+APP_SLUG")]
     github_app_signing: Option<AppIdentity>,
+    /// Reject package publishing and verified artifacts in the GitHub release configuration.
+    #[arg(long)]
+    pub(crate) github_release_only: bool,
     /// Complete HTTPS API base for a self-hosted instance.
     #[arg(long)]
     api_base: Option<String>,
@@ -100,6 +103,9 @@ pub(crate) fn forge_error(error: Error) -> Diagnostic {
 
 impl Connection {
     pub(crate) fn client(&self) -> Result<Box<dyn ReleasePulls>, Error> {
+        if self.github_release_only && !matches!(self.forge, Provider::Github) {
+            return Err(Error::Invalid("--github-release-only requires GitHub"));
+        }
         let host = self.host.as_deref().unwrap_or(match self.forge {
             Provider::Github => "github.com",
             Provider::Gitlab => "gitlab.com",
@@ -394,7 +400,12 @@ pub(crate) fn reconcile(
             )));
         }
         let summaries = summaries::Summaries::load(&args.accept_summary, args.clear_summaries)?;
-        let config = bumpthis_config::load_at_revision(snapshot.path(), snapshot.target.as_str())?;
+        let load = if connection.github_release_only {
+            bumpthis_config::load_github_release_at_revision
+        } else {
+            bumpthis_config::load_at_revision
+        };
+        let config = load(snapshot.path(), snapshot.target.as_str())?;
         let mut commands = match (&pull, promote) {
             (Some(pr), None) => commands::Commands::read(
                 &client.discussion(pr.number).map_err(forge_error)?,

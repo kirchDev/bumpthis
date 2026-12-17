@@ -1,0 +1,39 @@
+name: Bumpthis reusable release steps
+description: Install bumpthis, identify a managed merge, or run the corresponding release command
+inputs:
+  operation:
+    description: Release operation to run
+    required: true
+  cli-tag:
+    description: Exact bumpthis CLI release tag for installation
+    required: false
+outputs:
+  pr:
+    description: Number of the managed release PR merged at the pushed commit
+    value: ${{ steps.identify.outputs.pr }}
+  release-created:
+    description: Whether the selected release is published on GitHub
+    value: ${{ steps.apply.outputs.release-created }}
+  tag-name:
+    description: Versioned tag of the selected published release
+    value: ${{ steps.apply.outputs.tag-name }}
+  version:
+    description: Version of the selected published release
+    value: ${{ steps.apply.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - if: inputs.operation == 'identify'
+      id: identify
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/release.sh" identify
+    - if: inputs.operation == 'install'
+      shell: bash
+      env:
+        BUMPTHIS_VERSION: ${{ inputs.cli-tag }}
+        BUMPTHIS_COMMAND: --version
+      run: bash "$GITHUB_ACTION_PATH/../action.sh"
+    - if: inputs.operation == 'apply'
+      id: apply
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/release.sh" apply

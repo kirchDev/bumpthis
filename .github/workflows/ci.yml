@@ -5,6 +5,10 @@
 name: CI
 
 on:
+  push:
+    branches:
+      - dev
+      - main
   pull_request:
     branches:
       - main
@@ -23,13 +27,15 @@ permissions:
 jobs:
   check:
     name: CI
-    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@debf50d0adad4eddb0cfa9097cb68f7d3bdfa650 # v0.23.0
+    if: github.event_name == 'pull_request'
+    cache-mode: read
+    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
     with:
       remote-source-cache-command: bash scripts/ci-rust-cache.sh
 
   detect:
     if: github.base_ref == 'dev'
-    uses: kirchDev/workflows/.github/workflows/_detect-changes.yml@debf50d0adad4eddb0cfa9097cb68f7d3bdfa650 # v0.23.0
+    uses: kirchDev/workflows/.github/workflows/_detect-changes.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
     permissions:
       contents: read
       pull-requests: read
@@ -57,8 +63,24 @@ jobs:
     name: Windows CLI
     needs: detect
     if: >-
+      github.event_name == 'pull_request' &&
       !cancelled() && (github.base_ref == 'main' ||
       needs.detect.result != 'success' || needs.detect.outputs.changes != '[]')
+    cache-mode: read
+    uses: ./.github/workflows/build-cli-windows.yml
+    with:
+      cache-rust: true
+
+  check-cache:
+    name: CI Cache
+    if: github.event_name == 'push'
+    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
+    with:
+      remote-source-cache-command: bash scripts/ci-rust-cache.sh
+
+  windows-cache:
+    name: Windows CLI Cache
+    if: github.event_name == 'push'
     uses: ./.github/workflows/build-cli-windows.yml
     with:
       cache-rust: true

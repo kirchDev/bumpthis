@@ -65,6 +65,12 @@ impl BumpRules {
         self.types.insert(kind.to_lowercase(), bump);
     }
 
+    pub(crate) fn revert_type_enabled(&self) -> bool {
+        self.types
+            .get("revert")
+            .is_some_and(|&bump| bump != Bump::None)
+    }
+
     /// Classify a single prospective commit using the same rules as a release.
     pub fn classify(&self, commit: &Commit, stage: VersionStage) -> (Bump, Rule) {
         let below_one = stage == VersionStage::BelowOne;
@@ -106,6 +112,7 @@ pub enum Rule {
     RevertReleased,
     RevertNoEffect,
     UnresolvedRevert,
+    UnresolvedRevertType,
 }
 
 impl Rule {
@@ -128,6 +135,7 @@ impl Rule {
             Rule::RevertReleased => "revert of released change",
             Rule::RevertNoEffect => "revert has no effect",
             Rule::UnresolvedRevert => "unresolved revert target",
+            Rule::UnresolvedRevertType => "unresolved revert target, type mapping",
         }
     }
 }

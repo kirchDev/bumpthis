@@ -29,7 +29,11 @@ pub struct Args {
     #[arg(long)]
     pr: u64,
     /// Confirm publication of a promotion from this merged candidate PR.
-    #[arg(long, value_name = "CANDIDATE_PR")]
+    #[arg(
+        long,
+        value_name = "CANDIDATE_PR",
+        conflicts_with = "github_release_only"
+    )]
     promote: Option<u64>,
     /// Resend notifications only to these configured targets. Repeat to select more.
     #[arg(long, value_name = "TARGET")]
@@ -224,10 +228,16 @@ struct Publications {
 fn publications(
     client: &dyn ReleasePulls,
     snapshot: &IntegratedRelease,
+    github_release_only: bool,
 ) -> Result<Publications, Diagnostic> {
     let root = snapshot.path();
     // Discovery and tag formats come from the release PR's original base.
-    let config = bumpthis_config::load_at_revision(root, snapshot.parent.as_str())?;
+    let load = if github_release_only {
+        bumpthis_config::load_github_release_at_revision
+    } else {
+        bumpthis_config::load_at_revision
+    };
+    let config = load(root, snapshot.parent.as_str())?;
     if let Some(command) = &config.release_commands.before_commit {
         snapshot
             .verify_command_paths(&command.paths)
@@ -464,6 +474,7 @@ pub fn run(
         args.pr,
         args.promote,
         args.resend,
+        args.connection.github_release_only,
         None,
     )?;
     publish(client.as_ref(), &release, json, runner)
@@ -546,6 +557,7 @@ impl VerifiedRelease {
         number: u64,
         promote: Option<u64>,
         resend: Vec<String>,
+        github_release_only: bool,
         mut preview: Option<&mut crate::dry_run::Plan>,
     ) -> Result<Self, Diagnostic> {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
@@ -566,7 +578,15 @@ impl VerifiedRelease {
             .map_err(forge_error)?
             .integrated_release(base, &pull)
             .map_err(forge_error)?;
-        let release = Self::from_commit(client, base, repo, pull.head, Some(number), resend)?;
+        let release = Self::from_commit(
+            client,
+            base,
+            repo,
+            pull.head,
+            Some(number),
+            resend,
+            github_release_only,
+        )?;
         promotion::verify(
             client,
             base,
@@ -585,6 +605,7 @@ impl VerifiedRelease {
         head: ObjectId,
         number: Option<u64>,
         resend: Vec<String>,
+        github_release_only: bool,
     ) -> Result<Self, Diagnostic> {
         let Publications {
             after_publication,
@@ -593,7 +614,7 @@ impl VerifiedRelease {
             releases,
             packages,
             notifications,
-        } = publications(client, &repo)?;
+        } = publications(client, &repo, github_release_only)?;
         Ok(Self {
             after_publication,
             release_comments,

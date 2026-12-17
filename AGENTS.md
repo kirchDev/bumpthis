@@ -24,7 +24,7 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 - **oxc, not eslint/prettier** — `.oxlintrc.json`, `.oxfmtrc.json`. `README.md` and `AGENTS.md` stay out of `oxfmt`.
 - **TypeScript without a build step**: `scripts/check-policy-parity.ts` and the `*.config.ts` run on Node's type stripping; `tsconfig.json` sets `erasableSyntaxOnly` — no enums, no parameter properties.
 - **Conventional Commits**, enforced by commitlint on commit-msg; Husky runs `lint-staged` on pre-commit. Never `--no-verify` unless asked.
-- **Never paste a workflow body into `.github/workflows/`.** Self-release, including the binary and image workflows, is the exception to the shared-workflow rule. For CI, CodeQL and promotion, call released shared helpers from `kirchDev/workflows` by commit SHA with the version as a trailing comment.
+- **Never paste a workflow body into `.github/workflows/`.** Self-release, including the binary and image workflows, and `reusable-release.yml` for consuming repositories are the exceptions to the shared-workflow rule. For CI, CodeQL and promotion, call released shared helpers from `kirchDev/workflows` by commit SHA with the version as a trailing comment.
 - **Dependabot security blocks never get `target-branch`** (reason in `.github/dependabot.yml`).
 
 ## Branching
