@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync
 } from 'node:fs';
@@ -19,7 +20,7 @@ test('only identical crate source trees reuse a cached timestamp', (t) => {
     execFileSync(
       process.execPath,
       [join(import.meta.dirname, 'ci-source-times.mjs')],
-      { cwd }
+      { cwd, stdio: 'pipe' }
     );
   const a = join(cwd, 'crates/a/src/lib.rs');
   const b = join(cwd, 'crates/b/src/lib.rs');
@@ -47,4 +48,14 @@ test('only identical crate source trees reuse a cached timestamp', (t) => {
   execFileSync('git', ['add', 'crates'], { cwd });
   restore();
   assert.equal(statSync(b).mtimeMs, 1200000000000);
+
+  // Creating symlinks on Windows may require developer mode.
+  if (process.platform !== 'win32') {
+    const target = join(cwd, 'outside.rs');
+    source(target, 'new', 1300000000);
+    rmSync(a);
+    symlinkSync(target, a);
+    assert.throws(restore, /ELOOP|Expected regular Rust source/);
+    assert.equal(statSync(target).mtimeMs, 1300000000000);
+  }
 });

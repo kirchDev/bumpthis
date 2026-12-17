@@ -4,19 +4,25 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync,
+  closeSync,
+  constants,
+  fstatSync,
+  futimesSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
-  utimesSync,
   writeFileSync
 } from 'node:fs';
 
 const directory = 'target/release';
 const manifest = directory + '/ci-sources.json';
-const previous = existsSync(manifest)
-  ? JSON.parse(readFileSync(manifest, 'utf8'))
-  : {};
+let previous = {};
+try {
+  previous = JSON.parse(readFileSync(manifest, 'utf8'));
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+}
 const current = {};
 const files = execFileSync('git', ['ls-files', '-z', 'crates/*/src/**'], {
   encoding: 'utf8'
@@ -27,23 +33,34 @@ for (const [name, paths] of Object.entries(
   Object.groupBy(files, (path) => path.split('/')[1])
 )) {
   const digest = createHash('sha256');
-  let latest = 0;
-  for (const path of paths) {
-    const stat = lstatSync(path);
-    if (!stat.isFile())
-      throw new Error('Expected regular Rust source: ' + path);
-    digest.update(JSON.stringify([path, stat.size])).update(readFileSync(path));
-    latest = Math.max(latest, stat.mtimeMs);
+  // The files whose timestamps change must be the same ones we hashed.
+  const handles = [];
+  try {
+    let latest = 0;
+    for (const path of paths) {
+      const fd = openSync(path, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
+      handles.push(fd);
+      const stat = fstatSync(fd);
+      // Windows lacks O_NOFOLLOW. Check the directory entry after opening.
+      const entry = lstatSync(path);
+      if (!entry.isFile() || entry.dev !== stat.dev || entry.ino !== stat.ino) {
+        throw new Error('Expected regular Rust source: ' + path);
+      }
+      digest.update(JSON.stringify([path, stat.size])).update(readFileSync(fd));
+      latest = Math.max(latest, stat.mtimeMs);
+    }
+    const hash = digest.digest('hex');
+    const cached = previous[name];
+    if (cached?.hash === hash && cached.time > 0 && cached.time < latest) {
+      const date = new Date(cached.time);
+      for (const fd of handles) futimesSync(fd, date, date);
+      latest = cached.time;
+      console.log('Restored unchanged sources for ' + name);
+    }
+    current[name] = { hash, time: Math.floor(latest) };
+  } finally {
+    for (const fd of handles) closeSync(fd);
   }
-  const hash = digest.digest('hex');
-  const cached = previous[name];
-  if (cached?.hash === hash && cached.time > 0 && cached.time < latest) {
-    const date = new Date(cached.time);
-    for (const path of paths) utimesSync(path, date, date);
-    latest = cached.time;
-    console.log('Restored unchanged sources for ' + name);
-  }
-  current[name] = { hash, time: Math.floor(latest) };
 }
 mkdirSync(directory, { recursive: true });
 writeFileSync(manifest, JSON.stringify(current));
