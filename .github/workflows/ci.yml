@@ -7,6 +7,7 @@ name: CI
 on:
   push:
     branches:
+      - perf/ci-three-minutes
       - dev
       - main
   pull_request:
