@@ -34,7 +34,7 @@
     "check": "pnpm check:static && pnpm typecheck && pnpm cargo:clippy && pnpm cargo:test && pnpm build",
     "check:static": "pnpm lint && pnpm format && pnpm check:policy && pnpm check:comparison-notes && pnpm cargo:fmt",
     "check:release": "pnpm check:static && pnpm test:release",
-    "test:release": "CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_BUILD_DIR=$PWD/target cargo test --locked -p bumpthis --test release_pr",
+    "test:release": "cargo fetch --locked --target x86_64-unknown-linux-gnu && CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_BUILD_DIR=$PWD/target cargo test --locked -p bumpthis --test release_pr",
     "test": "bash scripts/ci-workspace.sh",
     "build": "CARGO_PROFILE_DEV_DEBUG=0 pnpm check:playground && pnpm check:distribution",
     "check:fix": "pnpm lint:fix && pnpm format:fix && pnpm cargo:fmt:fix",

@@ -36,6 +36,10 @@ if (group === 'release') {
   // The workspace rehearsal includes two offline builds and gets a runner of its own.
   const rehearsal =
     'lifecycle::rehearses_the_first_workspace_release_from_the_repository_configuration';
+  // Start long publishing cases first and assign them to separate runners.
+  const slow =
+    /::(bitbucket_tags_the_verified_merge|draft_waits_for_verified|npm_uses_the_workspace|promotes_only_a_published|registry_upload_requires|release_pr_places_the_new|release_previews_and_writes|signs_and_checks_existing|bitbucket_promotes_the_tagged|trusted_crates_io_requests)/;
+  tests.sort((a, b) => Number(slow.test(b)) - Number(slow.test(a)));
   const names =
     shard === 0
       ? tests.filter((name) => name === rehearsal)

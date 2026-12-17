@@ -22,7 +22,7 @@ pub fn executable(repo: &Repo, name: &str, body: &str) {
     script::write(&path, body);
 }
 
-fn install_launcher(script: &std::path::Path) {
+pub fn install_launcher(script: &std::path::Path) {
     use std::{process::Command, sync::OnceLock};
     static LAUNCHER: OnceLock<std::path::PathBuf> = OnceLock::new();
     let launcher = LAUNCHER.get_or_init(|| {

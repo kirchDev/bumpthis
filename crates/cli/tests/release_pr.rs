@@ -2699,6 +2699,36 @@ suite = ["cli", "lib"]
 
         let path = mock_forge(&repo);
         executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        // A single rehearsal makes hundreds of sequential requests. Keep the
+        // same curl fixture and reset its globals and streams for each invocation.
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Child, Stdio},
+        };
+        struct Worker(Child);
+        impl Drop for Worker {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut worker = Worker(
+            Command::new(if cfg!(windows) { "python" } else { "python3" })
+                .args(["-c", include_str!("fixtures/rehearsal.py")])
+                .current_dir(&repo.0)
+                .env("PYTHONUTF8", "1")
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut address = String::new();
+        BufReader::new(worker.0.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        assert!(!address.trim().is_empty());
+        fs::write(repo.0.join("bin/curl.ipc"), address.trim()).unwrap();
+        #[cfg(unix)]
+        forge::install_launcher(&repo.0.join("bin/curl"));
         // The release workflow signs with the organisation's release app.
         let app = "287319172+kirchdev-release";
         fs::write(repo.0.join("signing-app"), app).unwrap();
