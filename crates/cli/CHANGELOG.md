@@ -1,3 +1,10 @@
+# 0.8.0 (2026-12-17)
+
+## Features
+
+- **ci:** ship a reusable GitHub release workflow (#294, [7ca6988](https://github.com/kirchdev/bumpthis/commit/7ca698812f57a37d1536da0676cebd8bffe729a1))
+- **core:** score unresolved reverts by commit type (#292, [fef3558](https://github.com/kirchdev/bumpthis/commit/fef3558ffb5a0f17f982551ea2e1d4576ebb0971))
+
 # 0.7.1 (2026-12-15)
 
 ## Bug fixes
