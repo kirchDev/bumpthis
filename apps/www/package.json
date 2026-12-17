@@ -12,17 +12,17 @@
   "dependencies": {
     "@internationalized/date": "3.12.4",
     "@kirchdev/duxt": "0.25.0",
-    "nuxt": "^4.6.4",
+    "nuxt": "^4.7.1",
     "reka-ui": "2.12.0",
     "vue-sonner": "2.0.9"
   },
   "devDependencies": {
-    "@iconify-json/vscode-icons": "^1.2.105",
+    "@iconify-json/vscode-icons": "^1.2.106",
     "ultrahtml": "1.7.0",
-    "wrangler": "^4.172.0"
+    "wrangler": "^4.173.1"
   },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.26.0"
+  "packageManager": "pnpm@12.29.0"
 }
