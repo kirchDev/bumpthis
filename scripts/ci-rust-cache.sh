@@ -10,8 +10,8 @@ cache_spec() {
       ;;
     Windows-X64)
       host=x86_64-pc-windows-msvc
-      build="$host-dev"
-      target_paths=target/debug
+      build="$host-release"
+      target_paths=$(printf 'target/release\ntarget/%s/release' "$host")
       ;;
     *) return 1 ;;
   esac

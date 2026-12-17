@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - dev
+      - perf/ci-three-minutes
       - main
   pull_request:
     branches:
