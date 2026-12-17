@@ -244,7 +244,8 @@ impl Report {
                 .push("The unreleased range produces no bump under the configured rules.".into());
         }
         for (commit, decision) in state.commits.into_iter().zip(report.commits) {
-            let cancelled_unresolved = decision.cancelled_by.is_some()
+            let cancelled_unresolved = decision.rule == Rule::Cancelled
+                && decision.cancelled_by.is_some()
                 && matches!(commit.revert, Some(RevertTarget::Unresolved))
                 && matches!(
                     commit.kind,

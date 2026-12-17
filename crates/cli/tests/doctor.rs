@@ -112,6 +112,55 @@ fn configured_revert_keeps_its_unresolved_diagnostic_when_cancelled() {
 }
 
 #[test]
+fn change_file_suppresses_the_unresolved_diagnostic_for_a_cancelled_revert() {
+    let repo = Repo::init(&["-b", "main"]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[type-bumps]\nrevert = 'patch'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.git(&["switch", "-c", "topic"]);
+    std::fs::write(repo.0.join("search"), "disabled").unwrap();
+    repo.git(&["add", "search"]);
+    repo.commit("revert: roll back search");
+    let target = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+
+    let out = repo.run("doctor", &["--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{doc}");
+    let findings = doc["data"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["code"], "doctor.unresolved_revert");
+    assert_eq!(findings[0]["location"]["value"], target);
+
+    std::fs::create_dir(repo.0.join(".changeset")).unwrap();
+    std::fs::write(
+        repo.0.join(".changeset/search.md"),
+        "---\n'.': patch\n---\nAdjust search settings.\n",
+    )
+    .unwrap();
+    repo.git(&["add", ".changeset"]);
+    repo.commit("fix: adjust search settings");
+    repo.git(&["switch", "main"]);
+    repo.git(&[
+        "merge",
+        "--no-ff",
+        "-m",
+        "Merge pull request #123 from org/topic",
+        "topic",
+    ]);
+
+    let out = repo.run("doctor", &["--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["data"]["findings"], serde_json::json!([]));
+}
+
+#[test]
 fn unresolved_reverts_explain_why_the_original_change_still_counts() {
     for message in ["Revert \"feat: add search\"", "revert: undo search"] {
         let repo = Repo::new();
