@@ -1,3 +1,9 @@
+# 0.8.0 (2026-12-17)
+
+## Features
+
+- **core:** score unresolved reverts by commit type (#292, [fef3558](https://github.com/kirchdev/bumpthis/commit/fef3558ffb5a0f17f982551ea2e1d4576ebb0971))
+
 # 0.7.0 (2026-12-15)
 
 ## Features

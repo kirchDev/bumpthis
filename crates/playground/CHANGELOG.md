@@ -1,3 +1,9 @@
+# 0.8.0 (2026-12-17)
+
+## Dependencies
+
+- update bumpthis-core to 0.8.0
+
 # 0.7.0 (2026-12-15)
 
 ## Dependencies
