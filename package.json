@@ -32,7 +32,7 @@
     "format:fix": "oxfmt .",
     "typecheck": "tsc --noEmit && pnpm cargo:clippy",
     "check": "pnpm check:static && pnpm typecheck && pnpm cargo:test && pnpm check:playground && pnpm check:distribution",
-    "check:static": "pnpm lint && pnpm format && pnpm check:policy && pnpm check:comparison-notes && pnpm cargo:fmt",
+    "check:static": "pnpm lint && pnpm format && pnpm check:policy && pnpm check:comparison-notes && node --test scripts/ci-source-times.test.mjs && pnpm cargo:fmt",
     "check:release": "pnpm check:static && pnpm test:release",
     "test:release": "bash scripts/ci-workspace.sh release",
     "test": "bash scripts/ci-workspace.sh workspace",

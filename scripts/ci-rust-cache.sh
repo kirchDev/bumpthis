@@ -5,7 +5,7 @@ cache_spec() {
   case "${RUNNER_OS:-}-${RUNNER_ARCH:-}" in
     Linux-X64)
       host=x86_64-unknown-linux-gnu
-      build="$host-dev+wasm32-wasip1-release"
+      build="$host-dev-no-debuginfo+wasm32-wasip1-release"
       target_paths=$'target/debug\ntarget/release\ntarget/wasm32-wasip1/release'
       ;;
     Windows-X64)

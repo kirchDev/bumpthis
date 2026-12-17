@@ -47,6 +47,7 @@ jobs:
         with:
           key: ${{ steps.rust-cache.outputs.key }}-rehearsal
           path: target/debug
+          restore-keys: bumpthis-rust-v1-Windows-X64-x86_64-pc-windows-msvc-release-
       - name: Test CLI shard
         if: inputs.ci
         env:

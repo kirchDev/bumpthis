@@ -28,7 +28,13 @@ function run(...args) {
 }
 
 const test = ['test', '--locked', '-p', 'bumpthis', '--no-fail-fast'];
-if (count > 1) test.push('--release', '--target', process.env.TARGET);
+if (count > 1) {
+  test.push(
+    '--release',
+    '--target',
+    process.env.TARGET ?? 'x86_64-pc-windows-msvc'
+  );
+}
 if (index >= cliCount) {
   const shard = index - cliCount;
   const total = count - cliCount;
