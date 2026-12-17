@@ -133,7 +133,17 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
 fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> {
     let base = Branch::new(&connection.target).map_err(forge_error)?;
     let client = connection.client().map_err(forge_error)?;
-    let read = || VerifiedRelease::load(client.as_ref(), &base, number, None, Vec::new(), None);
+    let read = || {
+        VerifiedRelease::load(
+            client.as_ref(),
+            &base,
+            number,
+            None,
+            Vec::new(),
+            connection.github_release_only,
+            None,
+        )
+    };
     let mut release = read()?;
     loop {
         println!(

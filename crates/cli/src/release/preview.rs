@@ -30,6 +30,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         args.pr,
         args.promote,
         args.resend,
+        args.connection.github_release_only,
         Some(plan),
     )?;
     existing(client.as_ref(), &release, plan, Scope::AllSteps)
