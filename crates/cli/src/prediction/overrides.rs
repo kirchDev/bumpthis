@@ -7,7 +7,7 @@ use bumpthis_core::{
     Bump, BumpReport, CommitDecision, Diagnostic, Location, ReleaseScheme, Rule, StableVersion,
     VersionStage, overrides::Blocks,
 };
-use bumpthis_git::{Commit, CommitKind, ReleaseState};
+use bumpthis_git::{CommitKind, PullRequests, ReleaseState};
 
 #[derive(Clone)]
 pub struct ForcedVersion {
@@ -140,7 +140,7 @@ impl Overrides {
                 && !state.commits.iter().any(|member| {
                     member.id != commit.id
                         && member.kind != CommitKind::OverrideOnly
-                        && same_contribution(state, commit, member)
+                        && same_contribution(&state.pull_requests, &commit.id, &member.id)
                 })
             {
                 continue;
@@ -264,12 +264,13 @@ impl Overrides {
         Ok(())
     }
 
+    pub fn covers_commit(&self, pull_requests: &PullRequests, commit: &str) -> bool {
+        self.replacements
+            .keys()
+            .any(|carrier| same_contribution(pull_requests, carrier, commit))
+    }
+
     fn apply_replacements(&mut self, state: &ReleaseState, report: &mut BumpReport<String>) {
-        let carriers: Vec<_> = state
-            .commits
-            .iter()
-            .filter(|c| self.replacements.contains_key(&c.id))
-            .collect();
         let mut rendered = Vec::new();
         for (commit, decision) in state.commits.iter().zip(&mut report.commits) {
             if let Some(entries) = self.replacements.get(&commit.id) {
@@ -277,9 +278,7 @@ impl Overrides {
                 decision.rule = Rule::CommitOverride;
                 rendered.extend(entries.iter().cloned());
             } else if decision.cancelled_by.is_none()
-                && carriers
-                    .iter()
-                    .any(|carrier| same_contribution(state, carrier, commit))
+                && self.covers_commit(&state.pull_requests, &commit.id)
             {
                 decision.bump = Bump::None;
                 decision.rule = Rule::ReplacedByOverride;
@@ -300,15 +299,11 @@ impl Overrides {
     }
 }
 
-fn same_contribution(state: &ReleaseState, carrier: &Commit, member: &Commit) -> bool {
-    state.pull_requests.introducing_merge(&member.id) == Some(&carrier.id)
-        || state
-            .pull_requests
-            .entry(&carrier.id)
-            .is_some_and(|(number, _)| {
-                state
-                    .pull_requests
-                    .entry(&member.id)
-                    .is_some_and(|(n, _)| n == number)
-            })
+fn same_contribution(pull_requests: &PullRequests, carrier: &str, member: &str) -> bool {
+    pull_requests.introducing_merge(member) == Some(carrier)
+        || pull_requests.entry(carrier).is_some_and(|(number, _)| {
+            pull_requests
+                .entry(member)
+                .is_some_and(|(n, _)| n == number)
+        })
 }

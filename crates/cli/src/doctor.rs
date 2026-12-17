@@ -221,13 +221,14 @@ impl Report {
     }
 
     fn check_range(&mut self, prediction: crate::prediction::Prediction) {
-        self.information.extend(prediction.overrides.evidence);
-        if prediction.overrides.conflict {
+        let mut overrides = prediction.overrides;
+        self.information.append(&mut overrides.evidence);
+        if overrides.conflict {
             self.findings.push(Diagnostic::new(
                 "doctor.conflicting_release_as",
                 format!(
                     "Conflicting Release-As values. Selected {}.",
-                    prediction.overrides.forced.as_ref().unwrap().version
+                    overrides.forced.as_ref().unwrap().version
                 ),
                 "Revert the obsolete override or align the Release-As values.",
             ));
@@ -257,7 +258,8 @@ impl Report {
                 && decision
                     .commit
                     .as_ref()
-                    .is_ok_and(|c| c.kind.eq_ignore_ascii_case("revert"));
+                    .is_ok_and(|c| c.kind.eq_ignore_ascii_case("revert"))
+                && !overrides.covers_commit(&state.pull_requests, &commit.id);
             if matches!(
                 decision.rule,
                 Rule::UnresolvedRevert | Rule::UnresolvedRevertType

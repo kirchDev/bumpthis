@@ -161,6 +161,40 @@ fn change_file_suppresses_the_unresolved_diagnostic_for_a_cancelled_revert() {
 }
 
 #[test]
+fn commit_override_suppresses_the_unresolved_diagnostic_for_a_cancelled_revert() {
+    let repo = Repo::init(&["-b", "main"]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[type-bumps]\nrevert = 'patch'\n",
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.git(&["switch", "-c", "topic"]);
+    std::fs::write(repo.0.join("search"), "disabled").unwrap();
+    repo.git(&["add", "search"]);
+    repo.commit("revert: roll back search");
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    std::fs::write(repo.0.join("search"), "adjusted").unwrap();
+    repo.git(&["add", "search"]);
+    repo.commit("fix: adjust search settings");
+    repo.git(&["switch", "main"]);
+    repo.git(&[
+        "merge",
+        "--no-ff",
+        "-m",
+        "Merge pull request #123 from org/topic\n\nBEGIN_COMMIT_OVERRIDE\nfix: adjust search settings\nEND_COMMIT_OVERRIDE",
+        "topic",
+    ]);
+
+    let out = repo.run("doctor", &["--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{doc}");
+    assert_eq!(doc["data"]["findings"], serde_json::json!([]));
+}
+
+#[test]
 fn unresolved_reverts_explain_why_the_original_change_still_counts() {
     for message in ["Revert \"feat: add search\"", "revert: undo search"] {
         let repo = Repo::new();
