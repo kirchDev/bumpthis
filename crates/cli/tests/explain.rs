@@ -3,6 +3,96 @@ mod support;
 use support::Repo;
 
 #[test]
+fn standalone_revert_uses_the_configured_type_mapping() {
+    let repo = Repo::new();
+    repo.commit("chore: initialize");
+    repo.git(&["tag", "v0.12.0"]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[type-bumps]\nReVeRt = 'patch'\n",
+    )
+    .unwrap();
+    repo.commit("ReVeRt(deps): go back to pnpm 11.25.0");
+
+    let next = repo.run("next", &[]);
+    assert!(next.status.success(), "{next:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&next.stdout).trim(),
+        "0.12.1 (patch)"
+    );
+
+    let out = repo.run("explain", &["--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let revert = &doc["data"]["commits"][0];
+    assert_eq!(revert["bump"], "patch");
+    assert_eq!(revert["rule"], "unresolved revert target, type mapping");
+
+    let text = repo.run("explain", &[]);
+    assert!(text.status.success(), "{text:?}");
+    assert!(
+        String::from_utf8_lossy(&text.stdout)
+            .contains("patch (unresolved revert target, type mapping)")
+    );
+
+    let notes = repo.run("changelog", &[]);
+    assert!(notes.status.success(), "{notes:?}");
+    let notes = String::from_utf8_lossy(&notes.stdout);
+    assert!(
+        notes.contains("## Other changes") && notes.contains("go back to pnpm 11.25.0"),
+        "{notes}"
+    );
+
+    let target = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit(&format!("revert: {target}"));
+    let next = repo.run("next", &[]);
+    assert!(next.status.success(), "{next:?}");
+    assert_eq!(next.stdout, b"No release pending.\n");
+    let rollback = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit(&format!("revert: {rollback}"));
+    let next = repo.run("next", &[]);
+    assert!(next.status.success(), "{next:?}");
+    assert_eq!(next.stdout, b"0.12.1 (patch)\n");
+}
+
+#[test]
+fn breaking_unresolved_reverts_require_an_enabled_type_mapping() {
+    for (tag, mapping, bump, rule) in [
+        ("v0.12.0", "", "none", "unresolved revert target"),
+        (
+            "v1.0.0",
+            "[type-bumps]\nrevert = 'none'",
+            "none",
+            "unresolved revert target",
+        ),
+        (
+            "v0.12.0",
+            "[type-bumps]\nrevert = 'patch'",
+            "minor",
+            "unresolved revert target, type mapping",
+        ),
+        (
+            "v1.0.0",
+            "[type-bumps]\nrevert = 'patch'",
+            "major",
+            "unresolved revert target, type mapping",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.commit("chore: initialize");
+        repo.git(&["tag", tag]);
+        std::fs::write(repo.0.join("bumpthis.toml"), mapping).unwrap();
+        repo.commit("revert!: remove compatibility layer");
+
+        let out = repo.run("explain", &["--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["data"]["commits"][0]["bump"], bump);
+        assert_eq!(doc["data"]["commits"][0]["rule"], rule);
+    }
+}
+
+#[test]
 fn lists_each_unreleased_commit_with_its_subject_bump_and_rule() {
     let repo = Repo::new();
     repo.commit("feat!: shipped");

@@ -85,6 +85,33 @@ fn git_generated_merges_and_reverts_are_healthy() {
 }
 
 #[test]
+fn configured_revert_keeps_its_unresolved_diagnostic_when_cancelled() {
+    let repo = Repo::new();
+    repo.commit("chore: initialize");
+    repo.git(&["tag", "v1.0.0"]);
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[type-bumps]\nrevert = 'patch'\n",
+    )
+    .unwrap();
+    repo.commit("revert: roll back search");
+    let target = repo.git(&["rev-parse", "HEAD"]);
+
+    for cancelled in [false, true] {
+        if cancelled {
+            repo.commit(&format!("revert: {target}"));
+        }
+        let out = repo.run("doctor", &["--json"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let findings = doc["data"]["findings"].as_array().unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0]["code"], "doctor.unresolved_revert");
+        assert_eq!(findings[0]["location"]["value"], target);
+    }
+}
+
+#[test]
 fn unresolved_reverts_explain_why_the_original_change_still_counts() {
     for message in ["Revert \"feat: add search\"", "revert: undo search"] {
         let repo = Repo::new();

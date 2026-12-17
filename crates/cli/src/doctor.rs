@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 use std::process::ExitCode;
 
 use crate::{lint::print_warning, prediction::ForecastArgs, repository::report_import};
-use bumpthis_core::{Bump, Diagnostic, Location, Rule};
-use bumpthis_git::{TagFormat, reachable_tags};
+use bumpthis_core::{Bump, Diagnostic, Location, RevertTarget, Rule};
+use bumpthis_git::{CommitKind, TagFormat, reachable_tags};
 
 pub fn run(args: ForecastArgs, json: bool) -> Result<ExitCode, Diagnostic> {
     Ok(inspect(args, true)?.print(json))
@@ -244,7 +244,24 @@ impl Report {
                 .push("The unreleased range produces no bump under the configured rules.".into());
         }
         for (commit, decision) in state.commits.into_iter().zip(report.commits) {
-            if decision.rule == Rule::UnresolvedRevert {
+            let cancelled_unresolved = decision.cancelled_by.is_some()
+                && matches!(commit.revert, Some(RevertTarget::Unresolved))
+                && matches!(
+                    commit.kind,
+                    CommitKind::Ordinary
+                        | CommitKind::Merge {
+                            resolution_change: true
+                        }
+                )
+                && decision
+                    .commit
+                    .as_ref()
+                    .is_ok_and(|c| c.kind.eq_ignore_ascii_case("revert"));
+            if matches!(
+                decision.rule,
+                Rule::UnresolvedRevert | Rule::UnresolvedRevertType
+            ) || cancelled_unresolved
+            {
                 self.findings.push(
                     Diagnostic::new(
                         "doctor.unresolved_revert",

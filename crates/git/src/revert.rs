@@ -185,10 +185,15 @@ impl ReleaseState {
                 }
                 Some(target) => {
                     let blocks = bumpthis_core::overrides::Blocks::parse(&c.message);
-                    if c.release_as.is_some()
+                    let instructions = c.release_as.is_some()
                         || blocks.replacements.is_some()
-                        || !blocks.notes.is_empty()
+                        || !blocks.notes.is_empty();
+                    if matches!(target, RevertTarget::Unresolved)
+                        && (c.kind == CommitKind::OverrideOnly
+                            || conventional && parse(&c.message).is_err())
                     {
+                        HistoryEffect::UnscoredUnresolvedRevert { instructions }
+                    } else if instructions {
                         HistoryEffect::RevertWithInstructions(target.clone())
                     } else {
                         HistoryEffect::Revert(target.clone())

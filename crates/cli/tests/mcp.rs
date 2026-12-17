@@ -898,6 +898,36 @@ fn impact_replays_a_proposed_revert_against_the_current_release_range() {
 }
 
 #[test]
+fn impact_scores_an_unresolved_proposed_revert_with_no_history() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[type-bumps]\nrevert = 'patch'\n",
+    )
+    .unwrap();
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    let message = "revert: roll back the dependency upgrade";
+    let reply = client.request(
+        "tools/call",
+        json!({"name":"impact_of_change","arguments":{"message":message}}),
+    );
+    let row = &reply["result"]["structuredContent"]["data"]["components"][0];
+    assert_eq!(row["beforeNextVersion"], Value::Null);
+    assert_eq!(row["afterNextVersion"], "0.1.0");
+    assert_eq!(row["bump"], "patch");
+
+    repo.commit(message);
+    let reply = client.request("tools/call", json!({"name":"explain_bump","arguments":{}}));
+    let mcp = &reply["result"]["structuredContent"]["data"]["commits"][0];
+    let cli = repo.run("explain", &["--json"]);
+    assert!(cli.status.success(), "{cli:?}");
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(mcp, &cli["data"]["commits"][0]);
+    client.disconnect();
+}
+
+#[test]
 fn impact_respects_the_rules_of_each_selected_component() {
     let repo = Repo::new();
     std::fs::write(
