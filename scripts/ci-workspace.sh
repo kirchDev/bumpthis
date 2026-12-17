@@ -8,9 +8,10 @@ case "$1" in
     cargo fetch --locked --target "$(rustc --print host-tuple)"
     # The two fixture builds share dependencies and keep separate binaries.
     CARGO_BUILD_BUILD_DIR="$PWD/target" cargo test --locked -p bumpthis --test release_pr
+    # Keep library tests on the runner that restores Rust dependencies.
+    cargo test --locked --workspace --exclude bumpthis
     ;;
   workspace)
-    cargo test --locked --workspace --exclude bumpthis
     node scripts/ci-cli-tests.mjs 0 1
     ;;
   *) exit 2 ;;
