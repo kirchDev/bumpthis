@@ -68,10 +68,51 @@ fn run(mut command: Command) -> ! {
     std::process::exit(command.status().unwrap().code().unwrap_or(1));
 }
 
+// multiprocessing.connection uses message boundaries on Windows and a
+// big-endian size on Unix streams. The last field carries curl's stdin.
+fn forward_request(address: &str) {
+    use std::io::{self, Read};
+    let mut request = Vec::new();
+    for arg in env::args().skip(1) {
+        request.extend_from_slice(arg.as_bytes());
+        request.push(0);
+    }
+    io::stdin().read_to_end(&mut request).unwrap();
+    #[cfg(windows)]
+    let mut pipe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(address)
+        .unwrap();
+    #[cfg(unix)]
+    let mut pipe = std::os::unix::net::UnixStream::connect(address).unwrap();
+    #[cfg(unix)]
+    pipe.write_all(&(request.len() as u32).to_be_bytes())
+        .unwrap();
+    pipe.write_all(&request).unwrap();
+    #[cfg(unix)]
+    {
+        let mut size = [0; 4];
+        pipe.read_exact(&mut size).unwrap();
+        io::copy(
+            &mut pipe.take(u32::from_be_bytes(size).into()),
+            &mut io::stdout(),
+        )
+        .unwrap();
+    }
+    #[cfg(windows)]
+    io::copy(&mut pipe, &mut io::stdout()).unwrap();
+}
+
 fn main() {
     let script = env::current_exe().unwrap().with_extension("");
     if script.file_name().unwrap() == "git" {
         run(git(&script));
+    }
+    if script.file_name().unwrap() == "curl" {
+        if let Ok(address) = fs::read_to_string(script.with_extension("ipc")) {
+            return forward_request(&address);
+        }
     }
     let body = fs::read(&script).unwrap();
     let mut command = if body.starts_with(b"#!/bin/sh") {

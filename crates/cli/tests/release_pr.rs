@@ -150,7 +150,7 @@ mod lifecycle {
         );
         repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         let out = forge::cli(&repo)
             .current_dir(&repo.0)
             .args([
@@ -257,7 +257,7 @@ mod lifecycle {
         repo.git(&["add", "."]);
         repo.commit("feat: first release");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         let before = repo.git(&["show-ref"]);
         let blocked = release_with(&repo, &path, &["--prerelease", "rc", "--dry-run", "--json"]);
         assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
@@ -329,7 +329,7 @@ mod lifecycle {
         repo.git(&["add", "."]);
         repo.commit("feat: first release");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         let blocked = release_with(&repo, &path, &["--prerelease", "rc", "--dry-run", "--json"]);
         assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
         let doc: Value = serde_json::from_slice(&blocked.stdout).unwrap();
@@ -387,7 +387,7 @@ mod lifecycle {
         repo.git(&["tag", "v1.0.0"]);
         repo.commit("feat: extend the API");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
 
         assert_release_target_stops_before_writing(&repo, &path, "Maven reactor", "version-files");
 
@@ -423,7 +423,7 @@ mod lifecycle {
         repo.git(&["add", "README.md"]);
         repo.commit("feat: extend the API");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
 
         assert_release_target_stops_before_writing(&repo, &path, "property expression", "revision");
 
@@ -460,7 +460,7 @@ mod lifecycle {
         repo.git(&["add", "api/README.md"]);
         repo.commit("feat: extend the API");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
 
         let out = release_with(&repo, &path, &[]);
         assert!(out.status.success(), "{out:?}");
@@ -480,7 +480,7 @@ mod lifecycle {
         repo.git(&["tag", "v1.0.0"]);
         repo.commit("feat!: replace the API");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
 
         assert_release_target_stops_before_writing(
             &repo,
@@ -537,7 +537,7 @@ mod lifecycle {
             repo.git(&["add", "."]);
             repo.commit("feat: first release");
             let path = mock_forge(&repo);
-            executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+            forge::release_api(&repo);
             let result = release_with(&repo, &path, &["--prerelease", "rc", "--dry-run", "--json"]);
             let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
             assert_eq!(result.status.success(), satisfied, "{doc}");
@@ -589,7 +589,7 @@ mod lifecycle {
         repo.git(&["add", "."]);
         repo.commit("feat: first release");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         let out = release_with(&repo, &path, &["--prerelease", "rc"]);
         assert!(out.status.success(), "{out:?}");
         for (file, version) in [
@@ -614,7 +614,7 @@ mod lifecycle {
         repo.commit("feat: first release");
         repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         (repo, path)
     }
 
@@ -656,7 +656,7 @@ version-files = [{ path = "VERSION", updater = "plain" }]
         repo.commit("fix: deploy the next version");
         repo.git(&["config", "receive.denyCurrentBranch", "updateInstead"]);
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         let out = release_with(&repo, &path, &["--direct"]);
         assert!(out.status.success(), "{out:?}");
         assert_eq!(repo.git(&["show", "main:VERSION"]), "119");
@@ -1726,7 +1726,7 @@ release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
             "base":{"ref":"main","repo":{"full_name":"org/repo"}}
         });
         fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         let published = publish(&repo, &path);
         assert!(published.status.success(), "{published:?}");
         let promotion = release_with(&repo, &path, &["--promote", "17"]);
@@ -1810,7 +1810,7 @@ changelog-template = """
         repo.git(&["add", ".changeset"]);
         repo.commit("feat!: raw");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         let preview_removal = |state: &str| {
             let refs = repo.git(&["show-ref"]);
             let out = release_with(
@@ -2515,7 +2515,7 @@ suite = ["cli", "lib"]
             "base": {"ref":"main","repo":{"full_name":"org/repo"}}
         });
         fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
-        executable(repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(repo);
         pull
     }
 
@@ -2597,7 +2597,7 @@ suite = ["cli", "lib"]
         repo.git(&["add", "package.json"]);
         repo.commit("feat: first release");
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         let prepare = || release_with(&repo, &path, &["--github-actions-signing"]);
         for (fault, error) in [
             ("tree", "tree differs"),
@@ -2698,7 +2698,7 @@ suite = ["cli", "lib"]
         assert!(repo.git(&["tag", "--list"]).is_empty());
 
         let path = mock_forge(&repo);
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         // The release workflow signs with the organisation's release app.
         let app = "287319172+kirchdev-release";
         fs::write(repo.0.join("signing-app"), app).unwrap();
@@ -4167,7 +4167,9 @@ notifications = { team = "slack" }"#,
     }
 
     fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {
-        fs::rename(repo.0.join("bin/curl"), repo.0.join("bin/forge-curl")).unwrap();
+        // This fixture can have two concurrent publishers. Each invocation
+        // needs its own interpreter to observe the other publisher's writes.
+        fs::remove_file(repo.0.join("bin/curl.ipc")).unwrap();
         executable(repo, "curl", include_str!("fixtures/notification-curl.py"));
         for (service, status) in services {
             fs::write(repo.0.join(format!("{service}-status")), status.to_string()).unwrap();
@@ -4895,7 +4897,7 @@ fi
             "base":{"ref":"main","repo":{"full_name":"org/repo"}}
         });
         fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
-        executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+        forge::release_api(&repo);
         for _ in 0..2 {
             let out = publish(&repo, &path);
             assert!(out.status.success(), "{out:?}");
