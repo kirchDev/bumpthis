@@ -53,7 +53,10 @@ if (index >= cliCount) {
           .filter((_, i) => i % (total - 1) === shard - 1);
   if (!names.length) throw new Error('Empty release shard');
   if (shard === 0) {
-    run('fetch', '--locked', '--target', process.env.TARGET);
+    const host = execFileSync('rustc', ['--print', 'host-tuple'], {
+      encoding: 'utf8'
+    }).trim();
+    run('fetch', '--locked', '--target', host);
     // Share dependency builds but leave the rehearsal's binaries in its own workspace.
     process.env.CARGO_BUILD_BUILD_DIR = resolve('target');
   }

@@ -2,6 +2,16 @@
 set -euo pipefail
 
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
-cargo test --locked --workspace --exclude bumpthis
-# The release_pr target runs separately in check:release.
-node scripts/ci-cli-tests.mjs 0 1
+case "$1" in
+  release)
+    # The offline rehearsal also builds crates outside the CLI dependency graph.
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+    # The two fixture builds share dependencies and keep separate binaries.
+    CARGO_BUILD_BUILD_DIR="$PWD/target" cargo test --locked -p bumpthis --test release_pr
+    ;;
+  workspace)
+    cargo test --locked --workspace --exclude bumpthis
+    node scripts/ci-cli-tests.mjs 0 1
+    ;;
+  *) exit 2 ;;
+esac

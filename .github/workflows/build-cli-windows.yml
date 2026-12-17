@@ -16,8 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         # The release workflow tests the actual archive binary in one job.
-        shard: ${{ fromJSON(inputs.ci && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]' || '[0]') }}
-    runs-on: ${{ inputs.ci && 'windows-2025' || 'windows-2022' }}
+        shard: ${{ fromJSON(inputs.ci && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]' || '[0]') }}
+    runs-on: windows-2022
     env:
       TARGET: x86_64-pc-windows-msvc
     steps:
@@ -45,6 +45,7 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
+          RUST_TEST_THREADS: '6'
         run: |
           # Avoid starting the Git for Windows cmd wrapper for every Git operation.
           $gitBin = Join-Path (Split-Path (Get-Command git.exe).Source) '../mingw64/bin'
