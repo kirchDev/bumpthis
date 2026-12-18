@@ -14,7 +14,7 @@
     "@kirchdev/duxt": "0.25.0",
     "nuxt": "^4.7.1",
     "reka-ui": "2.12.0",
-    "vue-sonner": "2.0.9"
+    "vue-sonner": "2.1.0"
   },
   "devDependencies": {
     "@iconify-json/vscode-icons": "^1.2.106",
