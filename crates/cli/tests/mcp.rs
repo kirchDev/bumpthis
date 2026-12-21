@@ -278,6 +278,50 @@ fn listed_tool_predicts_from_the_selected_repository_on_each_call() {
 }
 
 #[test]
+fn explain_bump_reports_skipped_dependency_updates_in_cli_and_mcp() {
+    let repo = Repo::new();
+    std::fs::write(
+        repo.0.join("bumpthis.toml"),
+        "[dependency-updates]\nexclude = ['starters/*/package.json']",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.0.join("package.json"),
+        r#"{"name":"widget","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.0.join("starters/default")).unwrap();
+    std::fs::write(
+        repo.0.join("starters/default/package.json"),
+        r#"{"dependencies":{"widget":"^1.0.0"}}"#,
+    )
+    .unwrap();
+    repo.git(&["add", "."]);
+    repo.commit("chore: configure");
+    repo.git(&["tag", "v1.0.0"]);
+    repo.commit("fix: update widget");
+
+    let text = repo.run("explain", &[]);
+    assert!(text.status.success(), "{text:?}");
+    assert!(String::from_utf8_lossy(&text.stdout).contains(
+        "Skip dependency rewrite in 'starters/default/package.json' (matches dependency-updates.exclude pattern 'starters/*/package.json')"
+    ));
+
+    let cli = repo.run("explain", &["--json"]);
+    assert!(cli.status.success(), "{cli:?}");
+    let doc: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(
+        doc["data"]["skippedDependencyUpdates"],
+        json!([{"path":"starters/default/package.json","pattern":"starters/*/package.json"}])
+    );
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    let reply = client.request("tools/call", json!({"name":"explain_bump","arguments":{}}));
+    assert_eq!(reply["result"]["structuredContent"], doc);
+    client.disconnect();
+}
+
+#[test]
 fn explain_bump_matches_cli_for_ties_reverts_and_repository_paths() {
     let launch = Repo::new();
     launch.commit("chore: base");

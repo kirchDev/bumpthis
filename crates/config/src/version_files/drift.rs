@@ -351,7 +351,7 @@ fn native_difference(
         path,
         &mut edit,
         Some(&ReleaseVersion::from(expected.clone())),
-        &Default::default(),
+        Some(&Default::default()),
         None,
         None,
     )

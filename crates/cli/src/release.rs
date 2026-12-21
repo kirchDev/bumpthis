@@ -430,6 +430,7 @@ fn publications(
         None,
         &BTreeMap::new(),
         &targets.python,
+        &config.dependency_update_exclusions,
     )?;
     if let Some(path) = discrepancies.keys().next() {
         return Err(invalid(format!(

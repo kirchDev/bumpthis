@@ -10,11 +10,11 @@ use std::{
 
 use crate::{Error, GitOutput, RootFile, git, git_command, output_bytes, read_root_files};
 
-pub fn manifest_sources(
+pub fn manifest_paths(
     root: &Path,
     head: &str,
     formats: &BTreeSet<&str>,
-) -> Result<BTreeMap<String, String>, Error> {
+) -> Result<Vec<String>, Error> {
     let list = output_bytes(git(root, &["ls-tree", "-r", "--name-only", "-z", head])?)?;
     let mut names = Vec::new();
     for path in list.split(|b| *b == 0) {
@@ -22,18 +22,32 @@ pub fn manifest_sources(
         if matches!(name, b"Cargo.toml" | b"pyproject.toml" | b"package.json")
             && formats.contains(str::from_utf8(name).unwrap())
         {
-            names.push(str::from_utf8(path).map_err(|_| {
-                Error::new(
-                    "manifest.invalid_path",
-                    "The manifest path is not UTF-8.",
-                    "Use a UTF-8 release manifest path.",
-                )
-            })?);
+            names.push(
+                str::from_utf8(path)
+                    .map_err(|_| {
+                        Error::new(
+                            "manifest.invalid_path",
+                            "The manifest path is not UTF-8.",
+                            "Use a UTF-8 release manifest path.",
+                        )
+                    })?
+                    .to_owned(),
+            );
         }
     }
+    Ok(names)
+}
+
+pub fn manifest_sources(
+    root: &Path,
+    head: &str,
+    formats: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, String>, Error> {
+    let names = manifest_paths(root, head, formats)?;
     let mut sources = BTreeMap::new();
     for chunk in names.chunks(128) {
-        for (name, file) in read_root_files(root, head, chunk)? {
+        let names: Vec<_> = chunk.iter().map(String::as_str).collect();
+        for (name, file) in read_root_files(root, head, &names)? {
             let text = match file {
                 RootFile::Regular(bytes) => String::from_utf8(bytes).ok(),
                 RootFile::NonRegular => None,

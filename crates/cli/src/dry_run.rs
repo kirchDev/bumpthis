@@ -31,6 +31,11 @@ pub(crate) struct Plan {
     steps: Vec<Step>,
     #[serde(rename = "versionTargets", skip_serializing_if = "Vec::is_empty")]
     version_targets: Vec<bumpthis_core::TargetVersion>,
+    #[serde(
+        rename = "skippedDependencyUpdates",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    skipped_dependency_updates: Vec<bumpthis_config::version_files::SkippedDependencyUpdate>,
 }
 
 impl Plan {
@@ -86,6 +91,16 @@ impl Plan {
             self.add(state, target.summary());
         }
         self.version_targets.extend_from_slice(targets);
+    }
+
+    pub fn skipped_dependency_updates(
+        &mut self,
+        entries: Vec<bumpthis_config::version_files::SkippedDependencyUpdate>,
+    ) {
+        for entry in &entries {
+            self.add(State::Done, entry.summary());
+        }
+        self.skipped_dependency_updates.extend(entries);
     }
 
     pub fn blocker(&self) -> Option<&str> {

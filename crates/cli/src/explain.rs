@@ -62,6 +62,9 @@ fn json_data(prediction: &Prediction) -> Value {
     if !prediction.dependency_paths.is_empty() {
         data["dependencyPaths"] = json!(prediction.dependency_paths);
     }
+    if !prediction.skipped_dependency_updates.is_empty() {
+        data["skippedDependencyUpdates"] = json!(prediction.skipped_dependency_updates);
+    }
     if !prediction.detection.is_empty() {
         data["detection"] = json!(prediction.detection);
     }
@@ -137,6 +140,9 @@ pub fn run(args: crate::notes::Args, json: bool) -> Result<(), Diagnostic> {
     }
     for path in &prediction.dependency_paths {
         println!("Dependency: {}", path.join(" -> "));
+    }
+    for entry in &prediction.skipped_dependency_updates {
+        println!("{}", entry.summary());
     }
     if let Some(reason) = prediction.candidate_reason() {
         println!("{reason}");

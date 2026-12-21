@@ -83,6 +83,119 @@ mod lifecycle {
     }
 
     #[test]
+    fn release_pr_skips_excluded_dependency_manifests_across_ecosystems() {
+        let repo = Repo::init(&["-b", "main"]);
+        let pattern = "templates/**/{Cargo.toml,package.json,pyproject.toml}";
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("[dependency-updates]\nexclude = ['{pattern}']\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(repo.0.join("templates/nested")).unwrap();
+        fs::create_dir(repo.0.join("consumer")).unwrap();
+        let manifests = [
+            (
+                "Cargo.toml",
+                "[package]\nname = 'widget'\nversion = '1.0.0'\n",
+                "[dependencies]\nwidget = \"^1.0.0\" # keep this comment\n",
+            ),
+            (
+                "package.json",
+                r#"{"name":"@scope/widget","version":"1.0.0"}"#,
+                "{\n  \"dependencies\" : { \"@scope/widget\" : \"^1.0.0\" }\n}\n",
+            ),
+            (
+                "pyproject.toml",
+                "[project]\nname = 'widget'\nversion = '1.0.0'\n",
+                "[project]\ndependencies = ['widget==1.0.0'] # keep this comment\n",
+            ),
+        ];
+        for (file, release, consumer) in manifests {
+            fs::write(repo.0.join(file), release).unwrap();
+            fs::write(repo.0.join("consumer").join(file), consumer).unwrap();
+            fs::write(repo.0.join("templates/nested").join(file), consumer).unwrap();
+        }
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("feat: update widget");
+
+        let path = mock_forge(&repo);
+        let plan = release_with(&repo, &path, &["--dry-run", "--json"]);
+        assert!(plan.status.success(), "{plan:?}");
+        let doc: Value = serde_json::from_slice(&plan.stdout).unwrap();
+        assert_eq!(
+            doc["data"]["skippedDependencyUpdates"],
+            json!(manifests.map(|(file, _, _)| json!({
+                "path": format!("templates/nested/{file}"),
+                "pattern": pattern
+            })))
+        );
+        let steps = doc["data"]["steps"].as_array().unwrap();
+        for (file, _, _) in manifests {
+            assert!(
+                steps
+                    .iter()
+                    .any(|step| step["action"] == format!("Edit consumer/{file}")),
+                "{doc}"
+            );
+            assert!(
+                steps.iter().any(|step| {
+                    step["action"].as_str().unwrap().starts_with(&format!(
+                        "Skip dependency rewrite in 'templates/nested/{file}'"
+                    ))
+                }),
+                "{doc}"
+            );
+        }
+
+        let out = release(&repo, &path);
+        assert!(out.status.success(), "{out:?}");
+        let head = "bumpthis/release/main";
+        for (file, _, consumer) in manifests {
+            let excluded = format!("templates/nested/{file}");
+            assert_eq!(
+                repo.git(&["rev-parse", &format!("HEAD:{excluded}")]),
+                repo.git(&["rev-parse", &format!("{head}:{excluded}")]),
+            );
+            assert_eq!(
+                repo.git(&["show", &format!("{head}:consumer/{file}")]),
+                consumer.replace("1.0.0", "1.1.0").trim_end()
+            );
+        }
+        merge_prepared(&repo, MergeMethod::Squash);
+        let out = publish_with(&repo, &path, "17", &["--dry-run"]);
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn release_pr_blocks_when_an_exclusion_matches_a_version_file_that_must_change() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "[dependency-updates]\nexclude = ['**/package.json']",
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "."]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        repo.commit("fix: update widget");
+        let before = repo.git(&["show-ref"]);
+
+        let out = release_with(&repo, &mock_forge(&repo), &["--json"]);
+        assert!(!out.status.success(), "{out:?}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["error"]["code"], "manifest.excluded_edit");
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("writes").exists());
+    }
+
+    #[test]
     fn github_release_only_rejects_publish_on_the_target_before_preparing() {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(repo.0.join("bumpthis.toml"), "[publish]\n").unwrap();

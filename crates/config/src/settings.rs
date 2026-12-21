@@ -145,6 +145,16 @@ impl ReleaseCommands {
     }
 }
 
+/// Settings for the automatic dependency-range rewrite.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct DependencyUpdates {
+    /// Repository-relative globs for manifests to skip during dependency-range rewrites.
+    #[cfg_attr(test, schemars(extend("items" = {"type":"string","minLength":1})))]
+    exclude: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub draft: bool,
@@ -172,6 +182,7 @@ pub struct Config {
     pub include_empty_commits: bool,
     pub bump_dependents: bool,
     pub include_dev_dependencies: bool,
+    pub dependency_update_exclusions: crate::version_files::DependencyUpdateExclusions,
     /// Components that advance together, keyed by group name.
     pub linked_groups: BTreeMap<String, Vec<String>>,
     /// Components that take the next version of one shared line when they release.
@@ -228,6 +239,7 @@ impl Default for Config {
             include_empty_commits: false,
             bump_dependents: false,
             include_dev_dependencies: false,
+            dependency_update_exclusions: Default::default(),
             linked_groups: BTreeMap::new(),
             version_families: BTreeMap::new(),
             latest_release: None,
@@ -432,6 +444,9 @@ pub(crate) struct Settings {
     /// Include development dependencies when determining dependents.
     #[serde(skip_serializing_if = "is_default")]
     include_dev_dependencies: bool,
+    /// Automatic dependency-range rewrite settings.
+    #[serde(skip_serializing_if = "is_default")]
+    dependency_updates: DependencyUpdates,
     /// Map branch patterns to the version ranges they maintain.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(test, schemars(extend(
@@ -634,6 +649,13 @@ impl Settings {
             linked_groups: config.linked_groups.clone(),
             version_families: config.version_families.clone(),
             latest_release: config.latest_release.clone(),
+            dependency_updates: DependencyUpdates {
+                exclude: config
+                    .dependency_update_exclusions
+                    .patterns()
+                    .map(str::to_owned)
+                    .collect(),
+            },
             version_files: config.version_files.clone(),
             version_targets: config.version_targets.clone(),
             changelog: config.changelog.clone(),
@@ -787,6 +809,10 @@ impl Settings {
             include_empty_commits: self.include_empty_commits,
             bump_dependents: self.bump_dependents,
             include_dev_dependencies: self.include_dev_dependencies,
+            dependency_update_exclusions:
+                crate::version_files::DependencyUpdateExclusions::compile(
+                    &self.dependency_updates.exclude,
+                )?,
             lint_type_policy: self.lint_type_policy,
             ..Config::default()
         };

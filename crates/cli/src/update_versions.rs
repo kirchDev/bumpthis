@@ -103,6 +103,8 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         .filter_map(|path| path.rsplit('/').next())
         .collect();
     let mut sources = manifest_sources(&root, &head, &formats)?;
+    let exclusions = &config.dependency_update_exclusions;
+    let skipped = exclusions.skipped(sources.keys());
     let mut manifests = crate::version_targets::ManifestVersions::default();
     for (path, version) in &versions {
         let target = bumpthis_config::version_targets::manifest_target_at(&root, &head, path)?;
@@ -121,6 +123,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         Some(&args.workspace_owner),
         &BTreeMap::new(),
         &manifests.python,
+        exclusions,
     )?;
     bumpthis_config::version_files::plan_version_files(
         &root,
@@ -140,6 +143,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
             &mut edits,
         )?;
     }
+    exclusions.check_edits(edits.keys())?;
     bumpthis_config::version_files::plan_lockfiles(
         &root,
         &head,
@@ -158,10 +162,16 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         if !details.is_empty() {
             data["versionTargets"] = serde_json::json!(details);
         }
+        if !skipped.is_empty() {
+            data["skippedDependencyUpdates"] = serde_json::json!(skipped);
+        }
         crate::output::success("update-versions", data);
     } else {
         for target in &details {
             println!("{}", target.summary());
+        }
+        for entry in &skipped {
+            println!("{}", entry.summary());
         }
         let action = if args.dry_run {
             "Would stage"
