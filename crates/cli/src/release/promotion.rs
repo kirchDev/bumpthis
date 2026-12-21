@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 pub(crate) struct Promotion {
     command_paths: Vec<String>,
+    dependency_update_exclusions: bumpthis_config::version_files::DependencyUpdateExclusions,
     pub versions: crate::release_commands::Versions,
     pub api_checks: BTreeMap<String, String>,
     pub signoff: Option<String>,
@@ -111,6 +112,7 @@ pub(crate) fn plan(
         &versions,
         notes,
         owners,
+        preview.as_deref_mut(),
     )?;
     if client.bitbucket_cloud().is_some() {
         if let Some(plan) = preview {
@@ -127,6 +129,7 @@ pub(crate) fn plan(
             .before_commit
             .map(|c| c.paths)
             .unwrap_or_default(),
+        dependency_update_exclusions: config.dependency_update_exclusions,
         versions: versions
             .into_iter()
             .map(|(name, version)| (name, version.to_string()))
@@ -161,6 +164,9 @@ pub(super) fn verify(
             .map(String::as_str)
             .collect::<Vec<_>>();
         let generated = bumpthis_git::read_root_files(repo.path(), repo.commit.as_str(), &paths)?;
+        promotion
+            .dependency_update_exclusions
+            .check_edits(generated.keys())?;
         for (path, file) in generated {
             let bumpthis_git::RootFile::Regular(bytes) = file else {
                 return Err(invalid(format!(

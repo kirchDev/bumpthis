@@ -416,6 +416,7 @@ pub(crate) fn reconcile(
         };
         commands.instructions.direct = direct;
         let before_commit = config.release_commands.before_commit.clone();
+        let exclusions = config.dependency_update_exclusions.clone();
         if let Some(command) = &before_commit {
             crate::release_commands::check_paths(command, plan::destinations(&config)?.values())?;
         }
@@ -482,7 +483,14 @@ pub(crate) fn reconcile(
             }
             let signoff = plan.config.signoff.clone();
             (
-                plan::edits(&snapshot, plan, &date, &args.workspace_owner, &summaries)?,
+                plan::edits(
+                    &snapshot,
+                    plan,
+                    &date,
+                    &args.workspace_owner,
+                    &summaries,
+                    preview.as_deref_mut(),
+                )?,
                 versions,
                 signoff,
             )
@@ -497,6 +505,7 @@ pub(crate) fn reconcile(
                 &versions,
                 preview.is_some(),
             )?;
+            exclusions.check_edits(edits.keys())?;
         }
         if direct {
             if edits.is_empty() {

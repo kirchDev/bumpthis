@@ -96,7 +96,7 @@ fn merged() -> (Repo, std::ffi::OsString, serde_json::Value) {
         "head": {"ref":managed, "sha":head, "repo":{"full_name":"org/repo"}},
         "base": {"ref":"main","repo":{"full_name":"org/repo"}}
     });
-    forge::executable(&repo, "curl", include_str!("fixtures/release-curl.py"));
+    forge::release_api(&repo);
     fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
     (repo, path, pull)
 }

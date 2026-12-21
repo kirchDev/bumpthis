@@ -1,7 +1,5 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 
-# The checks come from this repo's own `check` script in package.json — adding
-# one there is enough, no workflow change needed.
 name: CI
 
 on:
@@ -26,11 +24,13 @@ permissions:
 
 jobs:
   check:
-    name: CI
+    name: Checks
     if: github.event_name == 'pull_request'
     cache-mode: read
     uses: kirchDev/workflows/.github/workflows/_ci-check.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
     with:
+      gate: false
+      gate-script: check:release
       remote-source-cache-command: bash scripts/ci-rust-cache.sh
 
   detect:
@@ -53,6 +53,8 @@ jobs:
           - '.github/workflows/ci.yml'
           - '.github/workflows/build-cli-windows.yml'
           - 'scripts/ci-rust-cache.sh'
+          - 'scripts/ci-cli-tests.mjs'
+          - 'scripts/ci-source-times.mjs'
           - 'skills/bumpthis/SKILL.md'
           - 'integrations/**'
           - 'examples/gitlab/.gitlab-ci.yml'
@@ -69,13 +71,15 @@ jobs:
     cache-mode: read
     uses: ./.github/workflows/build-cli-windows.yml
     with:
-      cache-rust: true
+      ci: true
 
   check-cache:
-    name: CI Cache
+    name: Checks Cache
     if: github.event_name == 'push'
     uses: kirchDev/workflows/.github/workflows/_ci-check.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
     with:
+      gate: false
+      gate-script: check:release
       remote-source-cache-command: bash scripts/ci-rust-cache.sh
 
   windows-cache:
@@ -83,4 +87,32 @@ jobs:
     if: github.event_name == 'push'
     uses: ./.github/workflows/build-cli-windows.yml
     with:
-      cache-rust: true
+      ci: true
+
+  workspace:
+    name: Workspace
+    if: github.event_name == 'pull_request'
+    cache-mode: read
+    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
+    with:
+      coverage-artifact: ''
+
+  workspace-cache:
+    name: Workspace Cache
+    if: github.event_name == 'push'
+    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
+    with:
+      coverage-artifact: ''
+
+  gate:
+    name: CI / Gate
+    needs: [check, workspace, check-cache, workspace-cache]
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require both Linux workflows for this event
+        env:
+          CHECKS: ${{ github.event_name == 'push' && needs.check-cache.result || needs.check.result }}
+          WORKSPACE: ${{ github.event_name == 'push' && needs.workspace-cache.result || needs.workspace.result }}
+        run: test "$CHECKS" = success && test "$WORKSPACE" = success

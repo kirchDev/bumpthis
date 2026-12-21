@@ -99,10 +99,19 @@ pub fn predict_with_config(
     }
     prediction.check_line(line.as_ref())?;
     if command == "explain" {
+        let name = component.map_or(".", |c| c.name.as_str());
+        if let Some(target) = &prediction.state.target
+            && prediction.version_text().is_some()
+        {
+            prediction.skipped_dependency_updates = preview
+                .config
+                .dependency_update_exclusions
+                .explain(&args.path, &target.id, &preview.config, name)?;
+        }
         prediction.version_targets = crate::version_targets::assess_prediction(
             &args.path,
             &preview.config,
-            component.map_or(".", |c| c.name.as_str()),
+            name,
             &prediction,
         )?;
     }
@@ -372,6 +381,7 @@ pub struct Prediction {
     pub updated_dependencies: Vec<(String, String)>,
     pub detection: Vec<String>,
     pub version_targets: Vec<bumpthis_core::TargetVersion>,
+    pub skipped_dependency_updates: Vec<bumpthis_config::version_files::SkippedDependencyUpdate>,
     pub state: ReleaseState,
     /// The version the bump applies to: the component's last release, or the
     /// highest release in its version family.
@@ -645,6 +655,7 @@ impl Prediction {
             updated_dependencies: Vec::new(),
             detection: Vec::new(),
             version_targets: Vec::new(),
+            skipped_dependency_updates: Vec::new(),
             state,
             baseline,
             bump,

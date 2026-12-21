@@ -22,6 +22,40 @@ pub fn executable(repo: &Repo, name: &str, body: &str) {
     script::write(&path, body);
 }
 
+// A workspace release alone makes hundreds of sequential API calls. Keep one
+// interpreter per repository, with fresh script globals and streams per call.
+pub fn release_api(repo: &Repo) {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    if repo.1.get().is_some() {
+        return;
+    }
+    let bin = repo.0.join("bin");
+    fs::write(
+        bin.join("forge-curl"),
+        include_str!("../fixtures/release-curl.py"),
+    )
+    .unwrap();
+    let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .args(["-c", include_str!("../fixtures/forge-worker.py")])
+        .current_dir(&repo.0)
+        .env("PYTHONUTF8", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = child.stdout.take().unwrap();
+    repo.1.set(child).unwrap();
+    let address = BufReader::new(output)
+        .lines()
+        .next()
+        .expect("forge worker failed to start")
+        .unwrap();
+    fs::write(bin.join("curl.ipc"), address).unwrap();
+    install_launcher(&bin.join("curl"));
+}
+
 fn install_launcher(script: &std::path::Path) {
     use std::{process::Command, sync::OnceLock};
     static LAUNCHER: OnceLock<std::path::PathBuf> = OnceLock::new();

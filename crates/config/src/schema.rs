@@ -138,6 +138,19 @@ fn schema_and_loader_agree_on_configuration_structure() {
     for (valid, config) in [
         (
             true,
+            json!({"dependency-updates": {"exclude": ["templates/**/package.json"]}}),
+        ),
+        (
+            false,
+            json!({"dependency-updates": {"exclude": "templates/**/package.json"}}),
+        ),
+        (false, json!({"dependency-updates": {"exclude": [""]}})),
+        (
+            false,
+            json!({"dependency-updates": {"excludes": ["Cargo.toml"]}}),
+        ),
+        (
+            true,
             json!({"$schema": "offline", "type-bumps": {"docs": "minor"}, "components": {"api": {"changelog-authors": true}}}),
         ),
         (

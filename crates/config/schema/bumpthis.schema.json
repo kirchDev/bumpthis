@@ -401,6 +401,22 @@
       },
       "type": "object"
     },
+    "DependencyUpdates": {
+      "additionalProperties": false,
+      "description": "Settings for the automatic dependency-range rewrite.",
+      "properties": {
+        "exclude": {
+          "default": [],
+          "description": "Repository-relative globs for manifests to skip during dependency-range rewrites.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Download": {
       "additionalProperties": false,
       "properties": {
@@ -861,6 +877,14 @@
         "pattern": "\\S"
       },
       "type": "object"
+    },
+    "dependency-updates": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/DependencyUpdates"
+        }
+      ],
+      "description": "Automatic dependency-range rewrite settings."
     },
     "draft": {
       "description": "Create draft releases.",

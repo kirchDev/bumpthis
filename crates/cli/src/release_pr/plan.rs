@@ -357,6 +357,7 @@ pub(super) fn edits(
     date: &str,
     owners: &[String],
     summaries: &super::summaries::Summaries,
+    preview: Option<&mut crate::dry_run::Plan>,
 ) -> Result<(bumpthis_forge::ReleaseEdits, Vec<String>), Diagnostic> {
     let root = snapshot.path();
     let target = snapshot.target.as_str();
@@ -411,7 +412,15 @@ pub(super) fn edits(
         pull_notes.push(pull_section(&config, &name, &section));
         notes.entry(path).or_default().push(section);
     }
-    let edits = release_edits(root, target, &config, &versions, notes, Some(owners))?;
+    let edits = release_edits(
+        root,
+        target,
+        &config,
+        &versions,
+        notes,
+        Some(owners),
+        preview,
+    )?;
     Ok((edits, pull_notes))
 }
 
@@ -569,8 +578,13 @@ pub(crate) fn release_edits(
     component_versions: &BTreeMap<String, ReleaseVersion>,
     notes: BTreeMap<&str, Vec<String>>,
     owners: Option<&[String]>,
+    preview: Option<&mut crate::dry_run::Plan>,
 ) -> Result<bumpthis_forge::ReleaseEdits, Diagnostic> {
-    let (sources, mut edits) = version_edits(
+    let VersionEdits {
+        sources,
+        mut edits,
+        skipped,
+    } = version_edits(
         root,
         target,
         config,
@@ -578,6 +592,9 @@ pub(crate) fn release_edits(
         owners,
         &BTreeMap::new(),
     )?;
+    if let Some(plan) = preview {
+        plan.skipped_dependency_updates(skipped);
+    }
     for (path, sections) in notes {
         if sources.contains_key(path) || edits.contains_key(path) {
             return Err(invalid(format!(
@@ -649,10 +666,20 @@ pub(crate) fn release_edits(
             )));
         }
     }
+    config
+        .dependency_update_exclusions
+        .check_edits(edits.keys())?;
     Ok(edits)
 }
 
 type Files = BTreeMap<String, String>;
+
+#[derive(Default)]
+pub(crate) struct VersionEdits {
+    pub sources: Files,
+    pub edits: Files,
+    pub skipped: Vec<version_files::SkippedDependencyUpdate>,
+}
 
 pub(crate) fn version_edits(
     root: &Path,
@@ -661,9 +688,9 @@ pub(crate) fn version_edits(
     component_versions: &BTreeMap<String, ReleaseVersion>,
     owners: Option<&[String]>,
     published_npm: &BTreeMap<std::path::PathBuf, ReleaseVersion>,
-) -> Result<(Files, Files), Diagnostic> {
+) -> Result<VersionEdits, Diagnostic> {
     if component_versions.is_empty() {
-        return Ok((BTreeMap::new(), BTreeMap::new()));
+        return Ok(VersionEdits::default());
     }
     let targets =
         crate::version_targets::assess_all(root, target, config, component_versions, true)?;
@@ -687,12 +714,15 @@ pub(crate) fn version_edits(
         .filter_map(|path| path.rsplit('/').next())
         .collect();
     let mut sources = manifest_sources(root, target, &formats)?;
+    let exclusions = &config.dependency_update_exclusions;
+    let skipped = exclusions.skipped(sources.keys());
     let mut edits = version_files::plan_target_versions(
         &sources,
         &manifests.versions,
         owners,
         published_npm,
         &manifests.python,
+        exclusions,
     )?;
     version_files::plan_release_version_files(
         root,
@@ -703,6 +733,11 @@ pub(crate) fn version_edits(
         &mut sources,
         &mut edits,
     )?;
+    exclusions.check_edits(edits.keys())?;
     version_files::plan_lockfiles(root, target, &manifests.versions, &mut sources, &mut edits)?;
-    Ok((sources, edits))
+    Ok(VersionEdits {
+        sources,
+        edits,
+        skipped,
+    })
 }
