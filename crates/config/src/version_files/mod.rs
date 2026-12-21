@@ -10,6 +10,8 @@ pub(crate) use graph::{dependency_graph, dependency_manifest_paths, explicit_wor
 pub use lockfiles::plan_lockfiles;
 mod compat;
 mod ecosystems;
+mod exclusions;
+pub use exclusions::{DependencyUpdateExclusions, SkippedDependencyUpdate};
 pub(crate) mod markers;
 mod plugin;
 pub(crate) mod presets;
@@ -236,7 +238,7 @@ impl<'s> Document<'s> {
         path: &str,
         edit: &mut Editor,
         version: Option<&ReleaseVersion>,
-        versions: &Versions,
+        versions: Option<&Versions>,
         shared: Option<&ReleaseVersion>,
         rendered: Option<&str>,
     ) -> Result<()> {
@@ -256,14 +258,20 @@ impl<'s> Document<'s> {
                         new.as_str(),
                     )?;
                 }
-                cargo::dependencies(path, t, versions, edit)
+                if let Some(versions) = versions {
+                    cargo::dependencies(path, t, versions, edit)?;
+                }
+                Ok(())
             }
             Self::Python(t) => {
                 if let Some(new) = version {
                     python::check_static(t)?;
                     toml_version(edit, t, "project", rendered.unwrap_or(new.as_str()))?;
                 }
-                python::dependencies(t, versions, edit)
+                if let Some(versions) = versions {
+                    python::dependencies(t, versions, edit)?;
+                }
+                Ok(())
             }
         }
     }
@@ -343,6 +351,7 @@ pub fn plan_versions_with_published_npm(
         workspace_owners,
         published_npm,
         &BTreeMap::new(),
+        &DependencyUpdateExclusions::default(),
     )
 }
 
@@ -352,6 +361,7 @@ pub fn plan_target_versions(
     workspace_owners: Option<&[String]>,
     published_npm: &BTreeMap<std::path::PathBuf, ReleaseVersion>,
     python_versions: &BTreeMap<String, String>,
+    exclusions: &DependencyUpdateExclusions,
 ) -> std::result::Result<BTreeMap<String, String>, Diagnostic> {
     let mut groups = BTreeMap::<_, Versions>::new();
     for (path, version) in targets {
@@ -418,7 +428,10 @@ pub fn plan_target_versions(
             path,
             &mut edit,
             targets.get(path),
-            &groups[filename],
+            exclusions
+                .matching(path)
+                .is_none()
+                .then_some(&groups[filename]),
             shared.get(path.as_str()).copied(),
             python_versions.get(path).map(String::as_str),
         )

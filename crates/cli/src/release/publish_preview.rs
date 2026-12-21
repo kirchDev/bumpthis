@@ -1,7 +1,10 @@
 use super::registry;
 use crate::{
     prediction::{BuildArgs, component_predictions},
-    release_pr::{forge_error, plan::version_edits},
+    release_pr::{
+        forge_error,
+        plan::{VersionEdits, version_edits},
+    },
 };
 use bumpthis_config::version_files;
 use bumpthis_core::{BuildChannel, Diagnostic, ReleaseVersion, UtcDate};
@@ -92,7 +95,11 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         ));
     }
     let root = checkout.path();
-    let (sources, edits) = version_edits(root, head, &config, &versions, None, &published_npm)?;
+    let VersionEdits {
+        sources,
+        edits,
+        skipped,
+    } = version_edits(root, head, &config, &versions, None, &published_npm)?;
     let packages = registry::plan(root, head, head, &config, pending, &sources)?;
     if !packages.is_empty() {
         checkout.prepare(&edits).map_err(forge_error)?;
@@ -108,12 +115,18 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         if !targets.is_empty() {
             data["versionTargets"] = serde_json::json!(targets);
         }
+        if !skipped.is_empty() {
+            data["skippedDependencyUpdates"] = serde_json::json!(skipped);
+        }
         crate::output::success("publish-preview", data);
     } else if versions.is_empty() {
         println!("No release pending.");
     } else {
         for target in &targets {
             println!("{}", target.summary());
+        }
+        for entry in &skipped {
+            println!("{}", entry.summary());
         }
         for (name, version) in versions {
             println!("{name} {version}");

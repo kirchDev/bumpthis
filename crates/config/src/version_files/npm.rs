@@ -114,7 +114,7 @@ impl Package<'_> {
         path: &str,
         edit: &mut Editor,
         new: Option<&ReleaseVersion>,
-        versions: &Versions,
+        versions: Option<&Versions>,
     ) -> Result<()> {
         if let Some(new) = new {
             let (span, old) = text(
@@ -128,6 +128,9 @@ impl Package<'_> {
             }
             edit.replace(span, &old, 0..old.len(), new.as_str())?;
         }
+        let Some(versions) = versions else {
+            return Ok(());
+        };
         let preview = versions
             .values()
             .any(|target| target.version.preview_channel().is_some());

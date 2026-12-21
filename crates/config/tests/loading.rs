@@ -60,6 +60,65 @@ fn missing_file_uses_defaults() {
 }
 
 #[test]
+fn dependency_update_exclusions_match_repository_relative_globs_in_native_formats() {
+    let repo = Repository::new();
+    for (name, config) in [
+        (
+            "bumpthis.toml",
+            "[dependency-updates]\nexclude = ['starters/*/package.json', '**/examples/{Cargo.toml,pyproject.toml}']",
+        ),
+        (
+            "bumpthis.yaml",
+            "dependency-updates:\n  exclude: ['starters/*/package.json', '**/examples/{Cargo.toml,pyproject.toml}']",
+        ),
+        (
+            "bumpthis.json",
+            r#"{"dependency-updates":{"exclude":["starters/*/package.json","**/examples/{Cargo.toml,pyproject.toml}"]}}"#,
+        ),
+    ] {
+        let path = repo.0.join(name);
+        fs::write(&path, config).unwrap();
+        let exclusions = bumpthis_config::load_preview(&repo.0)
+            .unwrap()
+            .config
+            .dependency_update_exclusions;
+        assert_eq!(
+            exclusions.matching("starters/default/package.json"),
+            Some("starters/*/package.json")
+        );
+        assert_eq!(exclusions.matching("starters/a/b/package.json"), None);
+        assert_eq!(
+            exclusions.matching("other/starters/default/package.json"),
+            None
+        );
+        for path in ["examples/Cargo.toml", "docs/nested/examples/pyproject.toml"] {
+            assert!(exclusions.matching(path).is_some(), "{path}");
+        }
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn invalid_dependency_update_exclusion_reports_the_setting_and_glob() {
+    let repo = Repository::new();
+    for pattern in ["starters/[abc/package.json", "/package.json", ""] {
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!("[dependency-updates]\nexclude = ['{pattern}']"),
+        )
+        .unwrap();
+        let error = bumpthis_config::load_preview(&repo.0).unwrap_err();
+        assert_eq!(error.code, "config.invalid_setting");
+        assert!(
+            error.message.contains("dependency-updates.exclude")
+                && error.message.contains(&format!("{pattern:?}")),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("bumpthis.toml"), "{error:?}");
+    }
+}
+
+#[test]
 fn calendar_patterns_inherit_by_scheme_and_compare_effective_defaults() {
     let repo = Repository::new();
     let path = repo.0.join("bumpthis.toml");
