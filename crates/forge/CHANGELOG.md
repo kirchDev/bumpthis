@@ -1,3 +1,9 @@
+# 0.9.0 (2026-12-21)
+
+## Dependencies
+
+- update bumpthis-git to 0.9.0
+
 # 0.8.0 (2026-12-17)
 
 ## Dependencies

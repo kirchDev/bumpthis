@@ -1,3 +1,13 @@
+# 0.9.0 (2026-12-21)
+
+## Features
+
+- exclude manifests from dependency range rewrites (#307, [2408f66](https://github.com/kirchdev/bumpthis/commit/2408f662e98279511266f0bf3e652b91de4996f1))
+
+## Performance
+
+- **ci:** parallelize release tests and reuse unchanged Rust builds (#299, [db36844](https://github.com/kirchdev/bumpthis/commit/db36844f63a11645841176851f077d862f7ddafc))
+
 # 0.8.0 (2026-12-17)
 
 ## Features
