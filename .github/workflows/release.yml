@@ -59,6 +59,10 @@ jobs:
     needs: [identify, cli]
     if: needs.identify.outputs.pr == ''
     concurrency: bumpthis-prepare-main
+    # Holds the Release App key and admits only `main`.
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -71,22 +75,12 @@ jobs:
           name: release-cli
           path: target/release
       - run: chmod +x target/release/bumpthis
-      - name: Fetch the Release App key
-        id: key
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          cloud_region: eu
-          # Keep the key out of the environment of the following steps.
-          set_env: false
-          secrets: |
-            3a3459f0-c986-4ff3-a36b-b4550012d41e > RELEASE_APP_PEM
       - name: Mint a Release App token for this repository
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: Iv23li3hNqtsZ8fDlwqH
-          private-key: ${{ steps.key.outputs.RELEASE_APP_PEM }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
       - uses: ./
@@ -136,22 +130,12 @@ jobs:
             ${{ runner.temp }}/release-inputs/bumpthis-*-apple-darwin.tar.gz
             ${{ runner.temp }}/release-inputs/bumpthis-*-unknown-linux-musl.tar.gz
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Fetch the Release App key
-        id: key
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          cloud_region: eu
-          # Keep the key out of the environment of the following steps.
-          set_env: false
-          secrets: |
-            3a3459f0-c986-4ff3-a36b-b4550012d41e > RELEASE_APP_PEM
       - name: Mint a Release App token for this repository
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: Iv23li3hNqtsZ8fDlwqH
-          private-key: ${{ steps.key.outputs.RELEASE_APP_PEM }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: read
       - uses: ./
@@ -238,23 +222,13 @@ jobs:
         run: |
           cargo run --locked --package bumpthis --example homebrew > "$RUNNER_TEMP/formula.json"
           if [ -s "$RUNNER_TEMP/formula.json" ]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
-      - name: Fetch the Release App key
-        if: steps.formula.outputs.changed == 'true'
-        id: key
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          cloud_region: eu
-          set_env: false
-          secrets: |
-            3a3459f0-c986-4ff3-a36b-b4550012d41e > RELEASE_APP_PEM
       - name: Mint a Release App token for the tap
         if: steps.formula.outputs.changed == 'true'
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: Iv23li3hNqtsZ8fDlwqH
-          private-key: ${{ steps.key.outputs.RELEASE_APP_PEM }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: kirchDev
           repositories: homebrew-tap
           permission-contents: write
@@ -270,5 +244,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/site.yml
+    # Both come from the `production` environment of the called job, which GitHub
+    # fills in only for names the caller passes.
     secrets:
-      BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

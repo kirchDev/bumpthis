@@ -16,10 +16,6 @@ on:
         description: GitHub App client ID
         type: string
         default: Iv23li3hNqtsZ8fDlwqH
-      bitwarden-secret-id:
-        description: Bitwarden Secrets Manager ID for the App private key
-        type: string
-        default: 3a3459f0-c986-4ff3-a36b-b4550012d41e
       github-app-signing:
         description: Release App bot identity in USER_ID+APP_SLUG form
         type: string
@@ -30,10 +26,7 @@ on:
         default: ''
     secrets:
       RELEASE_APP_PRIVATE_KEY:
-        description: Release App PEM key from the caller or the environment, preferred when provided
-        required: false
-      BWS_ACCESS_TOKEN:
-        description: Bitwarden Secrets Manager token used when no PEM is provided
+        description: Release App PEM key from the caller or the environment
         required: false
     outputs:
       release-created:
@@ -53,7 +46,8 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    # A caller cannot pass an environment's secrets, so the job has to run in it.
+    # An environment secret reaches only a job that runs in the environment, and
+    # only if the caller passes it by name.
     # An empty name means no environment.
     environment:
       name: ${{ inputs.environment }}
@@ -83,37 +77,21 @@ jobs:
         with:
           operation: install
           cli-tag: ${{ inputs.cli-tag }}
-      - name: Select the Release App key source
-        id: credentials
+      - name: Check the Release App key
         shell: bash
         env:
           RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          BWS_ACCESS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN }}
-          BWS_SECRET_ID: ${{ inputs.bitwarden-secret-id }}
         run: |
-          if [[ -n "$RELEASE_APP_PRIVATE_KEY" ]]; then
-            echo 'bitwarden=false' >> "$GITHUB_OUTPUT"
-          elif [[ -n "$BWS_ACCESS_TOKEN" && "$BWS_SECRET_ID" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]; then
-            echo 'bitwarden=true' >> "$GITHUB_OUTPUT"
-          else
-            echo '::error::Pass a Release App PEM or a Bitwarden token and valid secret ID.'
+          if [[ -z "$RELEASE_APP_PRIVATE_KEY" ]]; then
+            echo '::error::Pass the Release App PEM as RELEASE_APP_PRIVATE_KEY.'
             exit 1
           fi
-      - name: Fetch the Release App key from Bitwarden
-        if: steps.credentials.outputs.bitwarden == 'true'
-        id: key
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          cloud_region: eu
-          set_env: false
-          secrets: ${{ inputs.bitwarden-secret-id }} > RELEASE_APP_PEM
       - name: Mint a Release App token for this repository
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ inputs.release-app-client-id }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY || steps.key.outputs.RELEASE_APP_PEM }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: ${{ steps.identify.outputs.pr == '' && 'write' || 'read' }}
       - name: Prepare or publish the release
