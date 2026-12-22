@@ -24,9 +24,13 @@ on:
         description: Release App bot identity in USER_ID+APP_SLUG form
         type: string
         default: 287319172+kirchdev-release
+      environment:
+        description: Environment of the calling repository that holds RELEASE_APP_PRIVATE_KEY; empty runs without one
+        type: string
+        default: ''
     secrets:
       RELEASE_APP_PRIVATE_KEY:
-        description: Release App PEM key, preferred when provided
+        description: Release App PEM key from the caller or the environment, preferred when provided
         required: false
       BWS_ACCESS_TOKEN:
         description: Bitwarden Secrets Manager token used when no PEM is provided
@@ -49,6 +53,11 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    # A caller cannot pass an environment's secrets, so the job has to run in it.
+    # An empty name means no environment.
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
     concurrency:
       group: bumpthis-reusable-release-${{ github.repository }}-${{ github.ref }}
       queue: max
