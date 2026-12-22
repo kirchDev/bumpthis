@@ -53,7 +53,8 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    # A caller cannot pass an environment's secrets, so the job has to run in it.
+    # An environment secret reaches only a job that runs in the environment, and
+    # only if the caller passes it by name.
     # An empty name means no environment.
     environment:
       name: ${{ inputs.environment }}
