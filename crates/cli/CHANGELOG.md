@@ -1,3 +1,9 @@
+# 0.10.0 (2026-12-22)
+
+## Features
+
+- **release:** run the reusable release in an environment the caller names (#311, [91aedb3](https://github.com/kirchdev/bumpthis/commit/91aedb3027563f229616b2eba299e0707b541119))
+
 # 0.9.0 (2026-12-21)
 
 ## Features
