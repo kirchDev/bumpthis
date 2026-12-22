@@ -28,6 +28,30 @@ fn reusable_release(repo: &Repo, operation: &str) -> Command {
 }
 
 #[test]
+fn reusable_release_uses_an_environment_only_when_the_caller_names_one() {
+    let workflow: yaml_serde::Value = yaml_serde::from_str(include_str!(
+        "../../../.github/workflows/reusable-release.yml"
+    ))
+    .unwrap();
+    let call = &workflow["on"]["workflow_call"];
+    let input = &call["inputs"]["environment"];
+
+    assert_ne!(input["required"].as_bool(), Some(true));
+    assert_eq!(input["default"].as_str(), Some(""));
+    assert_eq!(
+        call["secrets"]["RELEASE_APP_PRIVATE_KEY"]["required"].as_bool(),
+        Some(false),
+        "the environment may hold the key, so the caller need not pass it"
+    );
+    let environment = &workflow["jobs"]["release"]["environment"];
+    assert_eq!(
+        environment["name"].as_str(),
+        Some("${{ inputs.environment }}")
+    );
+    assert_eq!(environment["deployment"].as_bool(), Some(false));
+}
+
+#[test]
 fn reusable_release_finds_the_managed_merge_at_the_pushed_commit() {
     let repo = Repo::new();
     support::executable::write(
