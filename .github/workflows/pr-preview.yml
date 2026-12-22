@@ -47,6 +47,11 @@ jobs:
   publish:
     needs: calculate
     if: needs.calculate.outputs.report != ''
+    # Holds the Release App key and nothing else. `pull_request_target` runs on the
+    # default branch, the only one this environment admits.
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -56,22 +61,12 @@ jobs:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
 
-      - name: Fetch the Release App key
-        id: key
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          cloud_region: eu
-          set_env: false
-          secrets: |
-            3a3459f0-c986-4ff3-a36b-b4550012d41e > RELEASE_APP_PEM
-
       - name: Mint a Release App token for this repository
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: Iv23li3hNqtsZ8fDlwqH
-          private-key: ${{ steps.key.outputs.RELEASE_APP_PEM }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-checks: write
           permission-pull-requests: read
 
