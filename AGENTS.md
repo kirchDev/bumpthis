@@ -6,7 +6,7 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 
 | Command          | Note                                                                                                                                                                                         |
 | :--------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`     | **The gate**, and what CI runs: `oxlint`, `oxfmt`, `tsc`, the permission-policy parity and comparison note checks, then `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and the WASM playground build with its test. |
+| `pnpm check`     | **The gate**, and what CI runs: `oxlint`, `oxfmt`, `tsc`, the permission-policy parity and comparison note checks, then `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, the WASM playground build with its test and the distribution package check. |
 | `pnpm check:fix` | Fixes lint and format, Rust included. `pnpm format` only checks.                                                                                                                             |
 
 ## Rust workspace
