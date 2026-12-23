@@ -14,6 +14,18 @@ allowBuilds:
   workerd: true
 
 overrides:
-  # GHSA-px8p-9vwx-vf98: satori pins fflate 0.7.3, the fix is 0.7.5. Remove this
-  # once `pnpm why fflate` resolves 0.7.5 or later without it.
-  fflate: ^0.7.5
+  # Security fixes outside the parents' declared ranges. Keep the selectors
+  # narrow and remove each override once its parent accepts a patched release.
+  # GHSA-px8p-9vwx-vf98: satori and its opentype.js pin fflate 0.7.3.
+  'satori>fflate': 0.8.4
+  '@shuding/opentype.js>fflate': 0.8.4
+  # tar 7 gets no more fixes. node-pre-gyp calls tar only in its install and
+  # package commands, and tar 8 breaks the streaming extract of install. Nothing
+  # here runs them: @vercel/nft only loads node-pre-gyp's path helpers.
+  '@mapbox/node-pre-gyp>tar': 8.1.10
+  # engine.io-client (socket.io-client under @nuxt/content's preview mode)
+  # declares ~8.21.0. The fix is in the same 8.x line.
+  'engine.io-client>ws': 8.23.1
+  # minimatch 10 has no fix. readdir-glob only constructs `Minimatch` and calls
+  # `match()`, which 11 still accepts.
+  'readdir-glob>minimatch': 11.0.10

@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@internationalized/date": "3.12.4",
-    "@kirchdev/duxt": "0.27.0",
+    "@kirchdev/duxt": "0.28.0",
     "nuxt": "^4.7.1",
     "reka-ui": "2.12.0",
     "vue-sonner": "2.1.0"
@@ -33,5 +33,5 @@
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.30.1"
 }
