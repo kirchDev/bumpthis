@@ -3,7 +3,7 @@
 pub mod changelog;
 pub mod changesets;
 mod discovery;
-pub use discovery::npm_project_dir;
+pub use discovery::{NpmProject, npm_project};
 pub mod commit_rules;
 mod foreign;
 pub mod init;
@@ -22,7 +22,7 @@ use bumpthis_core::{Diagnostic, Location};
 use bumpthis_git::{RootFile, head_commit, read_root_files, worktree_root};
 use settings::Settings;
 pub use settings::{
-    Component, Config, LintTypePolicy, NotificationService, Registry, ReleaseCommand,
+    Component, Config, LintTypePolicy, NotificationService, NpmPack, Registry, ReleaseCommand,
     ReleaseCommands, Updater, Verification, VersionFile,
 };
 

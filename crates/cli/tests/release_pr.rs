@@ -1522,7 +1522,7 @@ release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("bumpthis.toml"),
-            "api-minimum = true\nrelease-commands.before-commit = { argv = ['record-version'] }",
+            "api-minimum = true\npublish.'.' = 'crates-io'\nrelease-commands.before-commit = { argv = ['record-version'] }\nrelease-commands.before-publication = { argv = ['prepare-packages'] }\nrelease-commands.after-publication = { argv = ['announce-release'] }",
         )
         .unwrap();
         fs::write(
@@ -1551,6 +1551,7 @@ release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
             "{plan}"
         );
         assert!(plan.contains("record-version"));
+        assert!(!plan.contains("prepare-packages"), "{plan}");
         assert!(!plan.contains("No release pending"));
         let direct = release_with(&repo, &path, &["--direct", "--dry-run"]);
         assert!(direct.status.success(), "{direct:?}");
@@ -1560,6 +1561,9 @@ release-commands.before-commit = { argv = ["false"], paths = ["docs/web.md"] }
             "{report}"
         );
         assert!(!report.contains("pull request"), "{report}");
+        let commands = ["record-version", "prepare-packages", "announce-release"]
+            .map(|name| report.find(name).unwrap());
+        assert!(commands.is_sorted(), "{report}");
         assert!(!repo.0.join("bin/invoked").exists());
         assert_eq!(repo.git(&["show-ref"]), before);
     }
@@ -4747,6 +4751,382 @@ fi
         assert!(!repo.0.join("uploads").exists());
     }
 
+    fn pnpm_workspace(repo: &Repo) {
+        fs::write(repo.0.join("pnpm-workspace.yaml"), "packages: [lib, cli]\n").unwrap();
+    }
+
+    fn uploads(repo: &Repo) -> String {
+        fs::read_to_string(repo.0.join("uploads")).unwrap_or_default()
+    }
+
+    #[test]
+    fn npm_pack_selects_the_tool_from_the_released_commit_or_the_setting() {
+        for (setting, committed, expected) in [
+            (
+                "",
+                false,
+                "with npm (detected: no committed pnpm-workspace.yaml)",
+            ),
+            ("", true, "with pnpm (detected from pnpm-workspace.yaml)"),
+            (
+                "npm-pack = 'npm'",
+                true,
+                "with npm (configured by npm-pack)",
+            ),
+            (
+                "npm-pack = 'pnpm'",
+                false,
+                "with pnpm (configured by npm-pack)",
+            ),
+        ] {
+            let settings = format!("{setting}\npublish = {{ lib = 'npm' }}");
+            let (repo, path, _) = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
+                if committed {
+                    pnpm_workspace(repo);
+                }
+            });
+            if !committed {
+                pnpm_workspace(&repo);
+            }
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            executable(&repo, "pnpm", include_str!("fixtures/registry-pnpm.py"));
+            let plan = publish_with(&repo, &path, "17", &["--dry-run"]);
+            assert!(plan.status.success(), "{plan:?}");
+            let text = String::from_utf8_lossy(&plan.stdout);
+            assert!(
+                text.contains(&format!("[planned] Package lib@0.1.0 {expected}\n")),
+                "{text}"
+            );
+            assert!(!repo.0.join("pnpm-packs").exists());
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(uploads(&repo), "lib\n");
+            assert_eq!(
+                repo.0.join("pnpm-packs").exists(),
+                expected.starts_with("with pnpm"),
+                "{expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_pnpm_pack_shows_its_output_and_stops_later_uploads() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            "publish = { cli = 'npm', lib = 'npm' }",
+            pnpm_workspace,
+        );
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        executable(&repo, "pnpm", include_str!("fixtures/registry-pnpm.py"));
+        fs::write(repo.0.join("fail-pack-cli"), "").unwrap();
+        let failed = publish(&repo, &path);
+        assert!(!failed.status.success());
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(error.contains("prepack could not build"), "{error}");
+        assert_eq!(uploads(&repo), "lib\n");
+        fs::remove_file(repo.0.join("fail-pack-cli")).unwrap();
+        let retried = publish(&repo, &path);
+        assert!(retried.status.success(), "{retried:?}");
+        assert_eq!(uploads(&repo), "lib\ncli\n");
+    }
+
+    // The search path holds only what bumpthis and the fixtures need, so a pnpm
+    // installed on this machine stays out of reach.
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_pnpm_stops_before_the_first_upload() {
+        for (setting, expected) in [
+            ("", &["cli/pnpm-workspace.yaml", "npm-pack = \"npm\""][..]),
+            ("npm-pack = 'pnpm'", &["npm-pack = \"pnpm\""]),
+        ] {
+            let settings = format!("{setting}\npublish = {{ cli = 'npm', lib = 'npm' }}");
+            let (repo, _, _) = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
+                fs::write(repo.0.join("cli/pnpm-workspace.yaml"), "packages: ['.']\n").unwrap();
+            });
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            let tools = repo.0.join("tools");
+            fs::create_dir(&tools).unwrap();
+            // Version managers put launchers on PATH that fail behind a symlink.
+            let locate =
+                "import shutil, sys; print(sys.executable, shutil.which('git'), sep='\\n')";
+            let found = Command::new("python3")
+                .args(["-c", locate])
+                .output()
+                .unwrap();
+            let found = String::from_utf8(found.stdout).unwrap();
+            for (name, program) in ["python3", "git"].iter().zip(found.lines()) {
+                std::os::unix::fs::symlink(program, tools.join(name)).unwrap();
+            }
+            let path = std::env::join_paths([repo.0.join("bin"), tools]).unwrap();
+            let out = publish(&repo, &path);
+            assert!(!out.status.success());
+            let error = String::from_utf8_lossy(&out.stderr);
+            for text in expected {
+                assert!(error.contains(text), "{error}");
+            }
+            assert_eq!(uploads(&repo), "");
+        }
+    }
+
+    fn prepared_packages(settings: &str) -> (Repo, std::ffi::OsString, Value) {
+        let settings = format!(
+            "{settings}\nrelease-commands.before-publication = {{ argv = ['sh', 'prepare.sh'], env = ['STATE'] }}"
+        );
+        let fixture = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
+            fs::write(
+                repo.0.join("prepare.sh"),
+                r#"set -eu
+test "$BUMPTHIS_RELEASE_VERSIONS" = '{"cli":"0.1.0","lib":"0.1.0"}'
+echo run >> "$STATE/prepared"
+touch untracked.txt
+if test -e "$STATE/fail-prepare"; then
+    echo 'cannot install dependencies'
+    exit 1
+fi
+if test -e "$STATE/edit-prepare"; then
+    git update-index --assume-unchanged NEWS.md
+    echo edited >> NEWS.md
+fi
+if test -e "$STATE/commit-prepare"; then
+    git -c user.name=fixture -c user.email=fixture@example.org commit -q --allow-empty -m moved
+fi
+"#,
+            )
+            .unwrap();
+        });
+        executable(&fixture.0, "npm", include_str!("fixtures/registry-npm.py"));
+        fixture
+    }
+
+    fn publish_prepared(
+        repo: &Repo,
+        path: &std::ffi::OsStr,
+        extra: &[&str],
+    ) -> std::process::Output {
+        let state = repo.0.to_str().unwrap();
+        publish_command(repo, path, "17", extra)
+            .env("STATE", state.replace(std::path::MAIN_SEPARATOR, "/"))
+            .output()
+            .unwrap()
+    }
+
+    fn preparations(repo: &Repo) -> usize {
+        fs::read_to_string(repo.0.join("prepared")).map_or(0, |log| log.lines().count())
+    }
+
+    #[test]
+    fn a_failed_before_publication_command_keeps_the_release_and_can_be_retried() {
+        let (repo, path, _) = prepared_packages("publish = { cli = 'npm', lib = 'npm' }");
+        fs::write(repo.0.join("fail-prepare"), "").unwrap();
+        let failed = publish_prepared(&repo, &path, &[]);
+        assert!(!failed.status.success());
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(error.contains("cannot install dependencies"), "{error}");
+        assert_eq!(repo.git(&["tag"]), "lib-v0.1.0\nv0.1.0");
+        for tag in ["v0.1.0", "lib-v0.1.0"] {
+            assert!(repo.0.join(format!("release-{tag}")).exists(), "{tag}");
+        }
+        assert_eq!(uploads(&repo), "");
+        fs::remove_file(repo.0.join("fail-prepare")).unwrap();
+        let retried = publish_prepared(&repo, &path, &[]);
+        assert!(retried.status.success(), "{retried:?}");
+        assert_eq!(uploads(&repo), "lib\ncli\n");
+        assert_eq!(preparations(&repo), 2);
+    }
+
+    #[test]
+    fn a_before_publication_command_cannot_change_the_released_files() {
+        for (change, message) in [
+            ("edit-prepare", "changed tracked file NEWS.md"),
+            ("commit-prepare", "changed the checked-out commit"),
+        ] {
+            let (repo, path, _) = prepared_packages("publish = { lib = 'npm' }");
+            fs::write(repo.0.join(change), "").unwrap();
+            let out = publish_prepared(&repo, &path, &[]);
+            assert!(!out.status.success(), "{change}");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(error.contains(message), "{error}");
+            assert_eq!(uploads(&repo), "");
+        }
+    }
+
+    #[test]
+    fn a_release_without_packages_skips_the_before_publication_command() {
+        let (repo, path, _) = prepared_packages("");
+        let plan = publish_prepared(&repo, &path, &["--dry-run"]);
+        assert!(plan.status.success(), "{plan:?}");
+        assert!(!String::from_utf8_lossy(&plan.stdout).contains("Before package publication"));
+        let out = publish_prepared(&repo, &path, &[]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(preparations(&repo), 0);
+    }
+
+    #[test]
+    fn dry_runs_list_the_before_publication_command_ahead_of_the_packages() {
+        for forge in ["github", "bitbucket"] {
+            let (repo, path, _) = prepared_packages("publish = { cli = 'npm', lib = 'npm' }");
+            let out = publish_prepared(&repo, &path, &["--forge", forge, "--dry-run"]);
+            assert!(out.status.success(), "{out:?}");
+            let plan = String::from_utf8_lossy(&out.stdout);
+            let mut steps = plan.lines();
+            for action in [
+                "[planned] Annotated tag v0.1.0",
+                r#"[planned] Before package publication: ["sh","prepare.sh"]"#,
+                "[planned] Package lib@0.1.0 with npm (detected",
+                "[planned] Package cli@0.1.0 with npm (detected",
+            ] {
+                assert!(
+                    steps.any(|step| step.starts_with(action)),
+                    "{action}: {plan}"
+                );
+            }
+            assert_eq!(preparations(&repo), 0);
+        }
+    }
+
+    #[test]
+    fn a_bitbucket_resend_prepares_the_packages_that_it_verifies() {
+        let (repo, path, _) =
+            prepared_packages("notifications = { team = 'slack' }\npublish = { lib = 'npm' }");
+        notification_fixtures(&repo, &[("slack", 200)]);
+        let first = publish_prepared(&repo, &path, &["--forge", "bitbucket"]);
+        assert!(first.status.success(), "{first:?}");
+        assert_eq!(preparations(&repo), 1);
+        let resend = ["--forge", "bitbucket", "--resend", "team"];
+        let plan = publish_prepared(&repo, &path, &[&resend[..], &["--dry-run"]].concat());
+        assert!(plan.status.success(), "{plan:?}");
+        let text = String::from_utf8_lossy(&plan.stdout);
+        let command = text.find("Before package publication").unwrap();
+        assert!(command < text.find("Verify published package lib@0.1.0").unwrap());
+        assert_eq!(preparations(&repo), 1);
+        let out = publish_prepared(&repo, &path, &resend);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(preparations(&repo), 2);
+        assert_eq!(uploads(&repo), "lib\n");
+    }
+
+    #[test]
+    fn a_direct_release_ignores_git_hooks_from_the_before_publication_command() {
+        let (repo, path) = direct_fixture();
+        fs::write(repo.0.join("package.json"), r#"{"name":"widget","version":"0.0.0","publishConfig":{"registry":"https://registry.invalid/"}}"#).unwrap();
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        let state = repo.0.to_str().unwrap();
+        let state = state.replace(std::path::MAIN_SEPARATOR, "/");
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            format!(
+                "publish.'.' = 'npm'\n[release-commands.before-publication]\nargv = ['sh', 'prepare.sh', '{state}']\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            repo.0.join("prepare.sh"),
+            r#"set -eu
+echo run >> "$1/prepared"
+mkdir hooks
+printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$1" > hooks/pre-push
+cp hooks/pre-push hooks/reference-transaction
+chmod +x hooks/*
+git config core.hooksPath "$PWD/hooks"
+"#,
+        )
+        .unwrap();
+        repo.git(&["add", "package.json", "bumpthis.toml", "prepare.sh"]);
+        repo.commit("chore: configure release command");
+        let plan = release_with(&repo, &path, &["--direct", "--dry-run"]);
+        assert!(plan.status.success(), "{plan:?}");
+        let text = String::from_utf8_lossy(&plan.stdout);
+        let command = text.find("Before package publication").unwrap();
+        assert!(
+            command < text.find("Package widget@0.1.0").unwrap(),
+            "{text}"
+        );
+        assert_eq!(preparations(&repo), 0);
+        let out = release_with(&repo, &path, &["--direct"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(uploads(&repo), "widget\n");
+        assert_eq!(preparations(&repo), 1);
+        assert!(!repo.0.join("hook-ran").exists());
+    }
+
+    // Windows runners have no pnpm. The fixture covers pnpm there.
+    #[cfg(unix)]
+    #[test]
+    fn pnpm_packs_a_workspace_with_its_scripts_and_resolved_ranges() {
+        let (repo, path, _) = merged_packages_with(
+            MergeMethod::Squash,
+            r#"release-commands.before-publication = { argv = ["pnpm", "install", "--frozen-lockfile", "--offline"], env = ["HOME"] }
+publish = { cli = "npm", lib = "npm" }"#,
+            |repo| {
+                // Without automatic peers, the install needs no registry.
+                fs::write(
+                    repo.0.join("pnpm-workspace.yaml"),
+                    "packages: [lib, cli]\nautoInstallPeers: false\ncatalog:\n  left-pad: ^1.3.0\n",
+                )
+                .unwrap();
+                fs::write(repo.0.join("LICENSE"), "Fixture license\n").unwrap();
+                let publish = json!({"registry":"https://registry.invalid/"});
+                let prepack = r#"test -z "$GITHUB_TOKEN$NODE_AUTH_TOKEN$ACTIONS_ID_TOKEN_REQUEST_TOKEN" && echo '{"building": true}' && mkdir -p dist && cp ../LICENSE dist/"#;
+                for manifest in [
+                    json!({"name":"lib","version":"0.0.0","publishConfig":publish}),
+                    json!({
+                        "name":"cli","version":"0.0.0","publishConfig":publish,
+                        "files":["dist"],"scripts":{"prepack":prepack},
+                        "dependencies":{"lib":"workspace:^"},
+                        "peerDependencies":{"left-pad":"catalog:"}
+                    }),
+                ] {
+                    let file = repo.0.join(manifest["name"].as_str().unwrap());
+                    fs::write(file.join("package.json"), manifest.to_string()).unwrap();
+                }
+                let lock = Command::new("pnpm")
+                    .current_dir(&repo.0)
+                    .args(["install", "--lockfile-only", "--offline"])
+                    .output()
+                    .unwrap();
+                assert!(lock.status.success(), "{lock:?}");
+            },
+        );
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        let run = || {
+            publish_command(&repo, &path, "17", &[])
+                .env("GITHUB_TOKEN", "fixture")
+                .env("NODE_AUTH_TOKEN", "stored")
+                .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture-identity")
+                .output()
+                .unwrap()
+        };
+        fs::write(repo.0.join("fail-cli"), "").unwrap();
+        assert!(!run().status.success());
+        assert_eq!(uploads(&repo), "lib\n");
+        fs::remove_file(repo.0.join("fail-cli")).unwrap();
+        let out = run();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(uploads(&repo), "lib\ncli\n");
+
+        let record: Value =
+            serde_json::from_slice(&fs::read(repo.0.join("npm-cli")).unwrap()).unwrap();
+        assert_eq!(record["dependencies"], json!({"lib":"^0.1.0"}));
+        assert_eq!(record["peerDependencies"], json!({"left-pad":"^1.3.0"}));
+        let license = Command::new("tar")
+            .args(["-xzOf", "cli-0.1.0.tgz", "package/dist/LICENSE"])
+            .current_dir(&repo.0)
+            .output()
+            .unwrap();
+        assert_eq!(license.stdout, b"Fixture license\n", "{license:?}");
+
+        let mut changed = record;
+        changed["dist"]["integrity"] = json!(format!("sha512-{}==", "A".repeat(86)));
+        fs::write(repo.0.join("npm-cli"), changed.to_string()).unwrap();
+        let conflict = run();
+        assert!(!conflict.status.success());
+        assert!(
+            String::from_utf8_lossy(&conflict.stderr).contains("checksum conflicts"),
+            "{conflict:?}"
+        );
+        assert_eq!(uploads(&repo), "lib\ncli\n");
+    }
+
     #[test]
     fn npm_uses_the_workspace_scoped_registry_for_token_and_trusted_publication() {
         for (pnpm, trusted) in [(false, true), (true, true), (true, false)] {
@@ -4774,6 +5154,7 @@ fi
                 .unwrap();
             });
             executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            executable(&repo, "pnpm", include_str!("fixtures/registry-pnpm.py"));
             let plan = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
             if trusted {
                 assert_blocked(plan, "requires https://registry.npmjs.org/");
@@ -4977,9 +5358,16 @@ fi
         fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
         fs::write(
             repo.0.join("bumpthis.toml"),
-            "release-commands.before-commit = { argv = ['sh', 'versions.sh'], paths = ['versions.json'] }\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+            format!(
+                "release-commands.before-commit = {{ argv = ['sh', 'versions.sh'], paths = ['versions.json'] }}\nrelease-commands.before-publication = {{ argv = ['sh', 'prepare.sh', '{}'] }}\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+                repo.0
+                    .to_str()
+                    .unwrap()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+            ),
         )
         .unwrap();
+        fs::write(repo.0.join("prepare.sh"), r#"echo run >> "$1/prepared""#).unwrap();
         fs::write(
             repo.0.join("versions.sh"),
             r#"echo "$BUMPTHIS_RELEASE_VERSIONS" > versions.json"#,
@@ -5044,8 +5432,11 @@ fi
             String::from_utf8_lossy(&preview.stdout).contains("[done] Annotated tag v0.1.0-rc.1")
         );
         assert_eq!(repo.git(&["show-ref"]), before);
+        // Bitbucket packs the candidate again to verify it before the promotion.
+        let earlier = preparations(&repo);
         let prepared = release_with(&repo, &path, &flags);
         assert!(prepared.status.success(), "{prepared:?}");
+        assert_eq!(preparations(&repo), earlier + 1);
         repo.git(&["merge", "--ff-only", head]);
         let commit = repo.git(&["rev-parse", "HEAD"]);
         pull["number"] = json!(18);
@@ -5054,6 +5445,7 @@ fi
         fs::write(repo.0.join("promotion.json"), pull.to_string()).unwrap();
         let published = publish_with(&repo, &path, "18", &flags);
         assert!(published.status.success(), "{published:?}");
+        assert_eq!(preparations(&repo), earlier + 3);
         assert_eq!(repo.git(&["rev-parse", "v0.1.0^{}"]), commit);
     }
 

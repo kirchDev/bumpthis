@@ -4,7 +4,10 @@ mod plugin;
 mod preview;
 mod trusted;
 
-use bumpthis_config::{Config, Registry, dependencies_at_revision, version_files::package_name};
+use crate::release_commands::{self, Versions};
+use bumpthis_config::{
+    Config, Registry, ReleaseCommand, dependencies_at_revision, version_files::package_name,
+};
 use bumpthis_core::{Diagnostic, ReleaseVersion};
 use bumpthis_forge::IntegratedRelease;
 
@@ -30,6 +33,13 @@ pub(super) struct Package {
     version: ReleaseVersion,
     main_version: ReleaseVersion,
     target_version: Option<String>,
+}
+
+/// Packages in dependency order and the command that prepares their checkout.
+pub(super) struct Packages {
+    before_publication: Option<ReleaseCommand>,
+    versions: Versions,
+    ordered: Vec<Package>,
 }
 
 fn invalid(message: impl Into<String>) -> Diagnostic {
@@ -75,12 +85,14 @@ pub(super) fn plan(
     config: &Config,
     mut pending: BTreeMap<String, (Option<String>, ReleaseVersion, Registry)>,
     sources: &BTreeMap<String, String>,
-) -> Result<Vec<Package>, Diagnostic> {
-    if pending.is_empty() {
-        return Ok(Vec::new());
-    }
-    let edges = dependencies_at_revision(root, commit, config)?;
+    versions: Versions,
+) -> Result<Packages, Diagnostic> {
     let mut ordered = Vec::new();
+    let edges = if pending.is_empty() {
+        BTreeMap::new()
+    } else {
+        dependencies_at_revision(root, commit, config)?
+    };
     while !pending.is_empty() {
         let next = pending
             .keys()
@@ -154,7 +166,8 @@ pub(super) fn plan(
                 &name,
                 source,
                 config.trusted_publishing,
-                bumpthis_config::npm_project_dir(root, commit, &dir)?,
+                bumpthis_config::npm_project(root, commit, &dir)?,
+                config.npm_pack,
             )),
         };
         let preview_tags = if version.preview_channel() == Some("nightly") {
@@ -186,7 +199,11 @@ pub(super) fn plan(
                 .and(target_version),
         });
     }
-    Ok(ordered)
+    Ok(Packages {
+        before_publication: config.release_commands.before_publication.clone(),
+        versions,
+        ordered,
+    })
 }
 
 impl Package {
@@ -227,10 +244,18 @@ impl Package {
         Ok((body.to_owned(), status.to_owned()))
     }
 
-    pub(super) fn preview(&self, repo: &IntegratedRelease, plan: &mut crate::dry_run::Plan) {
+    /// Names the npm packing tool for a dry run. Other registries have only one.
+    fn tool(&self) -> String {
+        match &self.registry {
+            Destination::Npm(Ok(registry)) => format!(" with {}", registry.packing),
+            _ => String::new(),
+        }
+    }
+
+    fn preview(&self, repo: &IntegratedRelease, plan: &mut crate::dry_run::Plan) {
         use crate::dry_run::State;
         let name = format!("{}@{}", self.name, self.version.as_str());
-        plan.add(State::Planned, format!("Package {name}"));
+        plan.add(State::Planned, format!("Package {name}{}", self.tool()));
         if self.oidc && !matches!(self.registry, Destination::Plugin(_)) {
             if let Err(err) = self.preview_trusted(repo, plan, &name) {
                 plan.add(State::Blocked, err.message);
@@ -267,11 +292,7 @@ impl Package {
         );
     }
 
-    pub(super) fn preview_verification(
-        &self,
-        repo: &IntegratedRelease,
-        plan: &mut crate::dry_run::Plan,
-    ) {
+    fn preview_verification(&self, repo: &IntegratedRelease, plan: &mut crate::dry_run::Plan) {
         use crate::dry_run::State;
         let action = format!(
             "Verify published package {}@{}",
@@ -296,7 +317,7 @@ impl Package {
             Err(err) => plan.add(State::Blocked, format!("{action}: {}", err.message)),
             _ => plan.add(
                 State::NotVerifiable,
-                format!("{action}: compare integrity after packaging"),
+                format!("{action}: compare integrity after packaging{}", self.tool()),
             ),
         }
     }
@@ -415,41 +436,82 @@ impl Package {
     }
 }
 
-pub(super) fn publish(
-    repo: &IntegratedRelease,
-    packages: &[Package],
-    create: bool,
-) -> Result<(), Diagnostic> {
-    if packages.is_empty() {
-        return Ok(());
+impl Packages {
+    pub(super) fn is_empty(&self) -> bool {
+        self.ordered.is_empty()
     }
-    repo.checkout().map_err(crate::release_pr::forge_error)?;
-    publish_checkout(repo.path(), packages, create)
-}
 
-pub(super) fn publish_checkout(
-    root: &Path,
-    packages: &[Package],
-    create: bool,
-) -> Result<(), Diagnostic> {
-    if packages.is_empty() {
-        return Ok(());
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, Package> {
+        self.ordered.iter()
     }
-    let artifacts = root.join(".git/bumpthis-packages");
-    fs::create_dir(&artifacts).map_err(|e| invalid(e.to_string()))?;
-    for pkg in packages {
-        let dir = root.join(&pkg.dir);
-        match &pkg.registry {
-            Destination::Plugin(program) => program.publish(pkg, &dir, create)?,
-            Destination::CratesIo => crates_io::publish(pkg, &dir, &artifacts, create)?,
-            Destination::Npm(registry) => npm::publish(
-                pkg,
-                root,
-                &artifacts,
-                registry.as_ref().map_err(|why| pkg.error(why))?,
-                create,
-            )?,
+
+    fn command(&self) -> Option<&ReleaseCommand> {
+        self.before_publication
+            .as_ref()
+            .filter(|_| !self.is_empty())
+    }
+
+    pub(super) fn preview(
+        &self,
+        repo: &IntegratedRelease,
+        plan: &mut crate::dry_run::Plan,
+        create: bool,
+    ) {
+        if let Some(command) = self.command() {
+            release_commands::preview(
+                plan,
+                crate::dry_run::State::Planned,
+                "Before package publication",
+                command,
+            );
+        }
+        for package in &self.ordered {
+            if create {
+                package.preview(repo, plan);
+            } else {
+                package.preview_verification(repo, plan);
+            }
         }
     }
-    Ok(())
+
+    /// Packing can run repository code. It gets its own clone, because later steps
+    /// push with credentials from the integrated repository.
+    pub(super) fn publish(&self, repo: &IntegratedRelease, create: bool) -> Result<(), Diagnostic> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let checkout = bumpthis_git::ReleaseCheckout::new(repo.path(), repo.commit.as_str(), None)?;
+        self.publish_checkout(checkout.path(), create)
+    }
+
+    pub(super) fn publish_checkout(&self, root: &Path, create: bool) -> Result<(), Diagnostic> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        if let Some(command) = self.command() {
+            release_commands::before_publication(root, command, &self.versions)?;
+        }
+        for pkg in &self.ordered {
+            if let Destination::Npm(Ok(registry)) = &pkg.registry {
+                registry.packing.check_tool(pkg, root)?;
+            }
+        }
+        let artifacts = root.join(".git/bumpthis-packages");
+        fs::create_dir(&artifacts).map_err(|e| invalid(e.to_string()))?;
+        for pkg in &self.ordered {
+            let dir = root.join(&pkg.dir);
+            match &pkg.registry {
+                Destination::Plugin(program) => program.publish(pkg, &dir, create)?,
+                Destination::CratesIo => crates_io::publish(pkg, &dir, &artifacts, create)?,
+                Destination::Npm(registry) => npm::publish(
+                    pkg,
+                    root,
+                    &artifacts,
+                    registry.as_ref().map_err(|why| pkg.error(why))?,
+                    create,
+                )?,
+            }
+        }
+        Ok(())
+    }
 }

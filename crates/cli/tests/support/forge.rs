@@ -6,9 +6,10 @@ use std::fs;
 pub fn executable(repo: &Repo, name: &str, body: &str) {
     let bin = repo.0.join("bin");
     #[cfg(windows)]
-    let name = if name == "npm" {
-        fs::write(bin.join("npm.cmd"), "@\"%~dp0npm-fixture.exe\" %*\r\n").unwrap();
-        "npm-fixture"
+    let name = if matches!(name, "npm" | "pnpm") {
+        let launcher = format!("@\"%~dp0{name}-fixture.exe\" %*\r\n");
+        fs::write(bin.join(format!("{name}.cmd")), launcher).unwrap();
+        &format!("{name}-fixture")
     } else {
         name
     };

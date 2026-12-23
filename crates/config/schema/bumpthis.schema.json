@@ -439,6 +439,10 @@
       "enum": ["slack", "matrix", "discord"],
       "type": "string"
     },
+    "NpmPack": {
+      "enum": ["auto", "npm", "pnpm"],
+      "type": "string"
+    },
     "Plugin": {
       "additionalProperties": false,
       "if": {
@@ -614,6 +618,25 @@
           ]
         },
         "before-commit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ReleaseCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before-publication": {
+          "allOf": [
+            {
+              "properties": {
+                "paths": {
+                  "maxItems": 0
+                }
+              }
+            }
+          ],
           "anyOf": [
             {
               "$ref": "#/definitions/ReleaseCommand"
@@ -911,10 +934,10 @@
     },
     "integration-branches": {
       "description": "Head branches whose promotion merges keep individual commit entries in release notes.",
-      "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "type": "array"
     },
     "latest-release": {
       "description": "Component whose GitHub releases receive the Latest label.",
@@ -982,6 +1005,14 @@
         "pattern": "^[a-z0-9_]+$"
       },
       "type": "object"
+    },
+    "npm-pack": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/NpmPack"
+        }
+      ],
+      "description": "Tool that packs npm packages. \"auto\" uses pnpm in a committed pnpm workspace and npm elsewhere."
     },
     "plugins": {
       "additionalProperties": {

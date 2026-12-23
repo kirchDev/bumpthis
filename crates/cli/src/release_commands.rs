@@ -104,30 +104,48 @@ fn executable(_metadata: &fs::Metadata) -> bool {
     false
 }
 
+/// The file or link at `path`, or `None` for a directory or a missing path.
+fn entry(path: &Path) -> Result<Option<Entry>, Diagnostic> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        metadata => metadata.map_err(invalid)?,
+    };
+    if metadata.is_symlink() {
+        Ok(Some(Entry::Link(fs::read_link(path).map_err(invalid)?)))
+    } else if metadata.is_dir() {
+        Ok(None)
+    } else if metadata.is_file() {
+        Ok(Some(Entry::File {
+            digest: bumpthis_forge::artifact_sha256(path).map_err(forge_error)?,
+            executable: executable(&metadata),
+        }))
+    } else {
+        Err(invalid(format!("Unsupported file {}", path.display())))
+    }
+}
+
 fn inventory(root: &Path) -> Result<BTreeMap<PathBuf, Entry>, Diagnostic> {
     let mut files = BTreeMap::new();
     let mut directories = vec![root.to_owned()];
     while let Some(dir) = directories.pop() {
-        for entry in fs::read_dir(dir).map_err(invalid)? {
-            let path = entry.map_err(invalid)?.path();
+        for item in fs::read_dir(dir).map_err(invalid)? {
+            let path = item.map_err(invalid)?.path();
             if path == root.join(".git") {
                 continue;
             }
-            let metadata = fs::symlink_metadata(&path).map_err(invalid)?;
-            let info = if metadata.is_symlink() {
-                Entry::Link(fs::read_link(&path).map_err(invalid)?)
-            } else if metadata.is_dir() {
-                directories.push(path);
-                continue;
-            } else if metadata.is_file() {
-                Entry::File {
-                    digest: bumpthis_forge::artifact_sha256(&path).map_err(forge_error)?,
-                    executable: executable(&metadata),
+            match entry(&path)? {
+                Some(info) => {
+                    files.insert(path.strip_prefix(root).unwrap().to_owned(), info);
                 }
-            } else {
-                return Err(invalid(format!("Unsupported file {}", path.display())));
-            };
-            files.insert(path.strip_prefix(root).unwrap().to_owned(), info);
+                None => directories.push(path),
+            }
         }
     }
     Ok(files)
@@ -223,6 +241,33 @@ pub fn before_commit(
             return Err(invalid(format!("Expected text in {name}.")));
         }
         edits.insert(name, Some(content));
+    }
+    Ok(())
+}
+
+/// Run the command in the fresh checkout that the packages are packed from.
+pub fn before_publication(
+    root: &Path,
+    command: &ReleaseCommand,
+    versions: &Versions,
+) -> Result<(), Diagnostic> {
+    let head = bumpthis_git::head_commit(root)?;
+    // Every file in a fresh checkout is tracked. Git's own status can hide an edit
+    // behind index flags or line-ending conversion.
+    let tracked = inventory(root)?;
+    execute(root, command, versions)?;
+    if bumpthis_git::head_commit(root)? != head {
+        return Err(invalid(
+            "The before-publication command changed the checked-out commit.",
+        ));
+    }
+    for (path, before) in tracked {
+        if entry(&root.join(&path))? != Some(before) {
+            return Err(invalid(format!(
+                "The before-publication command changed tracked file {}.",
+                path.display()
+            )));
+        }
     }
     Ok(())
 }

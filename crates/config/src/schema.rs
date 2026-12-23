@@ -187,6 +187,23 @@ fn schema_and_loader_agree_on_configuration_structure() {
         ),
         (
             true,
+            json!({"release-commands":{"before-publication":{"argv":["pnpm","install"],"env":["HOME"]}}}),
+        ),
+        (
+            false,
+            json!({"release-commands":{"before-publication":{"argv":["build"],"paths":["dist"]}}}),
+        ),
+        (
+            false,
+            json!({"release-commands":{"before-publication":{"argv":[""]}}}),
+        ),
+        (true, json!({"npm-pack":"auto"})),
+        (true, json!({"npm-pack":"npm"})),
+        (true, json!({"npm-pack":"pnpm"})),
+        (false, json!({"npm-pack":"yarn"})),
+        (false, json!({"components":{"api":{"npm-pack":"npm"}}})),
+        (
+            true,
             json!({"plugins":{"index":{"kind":"registry","path":"index.py","sha256":"0".repeat(64),"env":["TWINE_PASSWORD"]}},"publish":{".":"plugin:index"}}),
         ),
         (
