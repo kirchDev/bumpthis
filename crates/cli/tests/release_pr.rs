@@ -4835,8 +4835,11 @@ fi
     #[cfg(unix)]
     #[test]
     fn a_missing_pnpm_stops_before_the_first_upload() {
+        let detected = &["cli/pnpm-workspace.yaml", "npm-pack = \"npm\""][..];
+        let install = "release-commands.before-publication = { argv = ['pnpm', 'install', '--frozen-lockfile'], env = ['HOME'] }";
         for (setting, expected) in [
-            ("", &["cli/pnpm-workspace.yaml", "npm-pack = \"npm\""][..]),
+            ("", detected),
+            (install, detected),
             ("npm-pack = 'pnpm'", &["npm-pack = \"pnpm\""]),
         ] {
             let settings = format!("{setting}\npublish = {{ cli = 'npm', lib = 'npm' }}");

@@ -488,13 +488,14 @@ impl Packages {
         if self.is_empty() {
             return Ok(());
         }
-        if let Some(command) = self.command() {
-            release_commands::before_publication(root, command, &self.versions)?;
-        }
+        // The command often starts the same tool. Its own failure would hide this error.
         for pkg in &self.ordered {
             if let Destination::Npm(Ok(registry)) = &pkg.registry {
                 registry.packing.check_tool(pkg, root)?;
             }
+        }
+        if let Some(command) = self.command() {
+            release_commands::before_publication(root, command, &self.versions)?;
         }
         let artifacts = root.join(".git/bumpthis-packages");
         fs::create_dir(&artifacts).map_err(|e| invalid(e.to_string()))?;
