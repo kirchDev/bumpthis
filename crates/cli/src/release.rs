@@ -1,3 +1,4 @@
+mod closing;
 mod comments;
 pub(crate) mod direct;
 mod notifications;
@@ -218,7 +219,7 @@ impl Publication {
 
 struct Publications {
     after_publication: Option<bumpthis_config::ReleaseCommand>,
-    release_comments: bool,
+    follow_up: comments::Settings,
     verification: bumpthis_config::Verification,
     notifications: notifications::Targets,
     releases: Vec<Publication>,
@@ -447,7 +448,11 @@ fn publications(
     )?;
     Ok(Publications {
         after_publication: config.release_commands.after_publication,
-        release_comments: config.release_comments,
+        follow_up: comments::Settings {
+            comment: config.release_comments,
+            close: config.close_released_issues,
+            integration_branches: config.integration_branches,
+        },
         verification: config.verification,
         releases,
         packages,
@@ -539,7 +544,7 @@ fn publish(
 
 pub(crate) struct VerifiedRelease {
     after_publication: Option<bumpthis_config::ReleaseCommand>,
-    release_comments: bool,
+    follow_up: comments::Settings,
     number: Option<u64>,
     base: Branch,
     verification: bumpthis_config::Verification,
@@ -610,7 +615,7 @@ impl VerifiedRelease {
     ) -> Result<Self, Diagnostic> {
         let Publications {
             after_publication,
-            release_comments,
+            follow_up,
             verification,
             releases,
             packages,
@@ -618,7 +623,7 @@ impl VerifiedRelease {
         } = publications(client, &repo, github_release_only)?;
         Ok(Self {
             after_publication,
-            release_comments,
+            follow_up,
             number,
             base: base.clone(),
             repo,
@@ -671,18 +676,26 @@ impl VerifiedRelease {
             && self.releases == other.releases
     }
 
-    fn should_comment(&self, public_releases: usize) -> bool {
-        self.release_comments
-            && public_releases == self.releases.len()
-            && self
-                .releases
-                .iter()
-                .all(|p| p.section.version.candidate_base().is_none())
+    /// The comments and closures due once every release is public and stable.
+    fn follow_up(&self, client: &dyn ReleasePulls, public_releases: usize) -> comments::Tasks {
+        let stable = self
+            .releases
+            .iter()
+            .all(|p| p.section.version.candidate_base().is_none());
+        if public_releases == self.releases.len() && stable {
+            self.follow_up.tasks(client)
+        } else {
+            comments::Tasks::default()
+        }
     }
 
     pub fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
-        if self.should_comment(urls.len())
-            && let Err(error) = comments::run(self, client, comments::Mode::Publish(urls))
+        let tasks = self.follow_up(client, urls.len());
+        if let Some(reason) = tasks.closing_unavailable {
+            eprintln!("Released issues stay open: {reason}.");
+        }
+        if tasks.any()
+            && let Err(error) = comments::run(self, client, tasks, comments::Mode::Publish(urls))
         {
             eprintln!("Release comments: {error}");
         }

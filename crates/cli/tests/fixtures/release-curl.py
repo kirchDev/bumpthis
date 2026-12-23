@@ -173,6 +173,26 @@ for line in sys.stdin:
     if line.startswith("data-binary = "):
         payload = json.loads(json.loads(line.removeprefix("data-binary = ")))
 
+# A repository with an integration branch: its pull requests, issues and injected failures.
+tracker_file = root / "tracker.json"
+tracker = json.loads(tracker_file.read_text()) if tracker_file.exists() else None
+
+
+def tracked(item, answer, status=200):
+    """Answer for one tracker item unless the test makes it fail."""
+    failure = tracker["fail"].get(item)
+    respond({} if failure else answer, failure or status)
+
+
+def close_issue(number):
+    with (root / "closed-issues").open("a") as log:
+        print(number, file=log)
+    if f"close {number}" not in tracker["fail"]:
+        tracker["issues"][number]["state"] = "closed"
+        tracker_file.write_text(json.dumps(tracker))
+    tracked(f"close {number}", {"state": "closed"})
+
+
 def git(*args, data=None):
     return subprocess.check_output(["git", "-C", root, *args], input=data.encode() if data is not None else None).decode().strip()
 
@@ -214,11 +234,42 @@ if url.startswith("https://gitlab.com/"):
     if url.endswith("/personal_access_tokens/self"):
         respond({"active": True, "scopes": ["api"]})
     if not path:
+        if (root / "read-commits").exists():
+            tracked("project after commits", {"id": 1, "http_url_to_repo": "https://gitlab.com/org/repo.git"})
         respond({"id": 1, "archived": False, "permissions": {"project_access": {"access_level": 30}},
                  "repository_access_level": "enabled", "merge_requests_access_level": "enabled",
                  "http_url_to_repo": "https://gitlab.com/org/repo.git"})
     if path.startswith("/merge_requests?") and method == "GET":
         respond([])
+    if tracker is not None:
+        parts = path.split("?")[0].split("/")
+        if url.endswith("/api/v4/user"):
+            tracked("account", {"id": 5})
+        if path.startswith("/repository/commits/"):
+            if "project after commits" in tracker["fail"]:
+                (root / "read-commits").touch()
+            respond([{"iid": int(n), "state": "merged", "source_project_id": 1, "target_project_id": 1,
+                      "source_branch": pull.get("head", "topic"), "target_branch": pull["base"],
+                      "description": pull["body"], "merged_at": pull["merged_at"]}
+                     for n, pull in tracker["pulls"].items()])
+        if path.startswith("/merge_requests/") and parts[3:] == ["commits"]:
+            respond([{"message": message} for message in tracker["pulls"][parts[2]]["commits"]])
+        if path.startswith("/issues/"):
+            number = parts[2]
+            issue = tracker["issues"][number]
+            if parts[3:] == ["resource_state_events"]:
+                respond([{"id": 1, "state": "reopened", "created_at": issue["reopened"]}] if issue["reopened"] else [])
+            if parts[3:] == ["notes"]:
+                file = root / f"comments-{number}"
+                comments = json.loads(file.read_text()) if file.exists() else []
+                if method == "POST":
+                    comments.append({"id": len(comments) + 1, "author": {"id": 5}, **payload})
+                    file.write_text(json.dumps(comments))
+                respond(comments)
+            if method == "PUT":
+                assert payload == {"state_event": "close"}
+                close_issue(number)
+            respond({"iid": int(number), "project_id": 1, "state": issue["state"].replace("open", "opened")})
     if path == "/merge_requests/17":
         pr = json.loads((root / "pull.json").read_text())
         respond({"iid": 17, "source_project_id": 1, "target_project_id": 1,
@@ -250,6 +301,7 @@ if url.startswith("https://gitlab.com/"):
             digest, _, name = urlsplit(link["url"]).path.split("/")[-3:]
             assert name == link["name"] and (root / digest / name).is_file()
         payload["commit"] = {"id": git("rev-parse", payload["tag_name"])}
+        payload["_links"] = {"self": f"https://gitlab.com/org/repo/-/releases/{payload['tag_name']}"}
         record.write_text(json.dumps(payload))
         respond(payload, 201)
     respond({}, 500)
@@ -263,7 +315,21 @@ if (root / "mock-comments").exists():
         respond({}, 403)
     if url == "https://api.github.com/graphql":
         if "viewer" in payload["query"]:
-            respond({"data": {"viewer": {"login": "release-bot"}}})
+            viewer = {"data": {"viewer": {"login": "release-bot"}}}
+            tracked("account", viewer) if tracker is not None else respond(viewer)
+        if "issueOrPullRequest" in payload["query"]:
+            number = str(payload["variables"]["number"])
+            issue = tracker["issues"].get(number)
+            if issue is None:
+                tracked(f"issue {number}", {"data": None, "errors": [{"type": "NOT_FOUND"}]})
+            events = [{"createdAt": issue["reopened"]}] if issue.get("reopened") else []
+            tracked(f"issue {number}", {"data": {"repository": {"issueOrPullRequest": {
+                "__typename": issue.get("type", "Issue"), "state": issue["state"].upper(),
+                "repository": {"nameWithOwner": issue.get("repo", "org/repo")},
+                "timelineItems": {"nodes": events}}}}})
+        if tracker is not None:
+            respond({"data": {"repository": {"pullRequest": {"id": "pr", "closingIssuesReferences": {
+                "nodes": [], "pageInfo": {"hasNextPage": False}}}}}})
         if payload["variables"]["pr"] == 24:
             respond({}, 503)
         assert payload["variables"]["pr"] == 23
@@ -279,9 +345,24 @@ if (root / "mock-comments").exists():
         number = json.loads(associations).get(path.split("/")[2]) if associations else 23
         if number is None:
             respond([])
+        if tracker is not None:
+            pull = tracker["pulls"][str(number)]
+            respond([{"number": number, "title": "Add feature", "body": pull["body"], "merged_at": pull["merged_at"],
+                      "head": {"ref": "topic", "repo": {"full_name": "org/repo"}},
+                      "base": {"ref": pull["base"], "repo": {"full_name": "org/repo"}}}])
         respond([{"number": number, "title": "Add feature", "merged_at": "yesterday",
                   "base": {"repo": {"full_name": "org/repo"}}}])
+    if path.startswith("/pulls/") and "/commits?" in path:
+        number = path.split("/")[2]
+        page = int(parse_qs(urlsplit(url).query)["page"][0])
+        messages = tracker["pulls"][number]["commits"][(page - 1) * 100:page * 100]
+        tracked(f"commits {number}", [{"commit": {"message": message}} for message in messages])
+    if path.startswith("/issues/") and method == "PATCH":
+        assert payload == {"state": "closed", "state_reason": "completed"}
+        close_issue(path.split("/")[2])
     if path.startswith("/issues/") and "/comments" in path:
+        if tracker is not None and method == "POST" and f"comment {path.split('/')[2]}" in tracker["fail"]:
+            tracked(f"comment {path.split('/')[2]}", {})
         file = root / ("comments-" + path.split("/")[2])
         comments = json.loads(file.read_text()) if file.exists() else []
         if method == "POST":

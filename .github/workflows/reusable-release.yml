@@ -24,6 +24,10 @@ on:
         description: Environment of the calling repository that holds RELEASE_APP_PRIVATE_KEY; empty runs without one
         type: string
         default: ''
+      close-released-issues:
+        description: Let the publishing token write issues, so that a release can comment on and close the issues it fixes
+        type: boolean
+        default: false
     secrets:
       RELEASE_APP_PRIVATE_KEY:
         description: Release App PEM key from the caller or the environment
@@ -94,6 +98,9 @@ jobs:
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: ${{ steps.identify.outputs.pr == '' && 'write' || 'read' }}
+          # The action ignores an empty permission. An App without issue access
+          # gets no token at all when it is requested, so the caller opts in.
+          permission-issues: ${{ inputs.close-released-issues && steps.identify.outputs.pr != '' && 'write' || '' }}
       - name: Prepare or publish the release
         id: apply
         uses: $/integrations/github/reusable-release

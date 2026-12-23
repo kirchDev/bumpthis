@@ -171,6 +171,8 @@ pub struct Config {
     pub attachments: BTreeMap<String, Vec<String>>,
     pub verification: Verification,
     pub release_comments: bool,
+    /// Unset closes issues where the forge supports it.
+    pub close_released_issues: Option<bool>,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
     pub trusted_publishing: bool,
@@ -229,6 +231,7 @@ impl Default for Config {
             attachments: BTreeMap::new(),
             verification: Verification::default(),
             release_comments: false,
+            close_released_issues: None,
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
             trusted_publishing: false,
@@ -403,6 +406,9 @@ pub(crate) struct Settings {
     /// Comment on merged pull requests and their closed issues after publication.
     #[serde(skip_serializing_if = "is_default")]
     release_comments: bool,
+    /// Close the issues that released pull requests into an integration branch fix. Defaults to true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    close_released_issues: Option<bool>,
     /// Package registry for each released component.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     publish: BTreeMap<String, Registry>,
@@ -782,6 +788,7 @@ impl Settings {
             verification: self.verification,
             notifications: self.notifications,
             release_comments: self.release_comments,
+            close_released_issues: self.close_released_issues,
             publish: self.publish,
             trusted_publishing: self.trusted_publishing,
             changelog_files: self.changelog_files,
