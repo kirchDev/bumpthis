@@ -1,11 +1,50 @@
 //! Resolve all component memberships before adding the first comment.
-use super::{VerifiedRelease, invalid};
+use super::{VerifiedRelease, closing, invalid};
 use crate::dry_run::{Plan, State};
 use crate::{release_pr::forge_error, repository::component_history};
 use bumpthis_core::Diagnostic;
-use bumpthis_forge::{ObjectId, ReleasePulls, ReleasedItem};
+use bumpthis_forge::{ObjectId, ReleasePulls, ReleasedItem, ReleasedPull};
 use bumpthis_git::{TagFormat, read_release_state_for_scheme};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Follow-up settings from the revision that governed the release.
+pub(super) struct Settings {
+    pub comment: bool,
+    /// Unset closes issues where that is possible and stays silent elsewhere.
+    pub close: Option<bool>,
+    pub integration_branches: Vec<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Tasks {
+    comment: bool,
+    close: bool,
+    /// Why an explicit request to close issues has no effect.
+    pub closing_unavailable: Option<&'static str>,
+}
+
+impl Settings {
+    pub fn tasks(&self, client: &dyn ReleasePulls) -> Tasks {
+        let unavailable = if self.integration_branches.is_empty() {
+            Some("no pull request qualifies without integration-branches")
+        } else if !client.closes_issues() {
+            Some("close-released-issues requires GitHub or GitLab")
+        } else {
+            None
+        };
+        Tasks {
+            comment: self.comment,
+            close: self.close != Some(false) && unavailable.is_none(),
+            closing_unavailable: unavailable.filter(|_| self.close == Some(true)),
+        }
+    }
+}
+
+impl Tasks {
+    pub fn any(&self) -> bool {
+        self.comment || self.close
+    }
+}
 
 pub(super) enum Mode<'a> {
     Publish(&'a [Option<String>]),
@@ -13,10 +52,17 @@ pub(super) enum Mode<'a> {
 }
 
 impl Mode<'_> {
-    fn deferred(&mut self, message: String) {
+    pub fn deferred(&mut self, message: String) {
         match self {
             Self::Preview(plan) => plan.add(State::NotVerifiable, message),
             Self::Publish(_) => eprintln!("{message}"),
+        }
+    }
+
+    /// Show in a preview that nothing is left to do.
+    pub fn done(&mut self, message: String) {
+        if let Self::Preview(plan) = self {
+            plan.add(State::Done, message);
         }
     }
 }
@@ -28,10 +74,10 @@ pub(super) fn usable_link(url: Option<&str>) -> Option<&str> {
 pub(super) fn run(
     release: &VerifiedRelease,
     client: &dyn ReleasePulls,
+    tasks: Tasks,
     mut mode: Mode,
 ) -> Result<(), Diagnostic> {
     let forge = client.release_comments().map_err(forge_error)?;
-    let runner = forge.runner().map_err(forge_error)?;
     let root = release.repo.path();
     release
         .repo
@@ -111,26 +157,44 @@ pub(super) fn run(
                 .insert(entry.clone());
         }
     }
-    let mut pulls = BTreeMap::<u64, BTreeSet<String>>::new();
+    let mut pulls = BTreeMap::<u64, (ReleasedPull, BTreeSet<String>)>::new();
     for (id, entries) in commits {
-        let pull = match forge.pull(&ObjectId::new(&id).map_err(forge_error)?) {
+        let id = ObjectId::new(&id).map_err(forge_error)?;
+        let pull = match forge.pull(&id, &config.integration_branches) {
             Ok(pull) => pull,
             Err(error) => {
                 mode.deferred(format!(
-                    "Release comments deferred: cannot resolve pull request for commit {id}: {error}"
+                    "Release comments deferred: cannot resolve pull request for commit {}: {error}",
+                    id.as_str()
                 ));
                 return Ok(());
             }
         };
-        if let Some(number) = pull
-            && Some(number) != release.number
-            && Some(number) != release.repo.promotion
+        if let Some(pull) = pull
+            && Some(pull.number) != release.number
+            && Some(pull.number) != release.repo.promotion
         {
-            pulls.entry(number).or_default().extend(entries);
+            pulls
+                .entry(pull.number)
+                .or_insert_with(|| (pull, BTreeSet::new()))
+                .1
+                .extend(entries);
         }
     }
+    let closures = if tasks.close {
+        let qualifying = pulls.values().filter(|(pull, _)| {
+            let base = pull.base.as_ref();
+            base.is_some_and(|base| config.integration_branches.contains(base))
+        });
+        closing::plan(client, &forge, qualifying, &mut mode).unwrap_or_else(|error| {
+            mode.deferred(format!("Released issues stay open: {error}"));
+            BTreeMap::new()
+        })
+    } else {
+        BTreeMap::new()
+    };
     let mut items = BTreeMap::<ReleasedItem, BTreeSet<String>>::new();
-    for (pull, entries) in pulls {
+    for (pull, (_, entries)) in pulls.into_iter().filter(|_| tasks.comment) {
         let closures = forge.visit_closed_issues(pull, |issue, closed| match closed {
             Ok(true) => {
                 items.entry(ReleasedItem::Issue(issue)).or_default().extend(entries.iter().cloned());
@@ -145,8 +209,23 @@ pub(super) fn run(
         }
         items.insert(ReleasedItem::Pull(pull), entries);
     }
+    let closing: BTreeSet<_> = closures.keys().copied().collect();
+    for (issue, entries) in closures {
+        items
+            .entry(ReleasedItem::Issue(issue))
+            .or_default()
+            .extend(entries);
+    }
+    if items.is_empty() {
+        return Ok(());
+    }
+    let runner = forge.runner().map_err(forge_error)?;
     let marker = format!("<!-- bumpthis:release:{} -->", release.repo.commit.as_str());
     for (item, entries) in items {
+        let closes = match item {
+            ReleasedItem::Issue(issue) if closing.contains(&issue) => Some(issue),
+            _ => None,
+        };
         let message = format!(
             "Released in:\n\n{}",
             entries
@@ -165,10 +244,21 @@ pub(super) fn run(
                 Ok(done) => plan.add(State::from_done(done), action),
                 Err(err) => plan.add(State::NotVerifiable, format!("{action} ({err})")),
             }
+            if let Some(issue) = closes {
+                plan.add(State::Planned, format!("Close issue #{issue}"));
+            }
             continue;
         }
-        if let Err(error) = forge.deliver(item, &runner, &marker, &message) {
+        let delivery = forge.deliver(item, &runner, &marker, &message);
+        if let Err(error) = &delivery {
             eprintln!("Release comment for {item:?}: delivery unconfirmed ({error}).");
+        }
+        if let Some(issue) = closes {
+            if delivery.is_err() {
+                eprintln!("Issue #{issue} stays open until its release comment is confirmed.");
+            } else if let Err(error) = forge.close_issue(issue) {
+                eprintln!("Issue #{issue}: closure unconfirmed ({error}).");
+            }
         }
     }
     Ok(())

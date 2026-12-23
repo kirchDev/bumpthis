@@ -4279,6 +4279,379 @@ notifications = { team = "slack" }"#,
         }
     }
 
+    /// Pull request 23 merged into `dev` on 10 January and introduced every released commit.
+    fn tracker(body: &str, commits: &[&str], issues: Value) -> Value {
+        json!({
+            "pulls": {"23": {"base": "dev", "body": body, "commits": commits,
+                "merged_at": "2026-01-10T12:00:00Z"}},
+            "issues": issues,
+            "fail": {},
+        })
+    }
+
+    fn open_issue() -> Value {
+        json!({"state": "open"})
+    }
+
+    /// A merged release of both packages whose forge answers from `tracker`.
+    fn tracked_release(settings: &str, tracker: &Value) -> (Repo, std::ffi::OsString) {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, settings);
+        fs::write(repo.0.join("mock-comments"), "").unwrap();
+        track(&repo, tracker);
+        (repo, path)
+    }
+
+    fn track(repo: &Repo, tracker: &Value) {
+        fs::write(repo.0.join("tracker.json"), tracker.to_string()).unwrap();
+    }
+
+    fn publish_tracked(repo: &Repo, path: &std::ffi::OsStr) -> String {
+        let out = publish(repo, path);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    }
+
+    fn preview_tracked(repo: &Repo, path: &std::ffi::OsStr) -> String {
+        let out = publish_with(repo, path, "17", &["--dry-run"]);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Every close request in order.
+    fn close_requests(repo: &Repo) -> Vec<String> {
+        fs::read_to_string(repo.0.join("closed-issues"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn comments_on(repo: &Repo, item: u64) -> Vec<String> {
+        let Ok(stored) = fs::read(repo.0.join(format!("comments-{item}"))) else {
+            return Vec::new();
+        };
+        serde_json::from_slice::<Vec<Value>>(&stored)
+            .unwrap()
+            .iter()
+            .map(|comment| comment["body"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_release_closes_the_issues_of_an_integration_branch_by_default() {
+        let issues = json!({"7": open_issue(), "8": open_issue()});
+        let tracker = tracker("Closes #7", &["feat: filters\n\nFixes org/repo#8"], issues);
+        let (repo, path) = tracked_release(ON_DEV, &tracker);
+
+        assert_eq!(publish_tracked(&repo, &path), "");
+
+        assert_eq!(close_requests(&repo), ["7", "8"]);
+        for issue in [7, 8] {
+            let comments = comments_on(&repo, issue);
+            assert_eq!(comments.len(), 1, "{comments:?}");
+            for (name, tag) in [("cli", "v0.1.0"), ("lib", "lib-v0.1.0")] {
+                let link =
+                    format!("{name} v0.1.0 — https://github.com/org/repo/releases/tag/{tag}");
+                assert!(comments[0].contains(&link), "{comments:?}");
+            }
+        }
+        assert!(comments_on(&repo, 23).is_empty());
+    }
+
+    const ON_DEV: &str = "integration-branches = ['dev']";
+
+    #[test]
+    fn closing_can_be_turned_off_and_reports_only_an_explicit_request_without_effect() {
+        let explicit = "close-released-issues = true";
+        let off = format!("{ON_DEV}\nclose-released-issues = false");
+        for (settings, forge, message) in [
+            (off.as_str(), "github", ""),
+            ("release-comments = false", "github", ""),
+            (explicit, "github", "without integration-branches"),
+            (ON_DEV, "gitea", ""),
+            (
+                &format!("{ON_DEV}\n{explicit}"),
+                "gitea",
+                "requires GitHub or GitLab",
+            ),
+        ] {
+            let tracker = tracker("Closes #7", &[], json!({"7": open_issue()}));
+            let (repo, path) = tracked_release(settings, &tracker);
+            let out = publish_with(&repo, &path, "17", &["--forge", forge]);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{settings}: {stderr}");
+            if message.is_empty() {
+                assert_eq!(stderr, "", "{settings} on {forge}");
+            } else {
+                assert!(stderr.contains(message), "{settings}: {stderr}");
+            }
+            assert!(close_requests(&repo).is_empty(), "{settings}");
+            assert!(comments_on(&repo, 7).is_empty(), "{settings}");
+        }
+    }
+
+    #[test]
+    fn only_pull_requests_into_an_integration_branch_close_issues() {
+        for base in ["main", "next"] {
+            let mut tracker = tracker(
+                "Closes #7",
+                &["fix: #8\n\nCloses #8"],
+                json!({"7": open_issue(), "8": open_issue()}),
+            );
+            tracker["pulls"]["23"]["base"] = json!(base);
+            let (repo, path) = tracked_release(ON_DEV, &tracker);
+            assert_eq!(publish_tracked(&repo, &path), "");
+            assert!(close_requests(&repo).is_empty(), "{base}");
+        }
+    }
+
+    #[test]
+    fn closing_reads_keywords_the_way_the_forge_does() {
+        let body = "\
+<!-- Closes #1 -->
+<!--
+Fixes #1
+-->
+Use `Closes #1` or <code>closes #1</code> in the text, see #1.
+
+```md
+Resolves #1
+```
+
+~~~
+Resolves #1
+~~~
+
+- an item
+
+      Closes #1
+
+Closes other/repo#1, closes https://github.com/other/repo/issues/1.
+Closes #2 and resolves #3.
+
+<details>
+Fixes: Org/Repo#4
+</details>
+
+Closes https://github.com/org/repo/issues/5";
+        let issues = json!({
+            "1": open_issue(),
+            "2": {"state": "merged", "type": "PullRequest"},
+            "3": {"state": "open", "repo": "org/elsewhere"},
+            "4": open_issue(),
+            "5": open_issue(),
+            "6": {"state": "closed"},
+        });
+        let commit = "fix: filters\n\nFixes #6\n\n<!-- closes #1 -->";
+        let (repo, path) = tracked_release(ON_DEV, &tracker(body, &[commit], issues));
+
+        assert_eq!(publish_tracked(&repo, &path), "");
+
+        assert_eq!(close_requests(&repo), ["4", "5"]);
+        for untouched in [1, 2, 3, 6] {
+            assert!(comments_on(&repo, untouched).is_empty(), "#{untouched}");
+        }
+    }
+
+    #[test]
+    fn a_closed_issue_shares_its_comment_with_release_comments() {
+        let settings = format!("{ON_DEV}\nrelease-comments = true");
+        let tracker = tracker("Closes #7", &[], json!({"7": open_issue()}));
+        let (repo, path) = tracked_release(&settings, &tracker);
+        let planned = preview_tracked(&repo, &path);
+        assert!(planned.contains("[planned] Close issue #7"), "{planned}");
+        assert!(close_requests(&repo).is_empty());
+
+        for _ in 0..2 {
+            assert_eq!(publish_tracked(&repo, &path), "");
+            assert_eq!(close_requests(&repo), ["7"]);
+            assert_eq!(comments_on(&repo, 7).len(), 1);
+            assert_eq!(comments_on(&repo, 7), comments_on(&repo, 23));
+        }
+        let done = preview_tracked(&repo, &path);
+        assert!(done.contains("[done] Close issue #7"), "{done}");
+    }
+
+    #[test]
+    fn a_failed_step_keeps_the_release_and_a_rerun_completes_only_the_rest() {
+        for (failure, status, missing) in [
+            ("issue 7", 403, "#7"),
+            ("comment 7", 403, "#7"),
+            ("close 7", 503, "#7"),
+            ("commits 23", 503, "#23"),
+        ] {
+            let mut tracker = tracker(
+                "Closes #8",
+                &["fix: filters\n\nCloses #7"],
+                json!({"7": open_issue(), "8": open_issue()}),
+            );
+            tracker["fail"] = json!({failure: status});
+            let (repo, path) = tracked_release(ON_DEV, &tracker);
+
+            let stderr = publish_tracked(&repo, &path);
+            assert!(
+                stderr.contains(missing) && stderr.contains(&format!("HTTP {status}")),
+                "{failure}: {stderr}"
+            );
+            assert_eq!(comments_on(&repo, 8).len(), 1, "{failure}");
+            assert!(close_requests(&repo).contains(&"8".into()), "{failure}");
+
+            fs::remove_file(repo.0.join("closed-issues")).unwrap();
+            tracker["fail"] = json!({});
+            tracker["issues"]["8"]["state"] = json!("closed");
+            track(&repo, &tracker);
+            assert_eq!(publish_tracked(&repo, &path), "", "{failure}");
+            assert_eq!(close_requests(&repo), ["7"], "{failure}");
+            for issue in [7, 8] {
+                assert_eq!(comments_on(&repo, issue).len(), 1, "{failure}: #{issue}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reopened_issue_waits_for_a_later_pull_request() {
+        // Pull request 23 merged on 10 January.
+        let before = json!({"state": "open", "reopened": "2026-01-09T12:00:00Z"});
+        let after = json!({"state": "open", "reopened": "2026-01-11T12:00:00Z"});
+        let issues = json!({"7": before, "8": after});
+        let mut tracker = tracker("Closes #7\nCloses #8", &[], issues);
+        let (repo, path) = tracked_release(ON_DEV, &tracker);
+        assert_eq!(publish_tracked(&repo, &path), "");
+        assert_eq!(close_requests(&repo), ["7"]);
+        assert!(comments_on(&repo, 8).is_empty());
+
+        tracker["issues"]["7"]["reopened"] = json!("2026-03-01T12:00:00Z");
+        track(&repo, &tracker);
+        assert_eq!(publish_tracked(&repo, &path), "");
+        assert_eq!(close_requests(&repo), ["7"], "reopened after the release");
+        assert_eq!(comments_on(&repo, 7).len(), 1);
+        let plan = preview_tracked(&repo, &path);
+        assert!(plan.contains("[done] Leave issue #7 open"), "{plan}");
+
+        tracker["pulls"]["24"] = json!({"base": "dev", "body": "Fixes #8", "commits": [],
+            "merged_at": "2026-01-12T12:00:00Z"});
+        track(&repo, &tracker);
+        let later = repo.git(&["log", "-1", "--format=%H", "--grep=feat: introduce filters"]);
+        let earlier = repo.git(&["log", "-1", "--format=%H", "--grep=chore: configure"]);
+        fs::write(
+            repo.0.join("mock-comments"),
+            json!({earlier: 23, later: 24}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(publish_tracked(&repo, &path), "");
+        assert_eq!(close_requests(&repo), ["7", "8"]);
+    }
+
+    #[test]
+    fn a_reverted_fix_closes_nothing() {
+        let repo = Repo::init(&["-b", "main"]);
+        fs::write(repo.0.join("bumpthis.toml"), ON_DEV).unwrap();
+        fs::write(
+            repo.0.join("package.json"),
+            r#"{"name":"widget","version":"1.0.0"}"#,
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml", "package.json"]);
+        repo.commit("chore: configure");
+        repo.git(&["tag", "v1.0.0"]);
+        let [kept, reverted] = ["kept", "reverted"].map(|file| {
+            fs::write(repo.0.join(file), "fixed").unwrap();
+            repo.git(&["add", file]);
+            repo.commit(&format!("fix: {file}"));
+            repo.git(&["rev-parse", "HEAD"])
+        });
+        repo.git(&["revert", "--no-edit", &reverted]);
+        let path = mock_forge(&repo);
+        let prepared = release(&repo, &path);
+        assert!(prepared.status.success(), "{prepared:?}");
+        merge_prepared(&repo, MergeMethod::MergeCommit);
+        let mut tracker = tracker(
+            "Closes #7",
+            &[],
+            json!({"7": open_issue(), "8": open_issue()}),
+        );
+        tracker["pulls"]["24"] = tracker["pulls"]["23"].clone();
+        tracker["pulls"]["24"]["body"] = json!("Closes #8");
+        track(&repo, &tracker);
+        fs::write(
+            repo.0.join("mock-comments"),
+            json!({kept: 23, reverted: 24}).to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(publish_tracked(&repo, &path), "");
+
+        assert_eq!(close_requests(&repo), ["7"]);
+        assert!(comments_on(&repo, 8).is_empty());
+    }
+
+    #[test]
+    fn a_stable_release_closes_what_its_candidate_left_open() {
+        let (repo, path, mut pull) = published_candidate_with(ON_DEV);
+        let head = "bumpthis/release/main";
+        let tracker = tracker("Closes #7", &[], json!({"7": open_issue()}));
+        track(&repo, &tracker);
+        let answer_comments = repo.0.join("mock-comments");
+        fs::write(&answer_comments, "").unwrap();
+        publish_tracked(&repo, &path);
+        assert!(close_requests(&repo).is_empty());
+        assert!(comments_on(&repo, 7).is_empty());
+
+        fs::remove_file(&answer_comments).unwrap();
+        let promotion = release_with(&repo, &path, &["--promote", "17"]);
+        assert!(promotion.status.success(), "{promotion:?}");
+        repo.git(&["merge", "--ff-only", head]);
+        let commit = repo.git(&["rev-parse", "HEAD"]);
+        pull["number"] = json!(18);
+        pull["head"]["sha"] = json!(commit);
+        pull["merge_commit_sha"] = json!(commit);
+        fs::write(repo.0.join("promotion.json"), pull.to_string()).unwrap();
+        fs::write(&answer_comments, "").unwrap();
+        let published = publish_with(&repo, &path, "18", &["--promote", "17"]);
+        assert!(published.status.success(), "{published:?}");
+        assert_eq!(close_requests(&repo), ["7"]);
+        assert_eq!(comments_on(&repo, 7).len(), 1);
+    }
+
+    #[test]
+    fn a_gitlab_release_closes_issues_despite_the_promotion_merge_request() {
+        let mut tracker = tracker(
+            "Closes #7",
+            &["fix: filters\n\nImplements org/repo#8"],
+            json!({"7": open_issue(), "8": open_issue()}),
+        );
+        // The promotion lists every commit that it carried to the release branch.
+        tracker["pulls"]["30"] = json!({"base": "main", "head": "dev", "body": "Closes #9",
+            "commits": [], "merged_at": "2026-01-20T12:00:00Z"});
+        for issue in ["7", "8"] {
+            tracker["issues"][issue]["reopened"] = Value::Null;
+        }
+        let (repo, path) = tracked_release(ON_DEV, &tracker);
+        for _ in 0..2 {
+            let out = publish_with(&repo, &path, "17", &["--forge", "gitlab"]);
+            assert!(out.status.success(), "{out:?}");
+            assert!(out.stderr.is_empty(), "{out:?}");
+            assert_eq!(close_requests(&repo), ["7", "8"]);
+            for issue in [7, 8] {
+                assert_eq!(comments_on(&repo, issue).len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_off_commit_list_is_reported() {
+        let mut commits = vec!["fix: filters"; 250];
+        commits[249] = "fix: filters\n\nCloses #7";
+        let (repo, path) =
+            tracked_release(ON_DEV, &tracker("", &commits, json!({"7": open_issue()})));
+        let stderr = publish_tracked(&repo, &path);
+        assert!(
+            stderr.contains("first 250 commits of pull request #23"),
+            "{stderr}"
+        );
+        assert_eq!(close_requests(&repo), ["7"]);
+    }
+
     fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {
         // This fixture can have two concurrent publishers. Each invocation
         // needs its own interpreter to observe the other publisher's writes.
@@ -4968,6 +5341,10 @@ fi
     }
 
     fn published_candidate() -> (Repo, std::ffi::OsString, Value) {
+        published_candidate_with("")
+    }
+
+    fn published_candidate_with(settings: &str) -> (Repo, std::ffi::OsString, Value) {
         let repo = Repo::init(&["-b", "main"]);
         fs::write(
             repo.0.join("package.json"),
@@ -4977,7 +5354,7 @@ fi
         fs::write(repo.0.join("package-lock.json"), r#"{"name":"widget","version":"0.0.0","lockfileVersion":3,"packages":{"":{"name":"widget","version":"0.0.0"}}}"#).unwrap();
         fs::write(
             repo.0.join("bumpthis.toml"),
-            "release-commands.before-commit = { argv = ['sh', 'versions.sh'], paths = ['versions.json'] }\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n",
+            format!("{settings}\nrelease-commands.before-commit = {{ argv = ['sh', 'versions.sh'], paths = ['versions.json'] }}\nmajor-tag = true\nsignoff = 'Release Bot <bot@example.org>'\nchangelog-date-format = '%d/%m/%Y'\n[publish]\n'.' = 'npm'\n"),
         )
         .unwrap();
         fs::write(
