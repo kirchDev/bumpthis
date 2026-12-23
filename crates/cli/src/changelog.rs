@@ -60,8 +60,9 @@ impl LinkBase {
     }
 }
 
-/// Read same-project issue numbers from a forge's closing clauses.
-fn closing_issues(message: &str, base: &LinkBase) -> BTreeSet<u64> {
+/// Read same-project issue numbers from a forge's closing clauses. GitHub
+/// references through `owner/repo#1` or a URL count only when `scoped`.
+pub(crate) fn closing_issues(message: &str, base: &LinkBase, scoped: bool) -> BTreeSet<u64> {
     let gitlab = matches!(base.provider, Provider::Gitlab);
     let mut issues = BTreeSet::new();
     let keyword_space = |c: char| if gitlab { c == ' ' } else { c.is_whitespace() };
@@ -111,7 +112,8 @@ fn closing_issues(message: &str, base: &LinkBase) -> BTreeSet<u64> {
                     .unwrap_or(rest)
                     .trim_start_matches(' ');
             }
-            let Some((number, tail)) = issue_reference(rest, gitlab.then_some(&base.repository))
+            let Some((number, tail)) =
+                issue_reference(rest, (gitlab || scoped).then_some(&base.repository), gitlab)
             else {
                 break;
             };
@@ -135,31 +137,39 @@ fn closing_issues(message: &str, base: &LinkBase) -> BTreeSet<u64> {
     issues
 }
 
-/// Return the rest of the clause, skipping references to other GitLab projects.
+/// Return the rest of the clause, skipping references to other projects.
 fn issue_reference<'a>(
     text: &'a str,
-    gitlab: Option<&Repository>,
+    repository: Option<&Repository>,
+    gitlab: bool,
 ) -> Option<(Option<u64>, &'a str)> {
     let token = text.split(|c: char| c == ',' || c.is_whitespace()).next()?;
     let (digits, local) = if let Some(digits) = token.strip_prefix('#') {
         (digits, true)
     } else {
-        let repository = gitlab?;
+        let repository = repository?;
         let scoped_project;
         let (host, project, digits) = if let Some(url) = token
             .strip_prefix("https://")
             .or_else(|| token.strip_prefix("http://"))
         {
             let (host, path) = url.split_once('/')?;
-            let (project, issue) = path.split_once("/-/")?;
-            let digits = issue
-                .strip_prefix("issues/")
-                .or_else(|| issue.strip_prefix("work_items/"))?;
+            let (project, digits) = if gitlab {
+                let (project, issue) = path.split_once("/-/")?;
+                let digits = issue
+                    .strip_prefix("issues/")
+                    .or_else(|| issue.strip_prefix("work_items/"))?;
+                (project, digits)
+            } else {
+                path.split_once("/issues/")?
+            };
             (host, project, digits)
         } else {
             let (project, digits) = token.split_once('#')?;
             let path = if project.contains('/') {
                 project
+            } else if !gitlab {
+                return None;
             } else {
                 let (namespace, _) = repository.project().rsplit_once('/')?;
                 scoped_project = format!("{namespace}/{project}");
@@ -256,9 +266,9 @@ fn entries(prediction: &Prediction) -> Vec<ChangelogEntry<'_, String>> {
                     details.commit_url = Some(format!("{}/{id}", base.commits));
                 }
                 if options.changelog_issue_references == Some(true) {
-                    let mut numbers = closing_issues(&commit.message, base);
+                    let mut numbers = closing_issues(&commit.message, base, false);
                     if let Some(body) = pulls.body(id).filter(|_| !promoted(id)) {
-                        numbers.extend(closing_issues(body, base));
+                        numbers.extend(closing_issues(body, base, false));
                     }
                     details.issues = numbers
                         .into_iter()

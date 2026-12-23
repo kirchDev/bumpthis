@@ -12,6 +12,7 @@ repository.workspace = true
 base64 = "0.23"
 bumpthis-core = { path = "../core", version = "0.7.0" }
 bumpthis-git = { path = "../git", version = "0.7.1" }
+jiff = { version = "1.1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

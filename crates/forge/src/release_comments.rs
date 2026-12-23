@@ -1,5 +1,6 @@
 //! Forge evidence and idempotent delivery for post-publication comments.
 use crate::{Discussion, Error, GitHub, GitLab, ObjectId, ReleasePulls};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -7,6 +8,31 @@ pub enum ReleasedItem {
     Pull(u64),
     Issue(u64),
 }
+
+/// A merged pull request that carried a released commit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReleasedPull {
+    pub number: u64,
+    /// The branch it merged into, when the forge reports one.
+    pub base: Option<String>,
+    pub body: String,
+    merged_at: Option<Timestamp>,
+    promotion: bool,
+}
+
+/// An issue number named by released pull requests, as the forge records it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedIssue {
+    Open,
+    Closed,
+    /// Reopened since the last of the pull requests merged.
+    Reopened,
+    /// A pull request, or an issue that moved to another repository.
+    Elsewhere,
+}
+
+/// GitHub's limit for the commit list of one pull request.
+const GITHUB_COMMIT_LIMIT: usize = 250;
 
 pub enum ReleaseComments<'a> {
     Bitbucket(&'a crate::BitbucketCloud),
@@ -27,23 +53,169 @@ impl ReleaseComments<'_> {
         self.discussion(0)?.runner()
     }
 
-    pub fn pull(&self, commit: &ObjectId) -> Result<Option<u64>, Error> {
-        match self {
-            Self::Bitbucket(forge) => forge.released_pull(commit),
-            Self::GitHub(forge) => Ok(forge.merged_pull_details(commit)?.map(|p| p.number)),
+    /// The one pull request that introduced this commit. A promotion of an
+    /// integration branch lists the commit too and yields to the other pull request.
+    pub fn pull(
+        &self,
+        commit: &ObjectId,
+        integration_branches: &[String],
+    ) -> Result<Option<ReleasedPull>, Error> {
+        let promotes = |local: bool, head: Option<&str>| {
+            local && head.is_some_and(|head| integration_branches.iter().any(|b| b == head))
+        };
+        let mut pulls: Vec<_> = match self {
+            Self::Bitbucket(forge) => {
+                return Ok(forge.released_pull(commit)?.map(|number| ReleasedPull {
+                    number,
+                    base: None,
+                    body: String::new(),
+                    merged_at: None,
+                    promotion: false,
+                }));
+            }
+            Self::GitHub(forge) => forge
+                .merged_commit_pulls(commit)?
+                .into_iter()
+                .map(|pull| ReleasedPull {
+                    number: pull.number,
+                    promotion: promotes(pull.local_head, pull.head_ref.as_deref()),
+                    merged_at: pull.merged_at.as_deref().and_then(timestamp),
+                    base: pull.base_ref,
+                    body: pull.body,
+                })
+                .collect(),
             Self::GitLab(_, project) => {
                 let rows = self.pages(&format!(
                     "/repository/commits/{}/merge_requests",
                     commit.as_str()
                 ))?;
-                let mut merged = rows
-                    .iter()
-                    .filter(|row| row["state"] == "merged" && row["target_project_id"] == *project);
-                match (merged.next(), merged.next()) {
-                    (Some(row), None) => Ok(Some(number(row, "iid")?)),
-                    _ => Ok(None),
-                }
+                rows.iter()
+                    .filter(|row| row["state"] == "merged" && row["target_project_id"] == *project)
+                    .map(|row| {
+                        Ok(ReleasedPull {
+                            number: number(row, "iid")?,
+                            base: row["target_branch"].as_str().map(str::to_owned),
+                            body: row["description"].as_str().unwrap_or_default().to_owned(),
+                            merged_at: row["merged_at"].as_str().and_then(timestamp),
+                            promotion: promotes(
+                                row["source_project_id"] == *project,
+                                row["source_branch"].as_str(),
+                            ),
+                        })
+                    })
+                    .collect::<Result<_, Error>>()?
             }
+        };
+        if pulls.len() > 1 {
+            pulls.retain(|pull| !pull.promotion);
+        }
+        Ok(if pulls.len() == 1 { pulls.pop() } else { None })
+    }
+
+    /// Every commit message of a pull request, and whether the forge may have cut the list off.
+    pub fn commit_messages(&self, pull: u64) -> Result<(Vec<String>, bool), Error> {
+        let (path, field) = match self {
+            Self::Bitbucket(_) => return Ok(Default::default()),
+            Self::GitHub(_) => (format!("/pulls/{pull}/commits"), "/commit/message"),
+            Self::GitLab(..) => (format!("/merge_requests/{pull}/commits"), "/message"),
+        };
+        let messages = self
+            .pages(&path)?
+            .iter()
+            .map(|row| {
+                let message = row.pointer(field).and_then(Value::as_str);
+                message.map(str::to_owned).ok_or(Error::InvalidResponse)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let cut = matches!(self, Self::GitHub(_)) && messages.len() >= GITHUB_COMMIT_LIMIT;
+        Ok((messages, cut))
+    }
+
+    /// Read an issue that these pull requests name.
+    pub fn named_issue(&self, issue: u64, pulls: &[&ReleasedPull]) -> Result<NamedIssue, Error> {
+        let reopened = match self {
+            Self::Bitbucket(_) => return Ok(NamedIssue::Elsewhere),
+            Self::GitHub(_) => {
+                let discussion = self.discussion(issue)?;
+                let (owner, repo) = discussion
+                    .project
+                    .split_once('/')
+                    .ok_or(Error::InvalidResponse)?;
+                let result = discussion.graphql(&json!({"query": GITHUB_ISSUE,
+                    "variables":{"owner":owner,"repo":repo,"number":issue}}))?;
+                let row = &result["data"]["repository"]["issueOrPullRequest"];
+                match row["__typename"].as_str() {
+                    Some("Issue") => {}
+                    Some("PullRequest") => return Ok(NamedIssue::Elsewhere),
+                    _ => return Err(Error::InvalidResponse),
+                }
+                let home = row["repository"]["nameWithOwner"]
+                    .as_str()
+                    .ok_or(Error::InvalidResponse)?;
+                if !home.eq_ignore_ascii_case(discussion.project) {
+                    return Ok(NamedIssue::Elsewhere);
+                }
+                match row["state"].as_str() {
+                    Some("OPEN") => {}
+                    Some("CLOSED") => return Ok(NamedIssue::Closed),
+                    _ => return Err(Error::InvalidResponse),
+                }
+                row["timelineItems"]["nodes"]
+                    .as_array()
+                    .ok_or(Error::InvalidResponse)?
+                    .iter()
+                    .map(|event| instant(event, "createdAt"))
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            Self::GitLab(forge, project) => {
+                let path = format!("/issues/{issue}");
+                let row: Value = forge.discussion(issue)?.api.request("GET", &path, None)?;
+                if row["project_id"] != *project || row["moved_to_id"].is_u64() {
+                    return Ok(NamedIssue::Elsewhere);
+                }
+                match row["state"].as_str() {
+                    Some("opened") => {}
+                    Some("closed") => return Ok(NamedIssue::Closed),
+                    _ => return Err(Error::InvalidResponse),
+                }
+                self.pages(&format!("{path}/resource_state_events"))?
+                    .iter()
+                    .filter(|event| event["state"] != "closed")
+                    .map(|event| instant(event, "created_at"))
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        let merged = pulls.iter().filter_map(|pull| pull.merged_at).max();
+        // Without a merge time, any reopening keeps the issue open.
+        Ok(match reopened.into_iter().max() {
+            Some(reopened) if merged.is_none_or(|merged| merged <= reopened) => {
+                NamedIssue::Reopened
+            }
+            _ => NamedIssue::Open,
+        })
+    }
+
+    /// Close an issue as completed.
+    pub fn close_issue(&self, issue: u64) -> Result<(), Error> {
+        let (method, payload) = match self {
+            Self::Bitbucket(_) => {
+                return Err(Error::Invalid("Bitbucket Cloud has no issue tracker"));
+            }
+            Self::GitHub(_) => (
+                "PATCH",
+                json!({"state":"closed", "state_reason":"completed"}),
+            ),
+            Self::GitLab(..) => ("PUT", json!({"state_event":"close"})),
+        };
+        let path = format!("/issues/{issue}");
+        let row: Value = self
+            .discussion(issue)?
+            .api
+            .request(method, &path, Some(&payload))?;
+        if row["state"] == "closed" {
+            Ok(())
+        } else {
+            Err(Error::InvalidResponse)
         }
     }
 
@@ -182,6 +354,33 @@ impl ReleaseComments<'_> {
 fn number(row: &Value, key: &str) -> Result<u64, Error> {
     row[key].as_u64().ok_or(Error::InvalidResponse)
 }
+
+fn timestamp(text: &str) -> Option<Timestamp> {
+    text.parse().ok()
+}
+
+fn instant(row: &Value, key: &str) -> Result<Timestamp, Error> {
+    row[key]
+        .as_str()
+        .and_then(timestamp)
+        .ok_or(Error::InvalidResponse)
+}
+
+const GITHUB_ISSUE: &str = r#"
+query($owner:String!, $repo:String!, $number:Int!) {
+  repository(owner:$owner, name:$repo) {
+    issueOrPullRequest(number:$number) {
+      __typename
+      ... on Issue {
+        state
+        repository { nameWithOwner }
+        timelineItems(last:1, itemTypes:[REOPENED_EVENT]) {
+          nodes { ... on ReopenedEvent { createdAt } }
+        }
+      }
+    }
+  }
+}"#;
 
 const GITHUB_CLOSURES: &str = r#"
 query($owner:String!, $repo:String!, $pr:Int!, $after:String) {
