@@ -1,3 +1,21 @@
+# 0.11.0 (2026-12-23)
+
+## Features
+
+- **cli:** explain commit and release impact in the agent skill (#322, [873ae26](https://github.com/kirchdev/bumpthis/commit/873ae26e62211bbe384f32e1d3891ec0ad27d66d))
+
+## Fixed issues close with the release
+
+bumpthis now closes the issues that a release fixes when their pull requests merged into an integration branch.
+
+After the update, repositories with `integration-branches` on GitHub or GitLab close and comment on these issues after each stable release. The publishing token needs to write issues. On GitHub that is `issues: write`, which callers of `reusable-release.yml` request with its `close-released-issues` input. Without it, the run reports the missing access and the release still succeeds. Set `close-released-issues = false` to keep the issues open.
+
+## pnpm workspaces publish with `pnpm pack`
+
+bumpthis now packs npm packages in a pnpm workspace with `pnpm pack`. Pack scripts such as `prepack` run, and `workspace:` and `catalog:` ranges become real versions in the published package. The new `release-commands.before-publication` command prepares the checkout once before any package is packed.
+
+After the update, a repository with a committed `pnpm-workspace.yaml` that publishes to npm needs pnpm in its release job, and its pack scripts run. Packages with `workspace:` dependencies also need the workspace installed, for example with `argv = ["pnpm", "install", "--frozen-lockfile"]` as the before-publication command. Set `npm-pack = "npm"` to keep packing with npm and scripts disabled.
+
 # 0.10.0 (2026-12-22)
 
 ## Features

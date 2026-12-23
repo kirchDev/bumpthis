@@ -1,3 +1,9 @@
+# 0.11.0 (2026-12-23)
+
+## Features
+
+- **release:** close fixed issues that a release ships from an integration branch (#321, [fcdd7ff](https://github.com/kirchdev/bumpthis/commit/fcdd7ff9505e2778084a0a42f1efddd5c4a22fd7))
+
 # 0.9.0 (2026-12-21)
 
 ## Dependencies
