@@ -2,6 +2,15 @@
   "name": "bumpthis-www",
   "private": true,
   "description": "Documentation for bumpthis, rendered with duxt.",
+  "homepage": "https://bumpthis.dev",
+  "bugs": {
+    "url": "https://github.com/kirchDev/bumpthis/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kirchDev/bumpthis.git",
+    "directory": "apps/www"
+  },
   "type": "module",
   "scripts": {
     "dev": "pnpm --dir ../.. build:playground && nuxt dev",
