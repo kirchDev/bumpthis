@@ -9,7 +9,7 @@ permissions: {}
 
 env:
   # Must support every key in bumpthis.toml. Raise it with the Action pins below.
-  BUMPTHIS_CLI_VERSION: bumpthis-v0.7.1
+  BUMPTHIS_CLI_VERSION: bumpthis-v0.11.0
 
 concurrency:
   group: bumpthis-pr-preview-${{ github.event.pull_request.number }}
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@003e1e61ab7b677d66fddf144ef21ec9e4e1f5a1 # bumpthis-v0.7.1
+        uses: kirchDev/bumpthis@af5083b9b2f03faac14e5bf67e40d107424b55d4 # bumpthis-v0.11.0
         with:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
@@ -56,7 +56,7 @@ jobs:
     permissions: {}
     steps:
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@003e1e61ab7b677d66fddf144ef21ec9e4e1f5a1 # bumpthis-v0.7.1
+        uses: kirchDev/bumpthis@af5083b9b2f03faac14e5bf67e40d107424b55d4 # bumpthis-v0.11.0
         with:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
