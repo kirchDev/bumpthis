@@ -113,12 +113,25 @@ pub fn read_root_files_bounded(
 
 /// Find the commit that introduced a numbered line in a committed file.
 pub fn line_origin(root: &Path, revision: &str, path: &str, line: usize) -> Result<String, Error> {
+    line_source(root, revision, path, line).map(|(commit, _)| commit)
+}
+
+/// Find the commit that introduced a line and the path the file had there.
+/// It differs from the requested path after a detected rename.
+pub fn line_source(
+    root: &Path,
+    revision: &str,
+    path: &str,
+    line: usize,
+) -> Result<(String, String), Error> {
     let commit = resolve_commit(root, revision)?;
     let range = format!("{line},{line}");
     let out = output_bytes(git(
         root,
         &[
             "--literal-pathspecs",
+            "-c",
+            "core.quotePath=false",
             "blame",
             "--no-textconv",
             "--porcelain",
@@ -133,7 +146,14 @@ pub fn line_origin(root: &Path, revision: &str, path: &str, line: usize) -> Resu
     if id.len() != commit.len() || !id.iter().all(u8::is_ascii_hexdigit) {
         return Err(invalid_object("invalid Git blame commit", revision));
     }
-    Ok(String::from_utf8(id.to_vec()).expect("validated hexadecimal object id"))
+    let source = out
+        .split(|b| *b == b'\n')
+        .find_map(|line| line.strip_prefix(b"filename "))
+        .ok_or_else(|| invalid_object("missing Git blame path", revision))?;
+    Ok((
+        String::from_utf8(id.to_vec()).expect("validated hexadecimal object id"),
+        String::from_utf8_lossy(source).into_owned(),
+    ))
 }
 
 /// Pin a revision for a sequence of reads.

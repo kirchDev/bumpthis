@@ -371,6 +371,9 @@ if (root / "mock-comments").exists():
             comments.append({"id": len(comments) + 1, "user": {"login": "release-bot"}, **payload})
             file.write_text(json.dumps(comments))
         respond(comments)
+associations = root / "pull-associations"
+if associations.exists() and path.startswith("/commits/") and "/pulls?" in path:
+    respond(json.loads(associations.read_text()).get(path.split("/")[2], []))
 if path.startswith("/issues/") and "/comments?" in path:
     respond([])
 if path.startswith("/issues/") and path.removeprefix("/issues/").isdigit():
@@ -498,7 +501,11 @@ if path.startswith("/releases/") and path.split("/")[-1].isdigit():
     respond({}, 404)
 if path.startswith("/releases/tags/"):
     record = root / ("release-" + path.split("/")[-1])
+    if (root / "fail-release-lookup").exists():
+        respond({}, 500)
     found = record.exists() and not lagging(record)
+    if found and (root / "hide-drafts").exists():  # as GitHub does for this endpoint
+        found = not json.loads(record.read_text()).get("draft")
     respond(json.loads(record.read_text()) if found else {}, 200 if found else 404)
 if path == "/releases" and method == "POST":
     if (root / "interrupt").exists():

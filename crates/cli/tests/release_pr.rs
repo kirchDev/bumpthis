@@ -2478,6 +2478,7 @@ changelog-template = """
     enum MergeMethod {
         MergeCommit,
         Squash,
+        Rebase,
         FastForward,
     }
 
@@ -2614,6 +2615,10 @@ suite = ["cli", "lib"]
             MergeMethod::Squash => {
                 repo.git(&["merge", "--squash", &head]);
                 repo.commit("chore: integrate release");
+            }
+            MergeMethod::Rebase => {
+                repo.git(&["cherry-pick", &head]);
+                assert_ne!(repo.git(&["rev-parse", "HEAD"]), head);
             }
             MergeMethod::FastForward => {
                 repo.git(&["merge", "--ff-only", &head]);
@@ -6448,6 +6453,531 @@ publish = { cli = "npm", lib = "npm" }"#,
                 let news = repo.git(&["show", &format!("{head}:docs/NEWS.md")]);
                 assert!(news.find("# api 0.1.0").unwrap() < news.find("# web 0.1.0").unwrap());
             }
+        }
+    }
+
+    /// Preparation with `--github-release-only` while the previous release is unpublished.
+    mod unpublished {
+        use super::*;
+
+        const ONLY: &str = "--github-release-only";
+        const HEAD: &str = "bumpthis/release/main";
+
+        fn configured(files: &[(&str, &str)]) -> Repo {
+            let repo = Repo::init(&["-b", "main"]);
+            for (dir, name) in [("", "widget"), ("api/", "api"), ("web/", "web")] {
+                let manifest = json!({"name": name, "version": "0.0.0"}).to_string();
+                write(&repo, &format!("{dir}package.json"), &manifest);
+            }
+            for (file, text) in files {
+                write(&repo, file, text);
+            }
+            repo.git(&["add", "."]);
+            repo.commit("chore: configure");
+            repo
+        }
+
+        fn write(repo: &Repo, file: &str, text: &str) {
+            let path = repo.0.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        fn change(repo: &Repo, file: &str, message: &str) {
+            write(repo, file, message);
+            repo.git(&["add", file]);
+            repo.commit(message);
+        }
+
+        /// List the managed pull request for the commit that wrote the release and its merge.
+        fn associate(repo: &Repo, pull: &Value) {
+            let file = repo.0.join("pull-associations");
+            let mut known: Value = fs::read(&file).map_or_else(
+                |_| json!({}),
+                |bytes| serde_json::from_slice(&bytes).unwrap(),
+            );
+            for commit in [&pull["merge_commit_sha"], &pull["head"]["sha"]] {
+                known[commit.as_str().unwrap()] = json!([pull]);
+            }
+            fs::write(file, known.to_string()).unwrap();
+        }
+
+        /// Prepare the pending release, merge it and leave the publication to the test.
+        fn merge_release(repo: &Repo, path: &std::ffi::OsStr, method: MergeMethod) -> Value {
+            let out = release_with(repo, path, &[ONLY]);
+            assert!(out.status.success(), "{out:?}");
+            let pull = merge_prepared(repo, method);
+            associate(repo, &pull);
+            // A merged PR is no longer returned by the forge's open-pull query.
+            for marker in ["promotion-open", "creates"] {
+                let _ = fs::remove_file(repo.0.join(marker));
+            }
+            pull
+        }
+
+        fn merged_with(config: &str, method: MergeMethod) -> (Repo, std::ffi::OsString, Value) {
+            let repo = configured(&[("bumpthis.toml", config)]);
+            repo.commit("feat: first release");
+            let path = mock_forge(&repo);
+            let pull = merge_release(&repo, &path, method);
+            (repo, path, pull)
+        }
+
+        fn merged() -> (Repo, std::ffi::OsString, Value) {
+            merged_with("", MergeMethod::MergeCommit)
+        }
+
+        fn publish_only(repo: &Repo, path: &std::ffi::OsStr) {
+            let out = publish_with(repo, path, "17", &[ONLY]);
+            assert!(out.status.success(), "{out:?}");
+        }
+
+        /// The tag is created before the forge refuses the release record.
+        fn publish_only_the_tag(repo: &Repo, path: &std::ffi::OsStr) {
+            fs::write(repo.0.join("interrupt"), "").unwrap();
+            let out = publish_with(repo, path, "17", &[ONLY]);
+            assert!(!out.status.success(), "{out:?}");
+            fs::remove_file(repo.0.join("interrupt")).unwrap();
+            assert_eq!(repo.git(&["tag", "--list"]), "v0.1.0");
+        }
+
+        /// The run fails before any write. Returns the message and the help text.
+        fn stopped(repo: &Repo, path: &std::ffi::OsStr) -> (String, String) {
+            let refs = repo.git(&["show-ref"]);
+            let writes = fs::read(repo.0.join("writes")).ok();
+            let out = release_with(repo, path, &[ONLY, "--json"]);
+            assert!(!out.status.success(), "{out:?}");
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["error"]["code"], "release.unpublished", "{doc}");
+            assert_eq!(repo.git(&["show-ref"]), refs);
+            assert_eq!(fs::read(repo.0.join("writes")).ok(), writes);
+            assert!(!repo.0.join("promotion-open").exists());
+            let text = |key: &str| doc["error"][key].as_str().unwrap().to_owned();
+            (text("message"), text("suggestion"))
+        }
+
+        fn prepares(repo: &Repo, path: &std::ffi::OsStr, version: &str, file: &str) {
+            let out = release_with(repo, path, &[ONLY, "--json"]);
+            assert!(out.status.success(), "{out:?}");
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["data"]["state"], "open", "{doc}");
+            let notes = repo.git(&["show", &format!("{HEAD}:{file}")]);
+            assert!(
+                notes.contains(&format!("{version} (2026-02-03)")),
+                "{notes}"
+            );
+        }
+
+        #[test]
+        fn a_missing_tag_stops_until_the_release_run_is_repeated() {
+            let (repo, path, pull) = merged();
+            let (message, help) = stopped(&repo, &path);
+            for part in [
+                "0.1.0 with tag v0.1.0",
+                "#17",
+                pull["merge_commit_sha"].as_str().unwrap(),
+                "the tag is not in the history of main",
+                "there is no GitHub release",
+            ] {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+            assert!(
+                help.contains("Rerun the release run of that merge"),
+                "{help}"
+            );
+
+            let preview = release_with(&repo, &path, &[ONLY, "--dry-run"]);
+            assert_eq!(preview.status.code(), Some(2), "{preview:?}");
+            let steps = String::from_utf8_lossy(&preview.stdout);
+            assert!(
+                steps.contains("[blocked] error[release.unpublished]"),
+                "{steps}"
+            );
+
+            publish_only(&repo, &path);
+            prepares(&repo, &path, "0.1.1", "CHANGELOG.md");
+        }
+
+        #[test]
+        fn only_github_release_only_runs_stop() {
+            let (repo, path, _) = merged();
+            let out = release(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+        }
+
+        #[test]
+        fn an_open_release_pull_request_stays_as_it_is() {
+            let (repo, path, _) = merged();
+            publish_only(&repo, &path);
+            prepares(&repo, &path, "0.1.1", "CHANGELOG.md");
+            repo.git(&["tag", "-d", "v0.1.0"]);
+            repo.commit("feat: another change");
+            let refs = repo.git(&["show-ref"]);
+            let body = fs::read(repo.0.join("pull-body")).unwrap();
+            let out = release_with(&repo, &path, &[ONLY]);
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("release.unpublished"),
+                "{out:?}"
+            );
+            assert_eq!(repo.git(&["show-ref"]), refs);
+            assert_eq!(fs::read(repo.0.join("pull-body")).unwrap(), body);
+            assert!(repo.0.join("promotion-open").exists());
+        }
+
+        #[test]
+        fn a_missing_github_release_stops_with_and_without_pending_commits() {
+            let (repo, path, pull) = merged();
+            publish_only_the_tag(&repo, &path);
+            for pending in [true, false] {
+                if !pending {
+                    let merge = pull["merge_commit_sha"].as_str().unwrap();
+                    repo.git(&["reset", "-q", "--hard", merge]);
+                }
+                let (message, help) = stopped(&repo, &path);
+                assert!(message.contains("0.1.0 with tag v0.1.0"), "{message}");
+                assert!(message.contains("there is no GitHub release"), "{message}");
+                assert!(!message.contains("history"), "{message}");
+                assert!(help.contains("Rerun the release run"), "{help}");
+            }
+            publish_only(&repo, &path);
+            let out = release_with(&repo, &path, &[ONLY]);
+            assert!(out.status.success(), "{out:?}");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("No release pending"));
+        }
+
+        #[test]
+        fn a_draft_stops_and_the_help_depends_on_the_configuration() {
+            for configured in [true, false] {
+                let (repo, path, _) =
+                    merged_with(&format!("draft = {configured}\n"), MergeMethod::MergeCommit);
+                publish_only(&repo, &path);
+                fs::write(repo.0.join("hide-drafts"), "").unwrap();
+                let file = repo.0.join("release-v0.1.0");
+                let mut record: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                if !configured {
+                    record["draft"] = json!(true);
+                    record["prerelease"] = json!(false);
+                    fs::write(&file, record.to_string()).unwrap();
+                }
+                assert_eq!(record["draft"], true);
+
+                let (message, help) = stopped(&repo, &path);
+                assert!(message.contains("still a draft"), "{message}");
+                assert_eq!(
+                    help.contains("Publish the draft release"),
+                    configured,
+                    "{help}"
+                );
+                assert_eq!(
+                    help.contains("Rerun the release run"),
+                    !configured,
+                    "{help}"
+                );
+
+                record["draft"] = json!(false);
+                fs::write(&file, record.to_string()).unwrap();
+                prepares(&repo, &path, "0.1.1", "CHANGELOG.md");
+            }
+        }
+
+        #[test]
+        fn a_missing_draft_release_needs_the_rerun_and_the_publication() {
+            let (repo, path, _) = merged_with("draft = true\n", MergeMethod::MergeCommit);
+            let (_, help) = stopped(&repo, &path);
+            assert!(help.contains("Rerun the release run"), "{help}");
+            assert!(help.contains("publish its draft release"), "{help}");
+        }
+
+        #[test]
+        fn a_candidate_stops_like_a_stable_version() {
+            let repo = configured(&[("bumpthis.toml", "")]);
+            repo.commit("feat: first release");
+            let path = mock_forge(&repo);
+            let out = release_with(&repo, &path, &[ONLY, "--prerelease", "rc"]);
+            assert!(out.status.success(), "{out:?}");
+            associate(&repo, &merge_prepared(&repo, MergeMethod::MergeCommit));
+            let (message, _) = stopped(&repo, &path);
+            assert!(
+                message.contains("0.1.0-rc.1 with tag v0.1.0-rc.1"),
+                "{message}"
+            );
+        }
+
+        #[test]
+        fn the_first_release_works_with_and_without_a_foreign_changelog() {
+            for notes in [None, Some("# 1.0.0 (2020-01-01)\n\n- Imported\n")] {
+                let repo = configured(&[("bumpthis.toml", "")]);
+                if let Some(notes) = notes {
+                    change(&repo, "CHANGELOG.md", notes);
+                }
+                repo.commit("feat: first release");
+                let path = mock_forge(&repo);
+                forge::release_api(&repo);
+                fs::write(repo.0.join("pull-associations"), "{}").unwrap();
+                prepares(&repo, &path, "0.1.0", "CHANGELOG.md");
+            }
+        }
+
+        #[test]
+        fn a_heading_in_the_root_commit_does_not_stop_the_first_release() {
+            let repo = Repo::init(&["-b", "main"]);
+            write(
+                &repo,
+                "package.json",
+                r#"{"name":"widget","version":"0.0.0"}"#,
+            );
+            repo.git(&["add", "package.json"]);
+            change(&repo, "CHANGELOG.md", "# 1.0.0 (2020-01-01)\n");
+            change(&repo, "file", "feat: first release");
+            let path = mock_forge(&repo);
+            forge::release_api(&repo);
+            fs::write(repo.0.join("pull-associations"), "{}").unwrap();
+            prepares(&repo, &path, "0.1.0", "CHANGELOG.md");
+        }
+
+        #[test]
+        fn every_component_is_checked_beyond_the_latest_release() {
+            let components = "[components.api]\npath = 'api'\n[components.web]\npath = 'web'\n";
+            let shared = format!(
+                "changelog-aggregation = 'by-component'\n[changelog-files]\napi = 'docs/NOTES.md'\nweb = 'docs/NOTES.md'\n{components}"
+            );
+            for config in [components, &shared] {
+                let repo = configured(&[("bumpthis.toml", config)]);
+                let path = mock_forge(&repo);
+                let mut first = None;
+                for name in ["api", "web"] {
+                    change(&repo, &format!("{name}/file"), &format!("feat: add {name}"));
+                    let pull = merge_release(&repo, &path, MergeMethod::MergeCommit);
+                    publish_only(&repo, &path);
+                    first.get_or_insert(pull);
+                }
+                change(&repo, "web/file", "fix: correct web");
+                repo.git(&["tag", "-d", "api-v0.1.0"]);
+                fs::remove_file(repo.0.join("release-api-v0.1.0")).unwrap();
+
+                let (message, _) = stopped(&repo, &path);
+                assert!(
+                    message.contains("api 0.1.0 with tag api-v0.1.0"),
+                    "{message}"
+                );
+                let merge = first.unwrap()["merge_commit_sha"].clone();
+                assert!(message.contains(merge.as_str().unwrap()), "{message}");
+                assert!(!message.contains("web"), "{message}");
+
+                repo.git(&["tag", "-d", "web-v0.1.0"]);
+                let (message, help) = stopped(&repo, &path);
+                assert!(message.contains("api 0.1.0"), "{message}");
+                assert!(message.contains("web 0.1.0"), "{message}");
+                assert!(help.contains("each named merge"), "{help}");
+            }
+        }
+
+        #[test]
+        fn every_merge_method_stops() {
+            for method in [
+                MergeMethod::MergeCommit,
+                MergeMethod::Rebase,
+                MergeMethod::Squash,
+            ] {
+                let (repo, path, pull) = merged_with("", method);
+                let (message, _) = stopped(&repo, &path);
+                assert!(message.contains("#17"), "{message}");
+                let merge = pull["merge_commit_sha"].as_str().unwrap();
+                assert!(message.contains(merge), "{message}");
+                publish_only(&repo, &path);
+                prepares(&repo, &path, "0.1.1", "CHANGELOG.md");
+            }
+        }
+
+        #[test]
+        fn reverting_the_release_merge_prepares_the_version_again() {
+            let (repo, path, pull) = merged();
+            stopped(&repo, &path);
+            let merge = pull["merge_commit_sha"].as_str().unwrap();
+            repo.git(&["revert", "--no-edit", "-m", "1", merge]);
+            prepares(&repo, &path, "0.1.0", "CHANGELOG.md");
+        }
+
+        #[test]
+        fn the_commit_trailer_is_enough_without_a_pull_request_lookup() {
+            let (repo, path, pull) = merged();
+            // The fixture answers other association requests with a server error.
+            fs::remove_file(repo.0.join("pull-associations")).unwrap();
+            let (message, _) = stopped(&repo, &path);
+            let commit = pull["head"]["sha"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("release commit {commit}")),
+                "{message}"
+            );
+        }
+
+        #[test]
+        fn a_release_from_another_branch_does_not_stop() {
+            let (repo, path, mut pull) = merged_with("", MergeMethod::Squash);
+            pull["head"]["ref"] = json!("bumpthis/release/1.x");
+            pull["base"]["ref"] = json!("1.x");
+            associate(&repo, &pull);
+            prepares(&repo, &path, "0.1.0", "CHANGELOG.md");
+
+            // A cherry-pick keeps the message of the other branch's release commit.
+            let repo = configured(&[("bumpthis.toml", "")]);
+            write(&repo, "CHANGELOG.md", "# 1.0.0 (2026-02-02)\n");
+            repo.git(&["add", "CHANGELOG.md"]);
+            repo.commit("chore: prepare release for 1.x\n\nBumpthis-Tree: 0123");
+            repo.commit("feat: first release");
+            let path = mock_forge(&repo);
+            forge::release_api(&repo);
+            fs::write(repo.0.join("pull-associations"), "{}").unwrap();
+            prepares(&repo, &path, "0.1.0", "CHANGELOG.md");
+        }
+
+        #[test]
+        fn a_tag_template_changed_after_publication_does_not_stop() {
+            for (config, alias) in [
+                ("tag-template = 'app-{version}'\n", "app-0.1.0"),
+                ("[components.app]\npath = '.'\n", "app-v0.1.0"),
+            ] {
+                let (repo, path, pull) = merged();
+                publish_only(&repo, &path);
+                write(&repo, "bumpthis.toml", config);
+                repo.git(&["add", "bumpthis.toml"]);
+                repo.commit("chore: change the tag format");
+                // The new format needs the old version as its baseline, but no new release.
+                repo.git(&["tag", alias, pull["merge_commit_sha"].as_str().unwrap()]);
+                prepares(&repo, &path, "0.1.1", "CHANGELOG.md");
+            }
+        }
+
+        #[test]
+        fn a_component_moved_with_its_changelog_keeps_its_published_tag() {
+            for (before, after, from, to, old_tag, new_tag) in [
+                (
+                    "[components.api]\npath = 'api'\n",
+                    "[components.core]\npath = 'core'\n",
+                    "api/",
+                    "core/",
+                    "api-v0.1.0",
+                    "core-v0.1.0",
+                ),
+                (
+                    "",
+                    "[components.app]\npath = 'apps/app'\n",
+                    "",
+                    "apps/app/",
+                    "v0.1.0",
+                    "app-v0.1.0",
+                ),
+            ] {
+                let repo = configured(&[("bumpthis.toml", before)]);
+                change(&repo, &format!("{from}file"), "feat: first release");
+                let path = mock_forge(&repo);
+                let pull = merge_release(&repo, &path, MergeMethod::MergeCommit);
+                publish_only(&repo, &path);
+
+                fs::create_dir_all(repo.0.join(to)).unwrap();
+                for file in ["CHANGELOG.md", "package.json", "file"] {
+                    repo.git(&["mv", &format!("{from}{file}"), &format!("{to}{file}")]);
+                }
+                write(&repo, "bumpthis.toml", after);
+                repo.git(&["add", "bumpthis.toml"]);
+                repo.commit("chore: move the component");
+                let merge = pull["merge_commit_sha"].as_str().unwrap();
+                repo.git(&["tag", new_tag, merge]);
+                change(&repo, &format!("{to}file"), "fix: correct the component");
+                let out = release_with(&repo, &path, &[ONLY, "--dry-run"]);
+                assert!(out.status.success(), "{out:?}");
+
+                // The former tag still decides whether the version is published.
+                repo.git(&["tag", "-d", old_tag]);
+                let (message, _) = stopped(&repo, &path);
+                assert!(message.contains(&format!("tag {old_tag}")), "{message}");
+                repo.git(&["tag", old_tag, merge]);
+                prepares(&repo, &path, "0.1.1", &format!("{to}CHANGELOG.md"));
+            }
+        }
+
+        #[test]
+        fn an_unreadable_former_configuration_falls_back_to_the_tags_of_the_release() {
+            let repo = configured(&[("bumpthis.toml", "unknown-setting = [")]);
+            write(&repo, "CHANGELOG.md", "# 0.1.0 (2026-02-02)\n");
+            repo.git(&["add", "CHANGELOG.md"]);
+            repo.commit("chore: prepare release for main\n\nBumpthis-Tree: 0123");
+            let release_commit = repo.git(&["rev-parse", "HEAD"]);
+            write(
+                &repo,
+                "bumpthis.toml",
+                "[components.app]\npath = '.'\n[components.api]\npath = 'api'\n",
+            );
+            repo.git(&["add", "bumpthis.toml"]);
+            repo.commit("fix: repair the configuration");
+            let path = mock_forge(&repo);
+            forge::release_api(&repo);
+            fs::write(repo.0.join("pull-associations"), "{}").unwrap();
+
+            // Tags of another version or component are no evidence for this release.
+            repo.git(&["tag", "api-v0.1.0", &release_commit]);
+            repo.git(&["tag", "old-10.1.0", &release_commit]);
+            for tag in ["api-v0.1.0", "old-10.1.0"] {
+                record_release(&repo, tag);
+            }
+            let (message, help) = stopped(&repo, &path);
+            assert!(message.contains("app 0.1.0"), "{message}");
+            assert!(message.contains("no tag for this version"), "{message}");
+            assert!(!message.contains("app-v0.1.0"), "{message}");
+            assert!(help.contains("Rerun the release run"), "{help}");
+
+            repo.git(&["tag", "old-0.1.0", &release_commit]);
+            let (message, _) = stopped(&repo, &path);
+            assert!(message.contains("tag old-0.1.0"), "{message}");
+            assert!(message.contains("there is no GitHub release"), "{message}");
+
+            record_release(&repo, "old-0.1.0");
+            let out = release_with(&repo, &path, &[ONLY, "--dry-run"]);
+            assert!(out.status.success(), "{out:?}");
+        }
+
+        /// A release that someone published by hand for an existing tag.
+        fn record_release(repo: &Repo, tag: &str) {
+            let id = fs::read_dir(&repo.0)
+                .unwrap()
+                .filter(|entry| {
+                    let name = entry.as_ref().unwrap().file_name();
+                    name.to_string_lossy().starts_with("release-")
+                })
+                .count()
+                + 1;
+            let record = json!({"id": id, "tag_name": tag, "name": null, "body": null,
+                "draft": false, "prerelease": false, "target_commitish": "main"});
+            fs::write(repo.0.join(format!("release-{tag}")), record.to_string()).unwrap();
+        }
+
+        #[test]
+        fn a_copied_repository_continues_after_publishing_a_release_for_the_existing_tag() {
+            let (repo, path, _) = merged();
+            publish_only(&repo, &path);
+            // A fork has the history and tags, but neither releases nor pull requests.
+            fs::remove_file(repo.0.join("release-v0.1.0")).unwrap();
+            fs::write(repo.0.join("pull-associations"), "{}").unwrap();
+            let (message, _) = stopped(&repo, &path);
+            assert!(message.contains("there is no GitHub release"), "{message}");
+
+            record_release(&repo, "v0.1.0");
+            prepares(&repo, &path, "0.1.1", "CHANGELOG.md");
+        }
+
+        #[test]
+        fn a_failed_lookup_is_a_forge_error() {
+            let (repo, path, _) = merged();
+            publish_only(&repo, &path);
+            let refs = repo.git(&["show-ref"]);
+            fs::write(repo.0.join("fail-release-lookup"), "").unwrap();
+            let out = release_with(&repo, &path, &[ONLY, "--json"]);
+            assert!(!out.status.success(), "{out:?}");
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["error"]["code"], "release.forge", "{doc}");
+            let message = doc["error"]["message"].as_str().unwrap();
+            assert!(message.contains("HTTP 500"), "{message}");
+            assert_eq!(repo.git(&["show-ref"]), refs);
         }
     }
 }

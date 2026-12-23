@@ -229,6 +229,8 @@ impl Instructions {
     }
 }
 
+const MANAGED_SUBJECT: &str = "chore: prepare release for ";
+
 fn managed_message(
     base: &Branch,
     tree: &str,
@@ -236,7 +238,7 @@ fn managed_message(
     signoff: Option<&str>,
     instructions: &Instructions,
 ) -> String {
-    let mut message = format!("chore: prepare release for {}", base.as_str());
+    let mut message = format!("{MANAGED_SUBJECT}{}", base.as_str());
     if let Some(notes) = &instructions.notes {
         message.push_str(&format!(
             "\n\nBEGIN_RELEASE_NOTES\n{notes}\nEND_RELEASE_NOTES"
@@ -515,6 +517,19 @@ pub struct ReleaseSnapshot {
 }
 
 impl ReleaseSnapshot {
+    /// Whether the message shows that release preparation for this target wrote the commit.
+    /// A squash or an edited message can drop this evidence.
+    pub fn is_managed_commit(&self, commit: &ObjectId) -> Result<bool, Error> {
+        let message =
+            checked(git(self.path()).args(["show", "-s", "--format=%B", commit.as_str()]))?;
+        let other_target = message
+            .lines()
+            .next()
+            .and_then(|subject| subject.strip_prefix(MANAGED_SUBJECT))
+            .is_some_and(|target| target != self.base.as_str());
+        Ok(!other_target && bumpthis_core::overrides::trailer(&message, "Bumpthis-Tree").is_some())
+    }
+
     /// Build the same file tree the managed commit would contain.
     pub fn planned_tree(&self, edits: &ReleaseEdits) -> Result<ObjectId, Error> {
         edited_tree(self.path(), &self.target, edits)
