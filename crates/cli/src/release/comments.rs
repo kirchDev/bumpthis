@@ -1,4 +1,4 @@
-//! Resolve all component memberships before adding the first comment.
+//! Comment on an item only once all its component memberships are known.
 use super::{VerifiedRelease, closing, invalid};
 use crate::dry_run::{Plan, State};
 use crate::{release_pr::forge_error, repository::component_history};
@@ -69,6 +69,13 @@ impl Mode<'_> {
 
 pub(super) fn usable_link(url: Option<&str>) -> Option<&str> {
     url.filter(|url| url.starts_with("https://") && !url.contains(char::is_whitespace))
+}
+
+fn name(item: ReleasedItem) -> String {
+    match item {
+        ReleasedItem::Pull(n) => format!("pull request #{n}"),
+        ReleasedItem::Issue(n) => format!("issue #{n}"),
+    }
 }
 
 pub(super) fn run(
@@ -158,16 +165,19 @@ pub(super) fn run(
         }
     }
     let mut pulls = BTreeMap::<u64, (ReleasedPull, BTreeSet<String>)>::new();
+    // An unresolved commit can belong to any pull request and add its entries there.
+    let mut unresolved = BTreeSet::new();
     for (id, entries) in commits {
         let id = ObjectId::new(&id).map_err(forge_error)?;
         let pull = match forge.pull(&id, &config.integration_branches) {
             Ok(pull) => pull,
             Err(error) => {
                 mode.deferred(format!(
-                    "Release comments deferred: cannot resolve pull request for commit {}: {error}",
+                    "Release comments: cannot resolve pull request for commit {}: {error}",
                     id.as_str()
                 ));
-                return Ok(());
+                unresolved.extend(entries);
+                continue;
             }
         };
         if let Some(pull) = pull
@@ -182,12 +192,21 @@ pub(super) fn run(
         }
     }
     let closures = if tasks.close {
-        let qualifying = pulls.values().filter(|(pull, _)| {
-            let base = pull.base.as_ref();
-            base.is_some_and(|base| config.integration_branches.contains(base))
-        });
-        closing::plan(client, &forge, qualifying, &mut mode).unwrap_or_else(|error| {
-            mode.deferred(format!("Released issues stay open: {error}"));
+        let qualifying: Vec<_> = pulls
+            .values()
+            .filter(|(pull, _)| {
+                let base = pull.base.as_ref();
+                base.is_some_and(|base| config.integration_branches.contains(base))
+            })
+            .collect();
+        let unread = unresolved.clone();
+        closing::plan(client, &forge, &qualifying, unread, &mut mode).unwrap_or_else(|error| {
+            for (pull, _) in &qualifying {
+                mode.deferred(format!(
+                    "Released issues of pull request #{} stay open: {}",
+                    pull.number, error.message
+                ));
+            }
             BTreeMap::new()
         })
     } else {
@@ -216,15 +235,36 @@ pub(super) fn run(
             .or_default()
             .extend(entries);
     }
+    items.retain(|item, entries| {
+        let complete = unresolved.is_subset(entries);
+        if !complete {
+            mode.deferred(format!(
+                "Release comment on {} deferred: its list of released components may be incomplete.",
+                name(*item)
+            ));
+        }
+        complete
+    });
     if items.is_empty() {
         return Ok(());
     }
-    let runner = forge.runner().map_err(forge_error)?;
+    let runner = forge.runner();
     let marker = format!("<!-- bumpthis:release:{} -->", release.repo.commit.as_str());
     for (item, entries) in items {
         let closes = match item {
             ReleasedItem::Issue(issue) if closing.contains(&issue) => Some(issue),
             _ => None,
+        };
+        let runner = match &runner {
+            Ok(runner) => runner,
+            Err(error) => {
+                let open = closes.map_or("", |_| " and the issue stays open");
+                mode.deferred(format!(
+                    "Release comment on {} deferred{open}: cannot confirm the publishing account: {error}",
+                    name(item)
+                ));
+                continue;
+            }
         };
         let message = format!(
             "Released in:\n\n{}",
@@ -235,12 +275,8 @@ pub(super) fn run(
                 .join("\n")
         );
         if let Mode::Preview(plan) = &mut mode {
-            let target = match item {
-                ReleasedItem::Pull(n) => format!("pull request #{n}"),
-                ReleasedItem::Issue(n) => format!("issue #{n}"),
-            };
-            let action = format!("Release comment on {target}: {message}");
-            match forge.delivered(item, &runner, &marker) {
+            let action = format!("Release comment on {}: {message}", name(item));
+            match forge.delivered(item, runner, &marker) {
                 Ok(done) => plan.add(State::from_done(done), action),
                 Err(err) => plan.add(State::NotVerifiable, format!("{action} ({err})")),
             }
@@ -249,7 +285,7 @@ pub(super) fn run(
             }
             continue;
         }
-        let delivery = forge.deliver(item, &runner, &marker, &message);
+        let delivery = forge.deliver(item, runner, &marker, &message);
         if let Err(error) = &delivery {
             eprintln!("Release comment for {item:?}: delivery unconfirmed ({error}).");
         }

@@ -4508,6 +4508,162 @@ Closes https://github.com/org/repo/issues/5";
         }
     }
 
+    /// Pull request 23 introduced the commit of `lib`, and 24 the one that all packages share.
+    fn two_pull_requests(settings: &str, bodies: [&str; 2]) -> (Repo, std::ffi::OsString, Value) {
+        let issues = json!({"7": open_issue(), "8": open_issue()});
+        let mut tracker = tracker(bodies[0], &[], issues);
+        tracker["pulls"]["24"] = tracker["pulls"]["23"].clone();
+        tracker["pulls"]["24"]["body"] = json!(bodies[1]);
+        let (repo, path) = tracked_release(settings, &tracker);
+        let associations = json!({
+            commit_of(&repo, "feat: introduce filters"): 23,
+            commit_of(&repo, "chore: configure"): 24,
+        });
+        fs::write(repo.0.join("mock-comments"), associations.to_string()).unwrap();
+        (repo, path, tracker)
+    }
+
+    fn commit_of(repo: &Repo, subject: &str) -> String {
+        repo.git(&["log", "-1", "--format=%H", &format!("--grep={subject}")])
+    }
+
+    #[test]
+    fn an_issue_waits_until_its_component_list_is_complete() {
+        let (repo, path, mut tracker) = two_pull_requests(ON_DEV, ["Closes #7", "Closes #8"]);
+        tracker["pulls"]["24"]["commits"] = json!(["chore: configure\n\nCloses #7"]);
+        tracker["fail"] = json!({"commits 24": 503});
+        track(&repo, &tracker);
+
+        let stderr = publish_tracked(&repo, &path);
+        for item in [
+            "request #24: Forge API returned HTTP 503",
+            "Issue #7 stays open",
+        ] {
+            assert!(stderr.contains(item), "{item}: {stderr}");
+        }
+        assert_eq!(close_requests(&repo), ["8"]);
+        assert!(comments_on(&repo, 7).is_empty());
+
+        tracker["fail"] = json!({});
+        tracker["issues"]["8"]["state"] = json!("closed");
+        track(&repo, &tracker);
+        for _ in 0..2 {
+            assert_eq!(publish_tracked(&repo, &path), "");
+            assert_eq!(close_requests(&repo), ["8", "7"]);
+            for issue in [7, 8] {
+                let comments = comments_on(&repo, issue);
+                assert_eq!(comments.len(), 1, "#{issue}: {comments:?}");
+                for release in ["- cli v0.1.0", "- lib v0.1.0"] {
+                    assert!(comments[0].contains(release), "#{issue}: {comments:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unresolved_commit_holds_back_only_incomplete_component_lists() {
+        let settings = format!("{ON_DEV}\nrelease-comments = true");
+        for (unresolved, delivered, deferred) in [
+            // The missing change is in `lib`, which pull request 24 released already.
+            ("feat: introduce filters", vec![8, 24], vec![]),
+            // The missing change could add `cli` to everything known.
+            (
+                "chore: configure",
+                vec![],
+                vec!["pull request #23", "Issue #7"],
+            ),
+        ] {
+            let (repo, path, _) = two_pull_requests(&settings, ["Closes #7", "Closes #8"]);
+            let commit = commit_of(&repo, unresolved);
+            let failure = repo.0.join("fail-pull-lookup");
+            fs::write(&failure, &commit).unwrap();
+
+            let stderr = publish_tracked(&repo, &path);
+            for named in [vec![commit.as_str()], deferred].concat() {
+                assert!(stderr.contains(named), "{unresolved}: {stderr}");
+            }
+            for item in [7, 8, 23, 24] {
+                let expected = usize::from(delivered.contains(&item));
+                let comments = comments_on(&repo, item);
+                assert_eq!(comments.len(), expected, "{unresolved}: #{item}");
+            }
+            let closed = close_requests(&repo);
+            assert_eq!(closed.contains(&"8".into()), delivered.contains(&8));
+            assert!(!closed.contains(&"7".into()), "{unresolved}");
+
+            fs::remove_file(failure).unwrap();
+            assert_eq!(publish_tracked(&repo, &path), "", "{unresolved}");
+            let mut closed = close_requests(&repo);
+            closed.sort();
+            assert_eq!(closed, ["7", "8"], "{unresolved}");
+            for (item, releases) in [(7, 1), (23, 1), (8, 2), (24, 2)] {
+                let comments = comments_on(&repo, item);
+                assert_eq!(comments.len(), 1, "{unresolved}: #{item}");
+                let listed = comments[0].matches("\n- ").count();
+                assert_eq!(listed, releases, "{unresolved}: #{item}: {comments:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_publishing_account_is_reported_for_every_item() {
+        for (forge, status) in [
+            ("github", 403),
+            ("github", 503),
+            ("gitlab", 403),
+            ("gitlab", 503),
+        ] {
+            let mut issues = json!({"7": open_issue(), "8": open_issue()});
+            for issue in ["7", "8"] {
+                issues[issue]["reopened"] = Value::Null;
+            }
+            let mut tracker = tracker("Closes #7, closes #8", &[], issues);
+            tracker["fail"] = json!({"account": status});
+            let (repo, path) = tracked_release(ON_DEV, &tracker);
+            let run = |mode: &[&str]| {
+                let out = publish_with(&repo, &path, "17", &[&["--forge", forge], mode].concat());
+                assert!(out.status.success(), "{forge} {status}: {out:?}");
+                (
+                    String::from_utf8(out.stdout).unwrap(),
+                    String::from_utf8(out.stderr).unwrap(),
+                )
+            };
+            let (plan, _) = run(&["--dry-run"]);
+            let (_, stderr) = run(&[]);
+            for output in [plan, stderr] {
+                for issue in [7, 8] {
+                    let report = output.lines().any(|line| {
+                        line.contains(&format!("issue #{issue}"))
+                            && line.contains(&format!("HTTP {status}"))
+                    });
+                    assert!(report, "{forge} {status}: #{issue}: {output}");
+                }
+            }
+            assert!(close_requests(&repo).is_empty(), "{forge} {status}");
+            assert!(comments_on(&repo, 7).is_empty(), "{forge} {status}");
+
+            tracker["fail"] = json!({});
+            track(&repo, &tracker);
+            assert_eq!(run(&[]).1, "", "{forge} {status}");
+            assert_eq!(close_requests(&repo), ["7", "8"], "{forge} {status}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_project_names_the_pull_requests_whose_issues_stay_open() {
+        let mut tracker = tracker("Closes #7", &[], json!({"7": open_issue()}));
+        tracker["fail"] = json!({"project after commits": 503});
+        let (repo, path) = tracked_release(ON_DEV, &tracker);
+        let out = publish_with(&repo, &path, "17", &["--forge", "gitlab"]);
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("pull request #23 stay open") && stderr.contains("HTTP 503"),
+            "{stderr}"
+        );
+        assert!(close_requests(&repo).is_empty());
+    }
+
     #[test]
     fn a_reopened_issue_waits_for_a_later_pull_request() {
         // Pull request 23 merged on 10 January.

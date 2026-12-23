@@ -234,6 +234,8 @@ if url.startswith("https://gitlab.com/"):
     if url.endswith("/personal_access_tokens/self"):
         respond({"active": True, "scopes": ["api"]})
     if not path:
+        if (root / "read-commits").exists():
+            tracked("project after commits", {"id": 1, "http_url_to_repo": "https://gitlab.com/org/repo.git"})
         respond({"id": 1, "archived": False, "permissions": {"project_access": {"access_level": 30}},
                  "repository_access_level": "enabled", "merge_requests_access_level": "enabled",
                  "http_url_to_repo": "https://gitlab.com/org/repo.git"})
@@ -242,8 +244,10 @@ if url.startswith("https://gitlab.com/"):
     if tracker is not None:
         parts = path.split("?")[0].split("/")
         if url.endswith("/api/v4/user"):
-            respond({"id": 5})
+            tracked("account", {"id": 5})
         if path.startswith("/repository/commits/"):
+            if "project after commits" in tracker["fail"]:
+                (root / "read-commits").touch()
             respond([{"iid": int(n), "state": "merged", "source_project_id": 1, "target_project_id": 1,
                       "source_branch": pull.get("head", "topic"), "target_branch": pull["base"],
                       "description": pull["body"], "merged_at": pull["merged_at"]}
@@ -311,7 +315,8 @@ if (root / "mock-comments").exists():
         respond({}, 403)
     if url == "https://api.github.com/graphql":
         if "viewer" in payload["query"]:
-            respond({"data": {"viewer": {"login": "release-bot"}}})
+            viewer = {"data": {"viewer": {"login": "release-bot"}}}
+            tracked("account", viewer) if tracker is not None else respond(viewer)
         if "issueOrPullRequest" in payload["query"]:
             number = str(payload["variables"]["number"])
             issue = tracker["issues"].get(number)

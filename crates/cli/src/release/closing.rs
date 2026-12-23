@@ -8,10 +8,12 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Map each issue to close to the released entries of the pull requests that name it.
-pub(super) fn plan<'a>(
+/// An issue waits while it might miss an entry of a change that could not be read.
+pub(super) fn plan(
     client: &dyn ReleasePulls,
     forge: &ReleaseComments,
-    pulls: impl Iterator<Item = &'a (ReleasedPull, BTreeSet<String>)>,
+    pulls: &[&(ReleasedPull, BTreeSet<String>)],
+    mut unread: BTreeSet<String>,
     mode: &mut Mode,
 ) -> Result<BTreeMap<u64, BTreeSet<String>>, Diagnostic> {
     let provider = match forge {
@@ -34,9 +36,12 @@ pub(super) fn plan<'a>(
                 }
                 texts.extend(messages);
             }
-            Err(error) => mode.deferred(format!(
-                "Released issues: cannot read the commits of pull request #{number}: {error}"
-            )),
+            Err(error) => {
+                unread.extend(entries.iter().cloned());
+                mode.deferred(format!(
+                    "Released issues: cannot read the commits of pull request #{number}: {error}"
+                ));
+            }
         }
         let issues: BTreeSet<_> = texts
             .iter()
@@ -51,9 +56,12 @@ pub(super) fn plan<'a>(
     let mut closures = BTreeMap::new();
     for (issue, (pulls, entries)) in named {
         match forge.named_issue(issue, &pulls) {
-            Ok(NamedIssue::Open) => {
+            Ok(NamedIssue::Open) if unread.is_subset(&entries) => {
                 closures.insert(issue, entries);
             }
+            Ok(NamedIssue::Open) => mode.deferred(format!(
+                "Issue #{issue} stays open: its list of released components may be incomplete."
+            )),
             Ok(NamedIssue::Closed) => mode.done(format!("Close issue #{issue}")),
             Ok(NamedIssue::Reopened) => mode.done(format!(
                 "Leave issue #{issue} open: it was reopened after its pull request merged"
