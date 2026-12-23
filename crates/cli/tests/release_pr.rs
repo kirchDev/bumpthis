@@ -6849,6 +6849,123 @@ publish = { cli = "npm", lib = "npm" }"#,
         }
 
         #[test]
+        fn a_component_moved_with_its_changelog_keeps_its_published_tag() {
+            for (before, after, from, to, old_tag, new_tag) in [
+                (
+                    "[components.api]\npath = 'api'\n",
+                    "[components.core]\npath = 'core'\n",
+                    "api/",
+                    "core/",
+                    "api-v0.1.0",
+                    "core-v0.1.0",
+                ),
+                (
+                    "",
+                    "[components.app]\npath = 'apps/app'\n",
+                    "",
+                    "apps/app/",
+                    "v0.1.0",
+                    "app-v0.1.0",
+                ),
+            ] {
+                let repo = configured(&[("bumpthis.toml", before)]);
+                change(&repo, &format!("{from}file"), "feat: first release");
+                let path = mock_forge(&repo);
+                let pull = merge_release(&repo, &path, MergeMethod::MergeCommit);
+                publish_only(&repo, &path);
+
+                fs::create_dir_all(repo.0.join(to)).unwrap();
+                for file in ["CHANGELOG.md", "package.json", "file"] {
+                    repo.git(&["mv", &format!("{from}{file}"), &format!("{to}{file}")]);
+                }
+                write(&repo, "bumpthis.toml", after);
+                repo.git(&["add", "bumpthis.toml"]);
+                repo.commit("chore: move the component");
+                let merge = pull["merge_commit_sha"].as_str().unwrap();
+                repo.git(&["tag", new_tag, merge]);
+                change(&repo, &format!("{to}file"), "fix: correct the component");
+                let out = release_with(&repo, &path, &[ONLY, "--dry-run"]);
+                assert!(out.status.success(), "{out:?}");
+
+                // The former tag still decides whether the version is published.
+                repo.git(&["tag", "-d", old_tag]);
+                let (message, _) = stopped(&repo, &path);
+                assert!(message.contains(&format!("tag {old_tag}")), "{message}");
+                repo.git(&["tag", old_tag, merge]);
+                prepares(&repo, &path, "0.1.1", &format!("{to}CHANGELOG.md"));
+            }
+        }
+
+        #[test]
+        fn an_unreadable_former_configuration_falls_back_to_the_tags_of_the_release() {
+            let repo = configured(&[("bumpthis.toml", "unknown-setting = [")]);
+            write(&repo, "CHANGELOG.md", "# 0.1.0 (2026-02-02)\n");
+            repo.git(&["add", "CHANGELOG.md"]);
+            repo.commit("chore: prepare release for main\n\nBumpthis-Tree: 0123");
+            let release_commit = repo.git(&["rev-parse", "HEAD"]);
+            write(
+                &repo,
+                "bumpthis.toml",
+                "[components.app]\npath = '.'\n[components.api]\npath = 'api'\n",
+            );
+            repo.git(&["add", "bumpthis.toml"]);
+            repo.commit("fix: repair the configuration");
+            let path = mock_forge(&repo);
+            forge::release_api(&repo);
+            fs::write(repo.0.join("pull-associations"), "{}").unwrap();
+
+            // Tags of another version or component are no evidence for this release.
+            repo.git(&["tag", "api-v0.1.0", &release_commit]);
+            repo.git(&["tag", "old-10.1.0", &release_commit]);
+            for tag in ["api-v0.1.0", "old-10.1.0"] {
+                record_release(&repo, tag);
+            }
+            let (message, help) = stopped(&repo, &path);
+            assert!(message.contains("app 0.1.0"), "{message}");
+            assert!(message.contains("no tag for this version"), "{message}");
+            assert!(!message.contains("app-v0.1.0"), "{message}");
+            assert!(help.contains("Rerun the release run"), "{help}");
+
+            repo.git(&["tag", "old-0.1.0", &release_commit]);
+            let (message, _) = stopped(&repo, &path);
+            assert!(message.contains("tag old-0.1.0"), "{message}");
+            assert!(message.contains("there is no GitHub release"), "{message}");
+
+            record_release(&repo, "old-0.1.0");
+            let out = release_with(&repo, &path, &[ONLY, "--dry-run"]);
+            assert!(out.status.success(), "{out:?}");
+        }
+
+        /// A release that someone published by hand for an existing tag.
+        fn record_release(repo: &Repo, tag: &str) {
+            let id = fs::read_dir(&repo.0)
+                .unwrap()
+                .filter(|entry| {
+                    let name = entry.as_ref().unwrap().file_name();
+                    name.to_string_lossy().starts_with("release-")
+                })
+                .count()
+                + 1;
+            let record = json!({"id": id, "tag_name": tag, "name": null, "body": null,
+                "draft": false, "prerelease": false, "target_commitish": "main"});
+            fs::write(repo.0.join(format!("release-{tag}")), record.to_string()).unwrap();
+        }
+
+        #[test]
+        fn a_copied_repository_continues_after_publishing_a_release_for_the_existing_tag() {
+            let (repo, path, _) = merged();
+            publish_only(&repo, &path);
+            // A fork has the history and tags, but neither releases nor pull requests.
+            fs::remove_file(repo.0.join("release-v0.1.0")).unwrap();
+            fs::write(repo.0.join("pull-associations"), "{}").unwrap();
+            let (message, _) = stopped(&repo, &path);
+            assert!(message.contains("there is no GitHub release"), "{message}");
+
+            record_release(&repo, "v0.1.0");
+            prepares(&repo, &path, "0.1.1", "CHANGELOG.md");
+        }
+
+        #[test]
         fn a_failed_lookup_is_a_forge_error() {
             let (repo, path, _) = merged();
             publish_only(&repo, &path);

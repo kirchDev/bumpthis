@@ -6,7 +6,7 @@ use bumpthis_config::Config;
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{Branch, Forge, GitHub, ObjectId, ReleasePulls, ReleaseSnapshot, Tag};
 use bumpthis_git::TagFormat;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 /// Stop while a version that a managed release PR wrote has no reachable tag
 /// or no public GitHub release.
@@ -29,11 +29,34 @@ pub(super) fn require_last_release(
         let Some((version, line)) = latest_heading(root, target, &path, config, &name)? else {
             continue;
         };
-        let origin = bumpthis_git::line_origin(root, target, &path, line)?;
-        let (tag, configured_draft) =
-            release_settings(snapshot, config, &origin, &name, &path, version.as_str())?;
-        let tagged = tags.contains(tag.as_str());
-        let released = hub.release_by_tag(&tag).map_err(forge_error)?.is_some();
+        let version = version.as_str();
+        let (origin, origin_path) = bumpthis_git::line_source(root, target, &path, line)?;
+        let (candidates, configured_draft) =
+            match former_settings(root, &origin, &origin_path, &name, version) {
+                Some((tag, draft)) => (vec![tag], draft),
+                // Today's tag format would only be a guess.
+                None => (
+                    version_tags(root, target, &origin, config, &name, version)?,
+                    config
+                        .components
+                        .get(&name)
+                        .map_or(config.draft, |c| c.draft),
+                ),
+            };
+        let mut tag = None;
+        let mut released = false;
+        for candidate in candidates {
+            let candidate = Tag::new(&candidate).map_err(forge_error)?;
+            released = hub
+                .release_by_tag(&candidate)
+                .map_err(forge_error)?
+                .is_some();
+            tag = Some(candidate);
+            if released {
+                break;
+            }
+        }
+        let tagged = tag.as_ref().is_some_and(|tag| tags.contains(tag.as_str()));
         if tagged && released {
             continue;
         }
@@ -51,12 +74,12 @@ pub(super) fn require_last_release(
             Some(pull)
         };
 
-        let record = if released {
-            None
-        } else {
-            hub.drafts()
-                .and_then(|drafts| drafts.lookup(&tag))
-                .map_err(forge_error)?
+        let record = match &tag {
+            Some(tag) if !released => hub
+                .drafts()
+                .and_then(|drafts| drafts.lookup(tag))
+                .map_err(forge_error)?,
+            _ => None,
         };
         // The lookup by tag can lag behind the list for a new release.
         let released = released || record.as_ref().is_some_and(|record| !record.draft);
@@ -65,13 +88,18 @@ pub(super) fn require_last_release(
         }
 
         let mut missing = Vec::new();
-        if !tagged {
+        if tag.is_none() {
+            missing.push(format!(
+                "there is no tag for this version in the history of {}",
+                base.as_str()
+            ));
+        } else if !tagged {
             missing.push(format!(
                 "the tag is not in the history of {}",
                 base.as_str()
             ));
         }
-        if !released {
+        if tag.is_some() && !released {
             missing.push(if record.is_some() {
                 "the GitHub release is still a draft".into()
             } else {
@@ -81,7 +109,7 @@ pub(super) fn require_last_release(
         publish_draft |= configured_draft && !released;
         rerun |= !tagged || !released && (record.is_none() || !configured_draft);
         let label = if name == "." {
-            version.to_string()
+            version.to_owned()
         } else {
             format!("{name} {version}")
         };
@@ -93,9 +121,9 @@ pub(super) fn require_last_release(
             ),
             None => format!("release commit {origin}"),
         };
+        let tag = tag.map_or_else(String::new, |tag| format!(" with tag {}", tag.as_str()));
         findings.push(format!(
-            "{label} with tag {} from {source}: {}.",
-            tag.as_str(),
+            "{label}{tag} from {source}: {}.",
             missing.join(" and ")
         ));
         origins.insert(origin);
@@ -126,36 +154,74 @@ pub(super) fn require_last_release(
 }
 
 /// The tag and draft setting from the configuration that governed the release PR.
-fn release_settings(
-    snapshot: &ReleaseSnapshot,
-    current: &Config,
+/// None if that configuration or the component behind this changelog is unknown.
+fn former_settings(
+    root: &Path,
     origin: &str,
+    origin_path: &str,
     name: &str,
-    path: &str,
     version: &str,
-) -> Result<(Tag, bool), Diagnostic> {
-    // The commit can predate bumpthis, so its parent or configuration may not load.
-    let past = bumpthis_config::load_at_revision(snapshot.path(), &format!("{origin}^1")).ok();
-    let (config, name) = past
-        .as_ref()
-        .and_then(|past| Some((past, past_name(past, name, path)?)))
-        .unwrap_or_else(|| (current, name.to_owned()));
-    let component = config.components.get(&name);
-    let template = component.map_or(&config.tag_template, |c| &c.tag_template);
-    let format = TagFormat::for_component(component.map(|_| name.as_str()), Some(template))?;
-    let tag = Tag::new(&format.tag(version)).map_err(forge_error)?;
-    Ok((tag, component.map_or(config.draft, |c| c.draft)))
+) -> Option<(String, bool)> {
+    let past = bumpthis_config::load_at_revision(root, &format!("{origin}^1")).ok()?;
+    // The component can have a new name and a new path since the release.
+    let names: Vec<_> = destinations(&past)
+        .ok()?
+        .into_iter()
+        .filter(|(_, path)| path == origin_path)
+        .map(|(name, _)| name)
+        .collect();
+    let name = match names.as_slice() {
+        [only] => only,
+        shared => shared.iter().find(|former| *former == name)?,
+    };
+    let tag = tag_format(&past, name).ok()?.tag(version);
+    let draft = past.components.get(name).map_or(past.draft, |c| c.draft);
+    Some((tag, draft))
 }
 
-/// A renamed component keeps its changelog, which identifies its earlier name.
-fn past_name(past: &Config, name: &str, path: &str) -> Option<String> {
-    let files = destinations(past).ok()?;
-    if files.contains_key(name) {
-        return Some(name.to_owned());
+fn tag_format(config: &Config, name: &str) -> Result<TagFormat, Diagnostic> {
+    let component = config.components.get(name);
+    let template = component.map_or(&config.tag_template, |c| &c.tag_template);
+    TagFormat::for_component(component.map(|_| name), Some(template))
+}
+
+/// Tags since the release commit that carry this version and belong to no other component.
+fn version_tags(
+    root: &Path,
+    target: &str,
+    origin: &str,
+    config: &Config,
+    name: &str,
+    version: &str,
+) -> Result<Vec<String>, Diagnostic> {
+    let mut tags = bumpthis_git::tags_in_range(root, target, Some(origin))?;
+    tags.retain(|tag| has_version(tag, version));
+    for other in config.components.keys().filter(|other| *other != name) {
+        let taken = tag_format(config, other)?.tag(version);
+        tags.retain(|tag| *tag != taken);
     }
-    let mut names = files
-        .into_iter()
-        .filter(|(_, file)| file == path)
-        .map(|(name, _)| name);
-    names.next().filter(|_| names.next().is_none())
+    Ok(tags)
+}
+
+/// Whether the text contains the version and not only a part of a longer number.
+fn has_version(text: &str, version: &str) -> bool {
+    let number = |c: char| c.is_ascii_digit() || c == '.';
+    text.match_indices(version).any(|(at, _)| {
+        !text[..at].ends_with(number) && !text[at + version.len()..].starts_with(number)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_carries_only_its_complete_version() {
+        for tag in ["v0.1.0", "0.1.0", "lib@0.1.0", "0.1.0-release"] {
+            assert!(has_version(tag, "0.1.0"), "{tag}");
+        }
+        for tag in ["v10.1.0", "v0.1.01", "v0.1.0.2", "v2.0.1.0", "v0.1"] {
+            assert!(!has_version(tag, "0.1.0"), "{tag}");
+        }
+    }
 }

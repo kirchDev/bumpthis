@@ -1,4 +1,4 @@
-use bumpthis_git::{TagFormat, read_release_state};
+use bumpthis_git::{TagFormat, line_source, read_release_state};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,6 +65,26 @@ fn git(path: &Path, args: &[&str]) -> String {
 impl Drop for Repository {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_line_keeps_its_original_commit_and_path_across_renames() {
+    let repo = Repository::new();
+    let notes = "# 0.1.0 (2026-02-03)\n\n- First entry\n- Second entry\n";
+    fs::create_dir(repo.0.join("bücher")).unwrap();
+    fs::write(repo.0.join("bücher/NOTES.md"), notes).unwrap();
+    repo.git(&["add", "."]);
+    let first = repo.commit("docs: add notes");
+    let old = "bücher/NOTES.md";
+    for path in ["books.md", "archive.md"] {
+        let previous = if path == "books.md" { old } else { "books.md" };
+        repo.git(&["mv", previous, path]);
+        repo.commit("chore: move notes");
+        assert_eq!(
+            line_source(&repo.0, "HEAD", path, 1).unwrap(),
+            (first.clone(), old.to_owned())
+        );
     }
 }
 
