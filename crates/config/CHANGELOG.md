@@ -1,3 +1,10 @@
+# 0.11.0 (2026-12-23)
+
+## Features
+
+- **release:** close fixed issues that a release ships from an integration branch (#321, [fcdd7ff](https://github.com/kirchdev/bumpthis/commit/fcdd7ff9505e2778084a0a42f1efddd5c4a22fd7))
+- **release:** publish pnpm workspaces with their pack scripts (#323, [a3c0a4f](https://github.com/kirchdev/bumpthis/commit/a3c0a4fd0f4bb2610e1a954b8cee05e64e054ab0))
+
 # 0.9.0 (2026-12-21)
 
 ## Features
