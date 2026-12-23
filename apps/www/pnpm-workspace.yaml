@@ -16,9 +16,6 @@ allowBuilds:
 overrides:
   # Security fixes outside the parents' declared ranges. Keep the selectors
   # narrow and remove each override once its parent accepts a patched release.
-  # GHSA-px8p-9vwx-vf98: satori and its opentype.js pin fflate 0.7.3.
-  'satori>fflate': 0.8.4
-  '@shuding/opentype.js>fflate': 0.8.4
   # tar 7 gets no more fixes. node-pre-gyp calls tar only in its install and
   # package commands, and tar 8 breaks the streaming extract of install. Nothing
   # here runs them: @vercel/nft only loads node-pre-gyp's path helpers.
