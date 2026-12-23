@@ -19,9 +19,14 @@ fn document(out: &Output) -> Value {
 }
 
 fn impact(repo: &Repo, proposal: &str) -> Output {
+    impact_with(repo, &["--json"], proposal)
+}
+
+fn impact_with(repo: &Repo, args: &[&str], proposal: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
         .current_dir(&repo.0)
-        .args(["impact", "--json"])
+        .arg("impact")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -165,6 +170,65 @@ fn agent_skill_handoff_examples_run_without_side_effects() {
     assert_eq!(document(&out)["command"], "impact");
 
     assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn agent_skill_finds_the_paths_of_a_committed_pull_request() {
+    let skill = skill();
+    let repo = monorepo();
+    let base_sha = repo.git(&["rev-parse", "HEAD"]);
+    let base = Repo::init(&[]);
+    let base_dir = base.0.to_str().unwrap();
+    base.git(&["fetch", "-q", repo.0.to_str().unwrap(), "main", "--tags"]);
+    base.git(&["checkout", "-q", "--detach", "FETCH_HEAD"]);
+    repo.git(&["checkout", "-qb", "feature"]);
+    repo.commit("feat: add a menu");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    let filled = |example: &str| {
+        assert!(
+            skill.lines().any(|line| line == example),
+            "missing {example}"
+        );
+        example
+            .split(' ')
+            .skip(1)
+            .map(|arg| {
+                arg.replace("BASE_DIR", base_dir)
+                    .replace("BASE_SHA", &base_sha)
+            })
+            .collect::<Vec<_>>()
+    };
+    let git = |example: &str| {
+        let args = filled(example);
+        repo.git(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+
+    // The staged listing misses the change, the comparison with the base finds it.
+    let staged = "git -c core.quotePath=false diff --cached --name-only --no-renames";
+    assert_eq!(git(staged), "");
+    assert_eq!(git("git -C BASE_DIR rev-parse HEAD"), base_sha);
+    let paths = git("git -c core.quotePath=false diff --name-only --no-renames BASE_SHA...HEAD");
+    assert_eq!(paths, "web/menu.ts");
+
+    let proposal = r#"{"message": "feat: add a menu", "paths": ["web/menu.ts"]}"#;
+    let command = "bumpthis impact --path BASE_DIR --json <<'JSON'";
+    assert!(skill.contains(&format!("{command}\n{proposal}\nJSON\n")));
+    let args = filled(command);
+    let args: Vec<_> = args[1..4].iter().map(String::as_str).collect();
+    let row = |proposal: &str| {
+        let out = impact_with(&repo, &args, proposal);
+        assert!(out.status.success(), "{out:?}");
+        document(&out)["data"]["components"].clone()
+    };
+    let components = row(proposal);
+    assert_eq!(components[0]["name"], "web");
+    assert_eq!(components[0]["beforeNextVersion"], Value::Null);
+    assert_eq!(components[0]["afterNextVersion"], "1.1.0");
+
+    // Without paths the CLI succeeds with no rows, so the skill must not read that as no impact.
+    let empty = row(r#"{"message": "feat: add a menu", "paths": []}"#);
+    assert_eq!(empty, serde_json::json!([]));
+    assert!(skill.contains("If you cannot get the paths or the list is empty"));
 }
 
 #[test]

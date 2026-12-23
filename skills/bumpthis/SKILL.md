@@ -41,10 +41,11 @@ Read `data` when `ok` is true. When `ok` is false, report `error.code`,
 
 ## Check a proposed title
 
-Use this for a commit or pull request that has not landed. HEAD must not contain
-the change yet, otherwise `beforeNextVersion` already includes it. For a change
-that is already committed, pass `impact` an existing checkout of the base with
-`--path` and report the revision of that checkout.
+Use this for a commit or pull request that has not landed. The HEAD that
+`impact` reads must not contain the change yet, otherwise `beforeNextVersion`
+already includes it.
+
+For staged changes, run this in the repository:
 
 ```sh
 git rev-parse HEAD
@@ -60,8 +61,28 @@ JSON
 
 `lint` checks the title and gives the bump of the title alone. `impact` takes the
 title and the changed paths, relative to the repository root, and returns one row
-per affected component. No rows means that no component owns the paths. A null
-`afterNextVersion` means that the change triggers no release.
+per affected component. No rows means that no component owns the paths you passed.
+A null `afterNextVersion` means that the change triggers no release.
+
+`git diff --cached` lists staged changes only, so it misses a change that is
+already committed. For a pull request, take the paths from its file list and
+include the old path of each renamed file. Or compare the branch with its base,
+where `BASE_DIR` is an existing checkout of the base and `BASE_SHA` its revision:
+
+```sh
+git -C BASE_DIR rev-parse HEAD
+git -c core.quotePath=false diff --name-only --no-renames BASE_SHA...HEAD
+bumpthis impact --path BASE_DIR --json <<'JSON'
+{"message": "feat: add a menu", "paths": ["web/menu.ts"]}
+JSON
+```
+
+Pass `--path BASE_DIR` to `components` and `lint` too, and report the revision,
+branch and local changes of that checkout.
+
+If you cannot get the paths or the list is empty, report the impact as unknown.
+`impact` succeeds without paths and returns no rows, which looks like a change
+that affects no component.
 
 Outside a repository, `lint` still succeeds with the default rules, and can
 return `preOneBump` and `stableBump` instead of `bump`. That says nothing about a
