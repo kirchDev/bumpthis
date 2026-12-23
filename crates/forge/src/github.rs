@@ -337,6 +337,21 @@ impl GitHub {
         Ok(if pulls.len() == 1 { pulls.pop() } else { None })
     }
 
+    /// The merged managed release PR for this target that brought in the commit.
+    /// Merges between long-lived branches can list the same commit again.
+    pub fn managed_release_pull(
+        &self,
+        id: &ObjectId,
+        base: &Branch,
+    ) -> Result<Option<CommitPull>, Error> {
+        let head = format!("bumpthis/release/{}", base.as_str());
+        Ok(self.merged_commit_pulls(id)?.into_iter().find(|pr| {
+            pr.local_head
+                && pr.head_ref.as_deref() == Some(&head)
+                && pr.base_ref.as_deref() == Some(base.as_str())
+        }))
+    }
+
     pub fn merged_commit_pulls(&self, id: &ObjectId) -> Result<Vec<CommitPull>, Error> {
         #[derive(Deserialize)]
         struct User {

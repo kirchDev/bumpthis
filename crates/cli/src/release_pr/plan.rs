@@ -473,7 +473,7 @@ fn require_published_changeset_release(
     Ok(())
 }
 
-fn latest_heading(
+pub(super) fn latest_heading(
     root: &Path,
     revision: &str,
     path: &str,
