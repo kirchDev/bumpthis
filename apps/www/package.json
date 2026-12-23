@@ -11,15 +11,15 @@
   },
   "dependencies": {
     "@internationalized/date": "3.12.4",
-    "@kirchdev/duxt": "0.25.0",
+    "@kirchdev/duxt": "0.27.0",
     "nuxt": "^4.7.1",
     "reka-ui": "2.12.0",
-    "vue-sonner": "2.0.9"
+    "vue-sonner": "2.1.0"
   },
   "devDependencies": {
-    "@iconify-json/vscode-icons": "^1.2.106",
+    "@iconify-json/vscode-icons": "^1.2.109",
     "ultrahtml": "1.7.0",
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.176.0"
   },
   "engines": {
     "node": ">=24"
