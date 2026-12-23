@@ -1,3 +1,9 @@
+# 0.12.0 (2026-12-23)
+
+## Features
+
+- **release:** stop preparation while the previous release is unpublished (#332, [4c551ca](https://github.com/kirchdev/bumpthis/commit/4c551ca307ce04437f548bc53725820a8dbb5814))
+
 # 0.9.0 (2026-12-21)
 
 ## Features
