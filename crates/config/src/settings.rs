@@ -78,6 +78,9 @@ pub struct ReleaseCommands {
     pub before_commit: Option<ReleaseCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schemars(extend("allOf" = [{"properties":{"paths":{"maxItems":0}}}])))]
+    pub before_publication: Option<ReleaseCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(extend("allOf" = [{"properties":{"paths":{"maxItems":0}}}])))]
     pub after_publication: Option<ReleaseCommand>,
 }
 
@@ -105,7 +108,12 @@ impl ReleaseCommands {
                 "Check the release-commands configuration.",
             )
         };
-        for command in self.before_commit.iter().chain(&self.after_publication) {
+        let around_publication = || {
+            self.before_publication
+                .iter()
+                .chain(&self.after_publication)
+        };
+        for command in self.before_commit.iter().chain(around_publication()) {
             if command.argv.first().is_none_or(String::is_empty)
                 || command.argv.iter().any(|a| a.contains('\0'))
             {
@@ -134,11 +142,7 @@ impl ReleaseCommands {
                 }
             }
         }
-        if self
-            .after_publication
-            .as_ref()
-            .is_some_and(|c| !c.paths.is_empty())
-        {
+        if around_publication().any(|c| !c.paths.is_empty()) {
             return Err(invalid("Only before-commit commands can declare paths."));
         }
         Ok(())
@@ -171,9 +175,12 @@ pub struct Config {
     pub attachments: BTreeMap<String, Vec<String>>,
     pub verification: Verification,
     pub release_comments: bool,
+    /// Unset closes issues where the forge supports it.
+    pub close_released_issues: Option<bool>,
     pub notifications: BTreeMap<String, NotificationService>,
     pub publish: BTreeMap<String, Registry>,
     pub trusted_publishing: bool,
+    pub npm_pack: NpmPack,
     pub changelog_files: BTreeMap<String, String>,
     pub changelog_aggregation: Option<ChangelogAggregation>,
     pub(crate) unmapped: Vec<crate::foreign::Unmapped>,
@@ -229,9 +236,11 @@ impl Default for Config {
             attachments: BTreeMap::new(),
             verification: Verification::default(),
             release_comments: false,
+            close_released_issues: None,
             notifications: BTreeMap::new(),
             publish: BTreeMap::new(),
             trusted_publishing: false,
+            npm_pack: NpmPack::default(),
             changelog_files: BTreeMap::new(),
             changelog_aggregation: None,
             unmapped: Vec::new(),
@@ -290,6 +299,16 @@ pub enum Registry {
     Npm,
     #[serde(untagged)]
     Plugin(#[cfg_attr(test, schemars(regex(pattern = "^plugin:.+$")))] String),
+}
+
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NpmPack {
+    #[default]
+    Auto,
+    Npm,
+    Pnpm,
 }
 
 #[derive(Clone, Debug)]
@@ -403,12 +422,18 @@ pub(crate) struct Settings {
     /// Comment on merged pull requests and their closed issues after publication.
     #[serde(skip_serializing_if = "is_default")]
     release_comments: bool,
+    /// Close the issues that released pull requests into an integration branch fix. Defaults to true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    close_released_issues: Option<bool>,
     /// Package registry for each released component.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     publish: BTreeMap<String, Registry>,
     /// Use trusted publishing for the configured package registries.
     #[serde(skip_serializing_if = "is_default")]
     trusted_publishing: bool,
+    /// Tool that packs npm packages. "auto" uses pnpm in a committed pnpm workspace and npm elsewhere.
+    #[serde(skip_serializing_if = "is_default")]
+    npm_pack: NpmPack,
     /// Changelog destination for each component.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     changelog_files: BTreeMap<String, String>,
@@ -782,8 +807,10 @@ impl Settings {
             verification: self.verification,
             notifications: self.notifications,
             release_comments: self.release_comments,
+            close_released_issues: self.close_released_issues,
             publish: self.publish,
             trusted_publishing: self.trusted_publishing,
+            npm_pack: self.npm_pack,
             changelog_files: self.changelog_files,
             changelog_aggregation: self.changelog_aggregation,
             linked_groups: self.linked_groups,

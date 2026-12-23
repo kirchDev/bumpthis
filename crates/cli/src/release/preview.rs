@@ -105,13 +105,7 @@ pub(super) fn existing(
         }
     }
     if bitbucket {
-        for package in &release.packages {
-            if resend {
-                package.preview_verification(&release.repo, plan);
-            } else {
-                package.preview(&release.repo, plan);
-            }
-        }
+        release.packages.preview(&release.repo, plan, !resend);
     }
     if scope != Scope::PublicationRequirements {
         for (name, &service) in &release.notifications {
@@ -135,23 +129,29 @@ pub(super) fn existing(
     }
     if !resend {
         if !bitbucket {
-            for package in &release.packages {
-                package.preview(&release.repo, plan);
-            }
+            release.packages.preview(&release.repo, plan, true);
         }
         if scope != Scope::PublicationRequirements
             && let Some(command) = release.publication_command(public_releases)
         {
             crate::release_commands::preview(plan, State::Planned, "After publication", command);
         }
-        if scope != Scope::PublicationRequirements && release.should_comment(public_releases) {
+        let tasks = if scope == Scope::PublicationRequirements {
+            Default::default()
+        } else {
+            release.follow_up(client, public_releases)
+        };
+        if let Some(reason) = tasks.closing_unavailable {
+            plan.add(State::Done, format!("Leave released issues open: {reason}"));
+        }
+        if tasks.any() {
             if let Some(tag) = missing_link {
                 plan.add(
                     State::Done,
                     format!("Skip release comments: Missing release link for {tag}."),
                 );
             } else if let Err(err) =
-                super::comments::run(release, client, super::comments::Mode::Preview(plan))
+                super::comments::run(release, client, tasks, super::comments::Mode::Preview(plan))
             {
                 plan.add(
                     State::NotVerifiable,

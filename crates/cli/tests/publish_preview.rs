@@ -19,7 +19,7 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
     let repo = Repo::new();
     let remote = Repo::new();
     repo.git(&["remote", "add", "origin", remote.0.to_str().unwrap()]);
-    fs::write(repo.0.join("bumpthis.toml"), "publish = { app = 'npm', lib = 'npm' }\ncomponents.app.path = 'app'\ncomponents.lib.path = 'lib'\n").unwrap();
+    fs::write(repo.0.join("bumpthis.toml"), "npm-pack = 'npm'\npublish = { app = 'npm', lib = 'npm' }\ncomponents.app.path = 'app'\ncomponents.lib.path = 'lib'\n").unwrap();
     fs::write(repo.0.join("package.json"), r#"{"private":true}"#).unwrap();
     fs::write(
         repo.0.join(".npmrc"),
@@ -208,6 +208,113 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
             .join("node_modules/@example/build-config")
             .exists()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn pnpm_snapshot_runs_the_command_and_publishes_the_built_package() {
+    use serde_json::{Value, json};
+    use std::{fs, process::Command};
+    let repo = Repo::new();
+    let remote = Repo::new();
+    repo.git(&["remote", "add", "origin", remote.0.to_str().unwrap()]);
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        r#"publish = { app = "npm", lib = "npm" }
+components.app.path = "app"
+components.lib.path = "lib"
+[release-commands.before-publication]
+argv = ["sh", "prepare.sh"]
+env = ["HOME", "STATE"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("prepare.sh"),
+        r#"set -eu
+printf '%s\n' "$BUMPTHIS_RELEASE_VERSIONS" >> "$STATE/prepared"
+pnpm install --frozen-lockfile --offline
+"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.0.join("pnpm-workspace.yaml"),
+        "packages: [app, lib, tools]\n",
+    )
+    .unwrap();
+    let publish = json!({"registry":"https://registry.invalid/"});
+    for manifest in [
+        json!({"name":"lib","version":"0.0.0","publishConfig":publish}),
+        json!({"name":"tools","version":"0.0.0","private":true}),
+        json!({
+            "name":"app","version":"0.0.0","publishConfig":publish,"files":["dist"],
+            "scripts":{"prepack":"mkdir -p dist && echo built > dist/index.js"},
+            "dependencies":{"lib":"workspace:^"},
+            "devDependencies":{"tools":"workspace:*"}
+        }),
+    ] {
+        let dir = repo.0.join(manifest["name"].as_str().unwrap());
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
+    }
+    let lock = Command::new("pnpm")
+        .current_dir(&repo.0)
+        .args(["install", "--lockfile-only", "--offline"])
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+    repo.git(&["add", "."]);
+    repo.commit("feat: introduce app and library");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let bin = repo.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    support::executable::write(&bin.join("npm"), include_str!("fixtures/registry-npm.py"));
+    fs::write(repo.0.join("preview-source"), &head).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let version = format!("0.1.0-snapshot.g{head}");
+    for _ in 0..2 {
+        let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .current_dir(&repo.0)
+            .env("PATH", &path)
+            .env("STATE", &repo.0)
+            .args(["publish-preview", "snapshot"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert_eq!(
+        fs::read_to_string(repo.0.join("uploads")).unwrap(),
+        "lib\napp\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("tag-app-snapshot")).unwrap(),
+        version
+    );
+    let prepared = fs::read_to_string(repo.0.join("prepared")).unwrap();
+    assert_eq!(prepared.lines().count(), 2);
+    for line in prepared.lines() {
+        assert_eq!(
+            serde_json::from_str::<Value>(line).unwrap(),
+            json!({"app":version,"lib":version})
+        );
+    }
+    let record: Value =
+        serde_json::from_slice(&fs::read(repo.0.join(format!("npm-app-{version}"))).unwrap())
+            .unwrap();
+    assert_eq!(record["dependencies"]["lib"], version);
+    let built = Command::new("tar")
+        .args([
+            "-xzOf",
+            &format!("app-{version}.tgz"),
+            "package/dist/index.js",
+        ])
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert_eq!(built.stdout, b"built\n", "{built:?}");
 }
 
 #[test]

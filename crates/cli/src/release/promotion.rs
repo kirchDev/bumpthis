@@ -116,11 +116,9 @@ pub(crate) fn plan(
     )?;
     if client.bitbucket_cloud().is_some() {
         if let Some(plan) = preview {
-            for package in &candidate.packages {
-                package.preview_verification(&repo, plan);
-            }
+            candidate.packages.preview(&repo, plan, false);
         } else {
-            super::registry::publish(&repo, &candidate.packages, false)?;
+            candidate.packages.publish(&repo, false)?;
         }
     }
     Ok(Promotion {

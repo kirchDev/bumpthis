@@ -100,16 +100,24 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         edits,
         skipped,
     } = version_edits(root, head, &config, &versions, None, &published_npm)?;
-    let packages = registry::plan(root, head, head, &config, pending, &sources)?;
+    let versions: crate::release_commands::Versions = versions
+        .iter()
+        .map(|(name, version)| (name.clone(), version.to_string()))
+        .collect();
+    let packages = registry::plan(
+        root,
+        head,
+        head,
+        &config,
+        pending,
+        &sources,
+        versions.clone(),
+    )?;
     if !packages.is_empty() {
         checkout.prepare(&edits).map_err(forge_error)?;
     }
     checkout.reserve(&source, &tags).map_err(forge_error)?;
-    registry::publish_checkout(root, &packages, true)?;
-    let versions: BTreeMap<_, _> = versions
-        .iter()
-        .map(|(name, version)| (name, version.as_str()))
-        .collect();
+    packages.publish_checkout(root, true)?;
     if json {
         let mut data = serde_json::json!({"versions": versions});
         if !targets.is_empty() {

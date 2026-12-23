@@ -18,8 +18,19 @@ if (root / "inspect-npm").exists() and args[0] not in ("config", "--version"):
     sys.exit(1)
 preview = (root / "preview-source").exists()
 workspace = (root / ".npmrc").exists()
-if (preview and args[0] == "pack") or ((preview or workspace) and args[0] in ("prefix", "config")):
-    if args[0] == "pack":
+readback = args[0] == "pack" and args[1].endswith(".tgz")
+if readback:
+    assert args[2:] == ["--dry-run", "--json", "--ignore-scripts", "--workspaces=false"], args
+    assert "GITHUB_TOKEN" not in os.environ and "NODE_AUTH_TOKEN" not in os.environ
+elif args[0] == "pack":
+    assert args[:-1] == ["pack", ".", "--ignore-scripts", "--workspaces=false", "--json", "--pack-destination"], args
+
+def compressed(blob):
+    return blob.startswith(b"\x1f\x8b")
+
+real_readback = readback and compressed(Path(args[1]).read_bytes())
+if real_readback or (preview and args[0] == "pack") or ((preview or workspace) and args[0] in ("prefix", "config")):
+    if args[0] == "pack" and not readback:
         assert subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip() == (root / "preview-source").read_text()
     os.environ["npm_config_offline"] = "true"
     os.environ["npm_config_cache"] = str(root / "npm-cache")
@@ -60,7 +71,10 @@ def record_path(name, version):
     suffix = "" if version == "0.1.0" else "-" + version
     return root / ("npm-" + name.replace("/", "-") + suffix)
 
-if args[0] == "pack":
+if readback:
+    data = Path(args[1]).read_bytes()
+    print(json.dumps([{**json.loads(data), "filename": Path(args[1]).name, "integrity": integrity(data)}]))
+elif args[0] == "pack":
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     verified = [json.loads(p.read_text())["merge_commit_sha"] for p in (root / "pull.json", root / "promotion.json") if p.exists()]
     pending = subprocess.check_output(["git", "-C", root, "for-each-ref", "--format=%(objectname)", "refs/heads/bumpthis/pending/main"], text=True).splitlines()
@@ -88,7 +102,7 @@ elif args[0] == "publish":
     assert trusted or "--registry=https://registry.invalid/" in args
     archive = next(Path(arg) for arg in args if arg.endswith(".tgz"))
     blob = archive.read_bytes()
-    if (root / "preview-source").exists():
+    if compressed(blob):
         (root / archive.name).write_bytes(blob)
         with tarfile.open(archive) as packed:
             pkg = json.load(packed.extractfile("package/package.json"))

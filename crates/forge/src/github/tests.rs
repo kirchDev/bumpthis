@@ -635,3 +635,70 @@ fn preview_updates_only_the_app_check_for_this_pr_and_head() {
         );
     }
 }
+
+#[test]
+fn a_promotion_yields_to_the_pull_request_that_introduced_the_commit() {
+    let row = |number: u64, head: &str, owner: &str, base: &str| {
+        json!({"number":number,"title":"feat: filters","body":"Closes #3",
+            "merged_at":"2026-01-10T12:00:00Z",
+            "head":{"ref":head,"repo":{"full_name":format!("{owner}/Repo")}},
+            "base":{"ref":base,"repo":{"full_name":"org/repo"}}})
+    };
+    let promotion = || row(30, "dev", "Org", "main");
+    let mut deleted_fork = row(19, "dev", "someone", "dev");
+    deleted_fork["head"]["repo"] = Value::Null;
+    for (rows, expected) in [
+        (
+            vec![row(17, "topic", "org", "dev"), promotion()],
+            Some((17, "dev")),
+        ),
+        (vec![promotion()], Some((30, "main"))),
+        (
+            vec![row(18, "dev", "someone", "dev"), promotion()],
+            Some((18, "dev")),
+        ),
+        (vec![deleted_fork, promotion()], Some((19, "dev"))),
+        (
+            vec![
+                row(17, "topic", "org", "dev"),
+                row(20, "next", "org", "main"),
+            ],
+            None,
+        ),
+    ] {
+        let hub = server(vec![Exchange(
+            "GET",
+            "/commits/abcdefabcdefabcdefabcdefabcdefabcdefabcd/pulls?per_page=100",
+            None,
+            200,
+            Value::Array(rows),
+        )]);
+        let pull = crate::ReleaseComments::GitHub(&hub)
+            .pull(&ObjectId::new(SHA).unwrap(), &["dev".into()])
+            .unwrap();
+        assert_eq!(
+            pull.as_ref()
+                .map(|pull| (pull.number, pull.base.as_deref().unwrap())),
+            expected
+        );
+    }
+}
+
+#[test]
+fn closes_an_issue_as_completed_and_requires_the_confirmed_state() {
+    for (status, state, closed) in [
+        (200, "closed", true),
+        (200, "open", false),
+        (403, "open", false),
+    ] {
+        let hub = server(vec![Exchange(
+            "PATCH",
+            "/issues/3",
+            Some(json!({"state":"closed","state_reason":"completed"})),
+            status,
+            json!({"state":state}),
+        )]);
+        let result = crate::ReleaseComments::GitHub(&hub).close_issue(3);
+        assert_eq!(result.is_ok(), closed, "{status} {state}");
+    }
+}

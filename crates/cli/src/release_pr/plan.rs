@@ -232,6 +232,17 @@ impl Plan {
                     );
                 }
                 if instructions.direct
+                    && !config.publish.is_empty()
+                    && let Some(command) = &config.release_commands.before_publication
+                {
+                    crate::release_commands::preview(
+                        plan,
+                        State::NotVerifiable,
+                        "Before package publication (if a package is released)",
+                        command,
+                    );
+                }
+                if instructions.direct
                     && let Some(command) = &config.release_commands.after_publication
                 {
                     crate::release_commands::preview(

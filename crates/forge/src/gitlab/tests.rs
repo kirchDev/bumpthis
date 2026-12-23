@@ -527,13 +527,144 @@ fn release_comments_follow_the_latest_local_issue_closure() {
         ),
     ]);
     let comments = crate::ReleaseComments::GitLab(&lab, 23);
-    assert_eq!(
-        comments.pull(&ObjectId::new(SHA).unwrap()).unwrap(),
-        Some(17)
-    );
+    let pull = comments
+        .pull(&ObjectId::new(SHA).unwrap(), &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!((pull.number, pull.base.as_deref()), (17, Some("main")));
     let mut closures = Vec::new();
     comments
         .visit_closed_issues(17, |issue, closed| closures.push((issue, closed.ok())))
         .unwrap();
     assert_eq!(closures, [(3, Some(true)), (5, None), (4, Some(false))]);
+}
+
+#[test]
+fn a_promotion_yields_to_the_merge_request_that_introduced_the_commit() {
+    let commit = ObjectId::new(SHA).unwrap();
+    let row = |iid: u64, source: &str, target: &str, project: u64| {
+        json!({"iid":iid,"state":"merged","source_branch":source,"target_branch":target,
+            "source_project_id":project,"target_project_id":23,"description":"Closes #3",
+            "merged_at":"2026-01-10T13:00:00.000+01:00"})
+    };
+    let feature = || row(17, "topic", "dev", 23);
+    let promotion = || row(30, "dev", "main", 23);
+    for (rows, expected) in [
+        (vec![feature(), promotion()], Some(17)),
+        // A direct commit on the integration branch has only the promotion.
+        (vec![promotion()], Some(30)),
+        // The same branch name in a fork is an ordinary contribution.
+        (vec![row(18, "dev", "dev", 99), promotion()], Some(18)),
+        (vec![feature(), row(19, "other", "dev", 23)], None),
+    ] {
+        let lab = server(vec![get(
+            &format!("/repository/commits/{SHA}/merge_requests?per_page=100&page=1"),
+            200,
+            Value::Array(rows),
+        )]);
+        let pull = crate::ReleaseComments::GitLab(&lab, 23)
+            .pull(&commit, &["dev".into()])
+            .unwrap();
+        assert_eq!(pull.map(|pull| pull.number), expected);
+    }
+}
+
+#[test]
+fn reads_and_closes_an_issue_of_this_project() {
+    use crate::{NamedIssue, ReleaseComments};
+    let merged = json!([{"iid":17,"state":"merged","target_project_id":23,
+        "merged_at":"2026-01-10T13:00:00.000+01:00"}]);
+    let issue = |fields: Value| {
+        let mut row = json!({"iid":3,"project_id":23,"state":"opened","moved_to_id":null});
+        row.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        row
+    };
+    let events = |state: &str, at: &str| json!([{"id":4,"state":state,"created_at":at}]);
+    for (row, history, expected) in [
+        (json!({}), Some(json!([])), Ok(NamedIssue::Open)),
+        (
+            json!({}),
+            Some(events("reopened", "2026-01-10T11:59:59Z")),
+            Ok(NamedIssue::Open),
+        ),
+        (
+            json!({}),
+            Some(events("reopened", "2026-01-10T12:00:01Z")),
+            Ok(NamedIssue::Reopened),
+        ),
+        (
+            json!({}),
+            Some(events("closed", "2026-01-11T12:00:00Z")),
+            Ok(NamedIssue::Open),
+        ),
+        (json!({}), Some(events("reopened", "unknown")), Err(())),
+        (json!({"state":"closed"}), None, Ok(NamedIssue::Closed)),
+        (json!({"moved_to_id":9}), None, Ok(NamedIssue::Elsewhere)),
+        (json!({"project_id":99}), None, Ok(NamedIssue::Elsewhere)),
+    ] {
+        let mut steps = vec![
+            get(
+                &format!("/repository/commits/{SHA}/merge_requests?per_page=100&page=1"),
+                200,
+                merged.clone(),
+            ),
+            get("/issues/3", 200, issue(row)),
+        ];
+        steps.extend(history.map(|events| {
+            get(
+                "/issues/3/resource_state_events?per_page=100&page=1",
+                200,
+                events,
+            )
+        }));
+        let lab = server(steps);
+        let forge = ReleaseComments::GitLab(&lab, 23);
+        let pull = forge
+            .pull(&ObjectId::new(SHA).unwrap(), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(forge.named_issue(3, &[&pull]).map_err(|_| ()), expected);
+    }
+
+    let close = |status, state: &str| {
+        let lab = server(vec![Exchange(
+            "PUT",
+            "/issues/3".into(),
+            Some(json!({"state_event":"close"})),
+            status,
+            json!({"state":state}),
+        )]);
+        ReleaseComments::GitLab(&lab, 23).close_issue(3).is_ok()
+    };
+    assert!(close(200, "closed"));
+    assert!(!close(200, "opened"));
+    assert!(!close(403, "opened"));
+}
+
+#[test]
+fn reads_every_commit_message_of_a_merge_request() {
+    let page = |count: usize| Value::Array(vec![json!({"message":"fix: one\n\nCloses #3"}); count]);
+    let lab = server(vec![
+        get(
+            "/merge_requests/17/commits?per_page=100&page=1",
+            200,
+            page(100),
+        ),
+        get(
+            "/merge_requests/17/commits?per_page=100&page=2",
+            200,
+            page(100),
+        ),
+        get(
+            "/merge_requests/17/commits?per_page=100&page=3",
+            200,
+            page(60),
+        ),
+    ]);
+    let (messages, cut) = crate::ReleaseComments::GitLab(&lab, 23)
+        .commit_messages(17)
+        .unwrap();
+    assert_eq!((messages.len(), cut), (260, false));
 }

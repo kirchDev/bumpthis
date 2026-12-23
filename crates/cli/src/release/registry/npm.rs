@@ -1,8 +1,9 @@
 use super::{Diagnostic, Package, Path};
+use bumpthis_config::{NpmPack, NpmProject};
 use bumpthis_core::StableVersion;
 use serde::Deserialize;
 use std::process::Command;
-use std::{collections::BTreeMap, env, path::PathBuf};
+use std::{collections::BTreeMap, env, fmt, io::ErrorKind, path::PathBuf};
 
 #[derive(Deserialize)]
 struct Pack {
@@ -38,9 +39,106 @@ pub(super) fn validate(pkg: &Package) -> Result<(), Diagnostic> {
 }
 
 pub(super) struct Registry {
+    pub(super) packing: Packing,
     project: PathBuf,
     scope_key: Option<String>,
     overrides: BTreeMap<String, String>,
+}
+
+pub(super) enum Packing {
+    Npm {
+        configured: bool,
+    },
+    Pnpm {
+        /// The workspace file that selected pnpm, or `None` if the configuration did.
+        workspace: Option<String>,
+    },
+}
+
+impl Packing {
+    fn new(setting: NpmPack, workspace: Option<String>) -> Self {
+        match (setting, workspace) {
+            (NpmPack::Pnpm, _) => Self::Pnpm { workspace: None },
+            (NpmPack::Auto, Some(file)) => Self::Pnpm {
+                workspace: Some(file),
+            },
+            (setting, _) => Self::Npm {
+                configured: setting == NpmPack::Npm,
+            },
+        }
+    }
+
+    pub(super) fn check_tool(&self, pkg: &Package, root: &Path) -> Result<(), Diagnostic> {
+        let Self::Pnpm { workspace } = self else {
+            return Ok(());
+        };
+        let mut command = pnpm_command(&root.join(&pkg.dir));
+        match command.arg("--version").output() {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => Err(pnpm_error(pkg, "--version", &output)),
+            Err(err) if err.kind() == ErrorKind::NotFound => Err(pkg.error(&match workspace {
+                Some(file) => format!(
+                    "{file} selects pnpm for packing, but pnpm is not on PATH. Install pnpm in the release job, or set npm-pack = \"npm\" to pack with npm."
+                ),
+                None => "npm-pack = \"pnpm\" requires pnpm on PATH. Install pnpm in the release job.".into(),
+            })),
+            Err(err) => Err(pkg.error(&format!("Cannot run pnpm: {err}"))),
+        }
+    }
+}
+
+impl fmt::Display for Packing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Npm { configured: true } => f.write_str("npm (configured by npm-pack)"),
+            Self::Npm { configured: false } => {
+                f.write_str("npm (detected: no committed pnpm-workspace.yaml)")
+            }
+            Self::Pnpm { workspace: None } => f.write_str("pnpm (configured by npm-pack)"),
+            Self::Pnpm {
+                workspace: Some(file),
+            } => write!(f, "pnpm (detected from {file})"),
+        }
+    }
+}
+
+/// Pack scripts are repository code. They get no registry, forge or OIDC credentials.
+fn pnpm_command(dir: &Path) -> Command {
+    let mut cmd = Command::new(if cfg!(windows) { "pnpm.cmd" } else { "pnpm" });
+    cmd.current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .env_clear();
+    for (key, value) in env::vars_os() {
+        let name = key.to_string_lossy();
+        #[cfg(windows)]
+        let name = name.to_ascii_uppercase();
+        if matches!(name.as_ref(), "PATH" | "HOME" | "CI" | "TMPDIR")
+            || cfg!(windows)
+                && matches!(
+                    name.as_ref(),
+                    "SYSTEMROOT"
+                        | "COMSPEC"
+                        | "PATHEXT"
+                        | "TEMP"
+                        | "TMP"
+                        | "USERPROFILE"
+                        | "APPDATA"
+                        | "LOCALAPPDATA"
+                )
+        {
+            cmd.env(key, value);
+        }
+    }
+    cmd
+}
+
+fn pnpm_error(pkg: &Package, action: &str, output: &std::process::Output) -> Diagnostic {
+    pkg.error(&format!(
+        "pnpm {action} failed ({}).\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ))
 }
 
 fn validate_url(url: &str) -> Result<(), &'static str> {
@@ -62,7 +160,8 @@ pub(super) fn registry(
     name: &str,
     source: &str,
     trusted: bool,
-    project: PathBuf,
+    project: NpmProject,
+    npm_pack: NpmPack,
 ) -> Result<Registry, &'static str> {
     // npm applies publishConfig only to publication. Give the metadata read the
     // same registry override, including a scoped package's registry selection.
@@ -92,7 +191,8 @@ pub(super) fn registry(
         }
     }
     Ok(Registry {
-        project,
+        packing: Packing::new(npm_pack, project.pnpm_workspace),
+        project: project.dir,
         scope_key,
         overrides,
     })
@@ -112,24 +212,47 @@ pub(super) fn publish(
         cmd.current_dir(&dir).arg(action);
         cmd
     };
-    let packed = pkg.checked(
-        npm("pack")
-            .args([
-                ".",
-                "--ignore-scripts",
-                "--workspaces=false",
-                "--json",
-                "--pack-destination",
-            ])
-            .arg(artifacts),
-    )?;
-    let [pack]: [Pack; 1] =
-        serde_json::from_slice(&packed).map_err(|_| pkg.error("Invalid npm pack metadata."))?;
     let filename = format!(
         "{}-{}.tgz",
         pkg.name.trim_start_matches('@').replace('/', "-"),
         pkg.version.as_str()
     );
+    let packed = match registry.packing {
+        Packing::Npm { .. } => pkg.checked(
+            npm("pack")
+                .args([
+                    ".",
+                    "--ignore-scripts",
+                    "--workspaces=false",
+                    "--json",
+                    "--pack-destination",
+                ])
+                .arg(artifacts),
+        )?,
+        Packing::Pnpm { .. } => {
+            let output = pkg.output(
+                pnpm_command(&dir)
+                    .args(["pack", "--pack-destination"])
+                    .arg(artifacts),
+            )?;
+            if !output.status.success() {
+                return Err(pnpm_error(pkg, "pack", &output));
+            }
+            let archive = artifacts.join(&filename);
+            if !archive.is_file() {
+                return Err(pkg.error(&format!("pnpm pack did not create {filename}.")));
+            }
+            // Pack scripts share pnpm's output, so npm reads the archive back instead.
+            pkg.checked(trusted_command("pack", artifacts).arg(archive).args([
+                "--dry-run",
+                "--json",
+                "--ignore-scripts",
+                "--workspaces=false",
+            ]))?
+        }
+    };
+    let [pack]: [Pack; 1] =
+        serde_json::from_slice(&packed).map_err(|_| pkg.error("Invalid npm pack metadata."))?;
     if pack.name != pkg.name
         || pack.version != pkg.version.as_str()
         || pack.filename != filename

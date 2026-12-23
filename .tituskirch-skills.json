@@ -1,6 +1,5 @@
 {
   "$schema": "https://raw.githubusercontent.com/TitusKirch/skills/main/tituskirch-skills.schema.json",
-  "forge": "github",
   "language": "en",
   "verify": "pnpm check",
   "trustedBots": [
@@ -36,8 +35,6 @@
     }
   },
   "docs": {
-    "preset": "package",
-    "render": "duxt",
     "url": "https://bumpthis.dev"
   },
   "work": {
@@ -45,13 +42,6 @@
     "labels": {
       "repo": false
     },
-    "priorityLabels": [
-      "priority: urgent",
-      "priority: high",
-      "priority: medium",
-      "priority: low"
-    ],
-    "parallel": true,
     "refine": {
       "append": true
     }

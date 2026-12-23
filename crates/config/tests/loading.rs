@@ -545,6 +545,20 @@ fn omitted_settings_inherit_the_documented_defaults() {
 }
 
 #[test]
+fn closing_released_issues_tells_an_explicit_choice_from_the_default() {
+    let repo = Repository::new();
+    for (config, expected) in [
+        ("", None),
+        ("close-released-issues = true", Some(true)),
+        ("close-released-issues = false", Some(false)),
+    ] {
+        fs::write(repo.0.join("bumpthis.toml"), config).unwrap();
+        let loaded = bumpthis_config::load_preview(&repo.0).unwrap().config;
+        assert_eq!(loaded.close_released_issues, expected, "{config}");
+    }
+}
+
+#[test]
 fn detects_the_root_package_in_the_selected_tree() {
     for (manifest, original, changed) in [
         (
