@@ -1,3 +1,9 @@
+# 0.12.0 (2026-12-23)
+
+## Bug fixes
+
+- **deps:** bump jsonschema from 0.65.0 to 0.67.0 (#301, [df9fa27](https://github.com/kirchdev/bumpthis/commit/df9fa271851b0cd24788b0636ada55f066930d33))
+
 # 0.11.0 (2026-12-23)
 
 ## Features
