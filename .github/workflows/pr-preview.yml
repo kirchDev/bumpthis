@@ -9,7 +9,7 @@ permissions: {}
 
 env:
   # Must support every key in bumpthis.toml. Raise it with the Action pins below.
-  BUMPTHIS_CLI_VERSION: bumpthis-v0.7.1
+  BUMPTHIS_CLI_VERSION: bumpthis-v0.11.0
 
 concurrency:
   group: bumpthis-pr-preview-${{ github.event.pull_request.number }}
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@003e1e61ab7b677d66fddf144ef21ec9e4e1f5a1 # bumpthis-v0.7.1
+        uses: kirchDev/bumpthis@af5083b9b2f03faac14e5bf67e40d107424b55d4 # bumpthis-v0.11.0
         with:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
@@ -56,14 +56,14 @@ jobs:
     permissions: {}
     steps:
       - name: Install the pinned CLI
-        uses: kirchDev/bumpthis@003e1e61ab7b677d66fddf144ef21ec9e4e1f5a1 # bumpthis-v0.7.1
+        uses: kirchDev/bumpthis@af5083b9b2f03faac14e5bf67e40d107424b55d4 # bumpthis-v0.11.0
         with:
           version: ${{ env.BUMPTHIS_CLI_VERSION }}
           command: --version
 
       - name: Mint a Release App token for this repository
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: Iv23li3hNqtsZ8fDlwqH
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

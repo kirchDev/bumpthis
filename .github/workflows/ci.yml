@@ -27,7 +27,7 @@ jobs:
     name: Checks
     if: github.event_name == 'pull_request'
     cache-mode: read
-    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
+    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
     with:
       gate: false
       gate-script: check:release
@@ -35,7 +35,7 @@ jobs:
 
   detect:
     if: github.base_ref == 'dev'
-    uses: kirchDev/workflows/.github/workflows/_detect-changes.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
+    uses: kirchDev/workflows/.github/workflows/_detect-changes.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
     permissions:
       contents: read
       pull-requests: read
@@ -76,7 +76,7 @@ jobs:
   check-cache:
     name: Checks Cache
     if: github.event_name == 'push'
-    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
+    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
     with:
       gate: false
       gate-script: check:release
@@ -93,14 +93,14 @@ jobs:
     name: Workspace
     if: github.event_name == 'pull_request'
     cache-mode: read
-    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
+    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
     with:
       coverage-artifact: ''
 
   workspace-cache:
     name: Workspace Cache
     if: github.event_name == 'push'
-    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@ac1150c23ab228030b3e7c698112fafcf81c5b3d # v0.24.0
+    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
     with:
       coverage-artifact: ''
 

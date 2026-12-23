@@ -1,6 +1,7 @@
 pub(crate) mod changelog;
 mod commands;
 pub(crate) mod plan;
+mod published;
 mod summaries;
 
 use bumpthis_core::Diagnostic;
@@ -86,6 +87,7 @@ pub(crate) struct Connection {
     #[arg(long, value_name = "USER_ID+APP_SLUG")]
     github_app_signing: Option<AppIdentity>,
     /// Reject package publishing and verified artifacts in the GitHub release configuration.
+    /// With release-pr, also stop while the previous release is unpublished.
     #[arg(long)]
     pub(crate) github_release_only: bool,
     /// Complete HTTPS API base for a self-hosted instance.
@@ -406,6 +408,13 @@ pub(crate) fn reconcile(
             bumpthis_config::load_at_revision
         };
         let config = load(snapshot.path(), snapshot.target.as_str())?;
+        // Only release-pr runs this check, not the interactive review that passes `confirm`.
+        if connection.github_release_only
+            && confirm.is_none()
+            && let Some(hub) = client.github()
+        {
+            published::require_last_release(hub, &snapshot, &config, &base)?;
+        }
         let mut commands = match (&pull, promote) {
             (Some(pr), None) => commands::Commands::read(
                 &client.discussion(pr.number).map_err(forge_error)?,
