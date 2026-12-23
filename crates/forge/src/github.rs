@@ -301,6 +301,10 @@ pub struct CommitPull {
     pub body: String,
     pub login: Option<String>,
     pub head_ref: Option<String>,
+    /// Whether the head branch belongs to this repository.
+    pub local_head: bool,
+    pub base_ref: Option<String>,
+    pub merged_at: Option<String>,
     pub merge_commit_sha: Option<String>,
 }
 
@@ -353,9 +357,12 @@ impl GitHub {
         struct Head {
             #[serde(rename = "ref")]
             branch: Option<String>,
+            repo: Option<Repo>,
         }
         #[derive(Deserialize)]
         struct Base {
+            #[serde(rename = "ref")]
+            branch: Option<String>,
             repo: Repo,
         }
         #[derive(Deserialize)]
@@ -371,20 +378,26 @@ impl GitHub {
         if pulls.len() == 100 {
             return Ok(Vec::new());
         }
-        let merged = pulls.into_iter().filter(|pr| {
-            pr.merged_at.is_some()
-                && pr
-                    .base
-                    .repo
-                    .full_name
-                    .eq_ignore_ascii_case(self.repository.project())
-        });
+        let local = |repo: &Repo| {
+            repo.full_name
+                .eq_ignore_ascii_case(self.repository.project())
+        };
+        let merged = pulls
+            .into_iter()
+            .filter(|pr| pr.merged_at.is_some() && local(&pr.base.repo));
         Ok(merged
             .map(|pr| CommitPull {
                 number: pr.number,
                 title: pr.title,
                 body: pr.body.unwrap_or_default(),
                 login: pr.user.map(|u| u.login),
+                local_head: pr
+                    .head
+                    .as_ref()
+                    .and_then(|head| head.repo.as_ref())
+                    .is_some_and(local),
+                base_ref: pr.base.branch,
+                merged_at: pr.merged_at,
                 head_ref: pr.head.and_then(|head| head.branch),
                 merge_commit_sha: pr.merge_commit_sha,
             })
@@ -397,6 +410,9 @@ impl crate::ReleasePulls for GitHub {
         Some(self)
     }
 
+    fn closes_issues(&self) -> bool {
+        true
+    }
     fn release_comments(&self) -> Result<crate::ReleaseComments<'_>, Error> {
         Ok(crate::ReleaseComments::GitHub(self))
     }

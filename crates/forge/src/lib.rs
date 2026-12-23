@@ -59,7 +59,7 @@ mod bitbucket;
 mod discussion;
 mod release_comments;
 pub use discussion::{Comment, Discussion};
-pub use release_comments::{ReleaseComments, ReleasedItem};
+pub use release_comments::{NamedIssue, ReleaseComments, ReleasedItem, ReleasedPull};
 mod transfer;
 pub use transfer::artifact_sha256;
 mod drafts;
@@ -268,6 +268,10 @@ pub trait ReleasePulls: Forge {
         _prerelease: bool,
     ) -> Result<Option<Release>, Error> {
         Err(Error::Unsupported(Capability::ReleaseLookup))
+    }
+    /// Whether [`ReleaseComments`] can close issues on this forge.
+    fn closes_issues(&self) -> bool {
+        false
     }
     fn release_comments(&self) -> Result<ReleaseComments<'_>, Error> {
         Err(Error::Invalid(

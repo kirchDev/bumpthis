@@ -51,6 +51,73 @@ fn reusable_release_uses_an_environment_only_when_the_caller_names_one() {
     assert_eq!(environment["deployment"].as_bool(), Some(false));
 }
 
+/// The `with` table of every step that mints a Release App token, by job.
+fn app_tokens(workflow: &yaml_serde::Value) -> Vec<(String, &yaml_serde::Value)> {
+    let jobs = workflow["jobs"].as_mapping().unwrap();
+    jobs.iter()
+        .flat_map(|(job, body)| {
+            let steps = body["steps"].as_sequence().into_iter().flatten();
+            steps.map(move |step| (job.as_str().unwrap().to_owned(), step))
+        })
+        .filter(|(_, step)| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|uses| uses.starts_with("actions/create-github-app-token@"))
+        })
+        .map(|(job, step)| (job, &step["with"]))
+        .collect()
+}
+
+#[test]
+fn reusable_release_requests_issue_access_only_to_publish_for_a_caller_that_opts_in() {
+    let workflow: yaml_serde::Value = yaml_serde::from_str(include_str!(
+        "../../../.github/workflows/reusable-release.yml"
+    ))
+    .unwrap();
+    let input = &workflow["on"]["workflow_call"]["inputs"]["close-released-issues"];
+    assert_eq!(input["type"].as_str(), Some("boolean"));
+    assert_eq!(input["default"].as_bool(), Some(false));
+    assert_ne!(input["required"].as_bool(), Some(true));
+
+    let tokens = app_tokens(&workflow);
+    let [(_, token)] = tokens.as_slice() else {
+        panic!("{tokens:?}")
+    };
+    assert_eq!(
+        token["permission-issues"].as_str(),
+        Some(
+            "${{ inputs.close-released-issues && steps.identify.outputs.pr != '' && 'write' || '' }}"
+        )
+    );
+}
+
+#[test]
+fn only_the_publishing_token_of_this_repository_writes_issues() {
+    let workflow: yaml_serde::Value =
+        yaml_serde::from_str(include_str!("../../../.github/workflows/release.yml")).unwrap();
+    let permissions: Vec<_> = app_tokens(&workflow)
+        .into_iter()
+        .map(|(job, token)| {
+            let access = |scope: &str| token[format!("permission-{scope}").as_str()].as_str();
+            (
+                job,
+                access("contents"),
+                access("pull-requests"),
+                access("issues"),
+            )
+        })
+        .collect();
+    let write = Some("write");
+    assert_eq!(
+        permissions,
+        [
+            ("prepare".to_owned(), write, write, None),
+            ("publish".to_owned(), write, Some("read"), write),
+            ("homebrew".to_owned(), write, None, None),
+        ]
+    );
+}
+
 #[test]
 fn reusable_release_finds_the_managed_merge_at_the_pushed_commit() {
     let repo = Repo::new();
