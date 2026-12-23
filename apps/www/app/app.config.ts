@@ -272,11 +272,10 @@ export default defineAppConfig({
             }
           ],
           action: { label: 'Explore the playground', to: '/playground' },
-          // The local showcase renders this demo inline.
           demo: {
-            type: 'frame',
-            to: '/playground/embed',
-            chrome: false
+            type: 'component',
+            name: 'PlaygroundPrediction',
+            props: { playgroundTo: '/playground' }
           }
         }
       ],
