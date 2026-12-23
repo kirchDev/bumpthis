@@ -223,7 +223,14 @@ struct Publications {
     verification: bumpthis_config::Verification,
     notifications: notifications::Targets,
     releases: Vec<Publication>,
-    packages: Vec<registry::Package>,
+    packages: registry::Packages,
+}
+
+fn release_versions(releases: &[Publication]) -> crate::release_commands::Versions {
+    releases
+        .iter()
+        .map(|p| (p.name.clone(), p.section.version.to_string()))
+        .collect()
 }
 
 fn publications(
@@ -445,6 +452,7 @@ fn publications(
         &config,
         packages,
         &sources,
+        release_versions(&releases),
     )?;
     Ok(Publications {
         after_publication: config.release_commands.after_publication,
@@ -497,11 +505,14 @@ fn publish(
         notifications.print(release.number.is_some());
     }
     if client.bitbucket_cloud().is_none() && release.resend.is_empty() {
-        registry::publish(&release.repo, &release.packages, true).inspect_err(|_| {
-            if json {
-                notifications.print(release.number.is_some());
-            }
-        })?;
+        release
+            .packages
+            .publish(&release.repo, true)
+            .inspect_err(|_| {
+                if json {
+                    notifications.print(release.number.is_some());
+                }
+            })?;
     }
     if release.resend.is_empty() {
         release.run_after_publication(urls.len())?;
@@ -553,7 +564,7 @@ pub(crate) struct VerifiedRelease {
     pub repo: IntegratedRelease,
     head: ObjectId,
     releases: Vec<Publication>,
-    packages: Vec<registry::Package>,
+    packages: registry::Packages,
 }
 
 impl VerifiedRelease {
@@ -647,16 +658,11 @@ impl VerifiedRelease {
 
     pub fn run_after_publication(&self, public_releases: usize) -> Result<(), Diagnostic> {
         if let Some(command) = self.publication_command(public_releases) {
-            let versions = self
-                .releases
-                .iter()
-                .map(|p| (p.name.clone(), p.section.version.to_string()))
-                .collect();
             crate::release_commands::after_publication(
                 self.repo.path(),
                 self.repo.commit.as_str(),
                 command,
-                &versions,
+                &release_versions(&self.releases),
             )?;
         }
         Ok(())
@@ -766,7 +772,8 @@ impl VerifiedRelease {
             }
         }
         if client.bitbucket_cloud().is_some() {
-            registry::publish(&self.repo, &self.packages, mode == PublicationMode::Publish)?;
+            self.packages
+                .publish(&self.repo, mode == PublicationMode::Publish)?;
         }
         let completed = records
             .iter()

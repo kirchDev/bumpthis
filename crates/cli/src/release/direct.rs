@@ -91,7 +91,7 @@ impl VerifiedRelease {
                 }
             }
         }
-        for package in &self.packages {
+        for package in self.packages.iter() {
             if package.is_published(&self.repo)? {
                 return Err(divergence("a published package version"));
             }

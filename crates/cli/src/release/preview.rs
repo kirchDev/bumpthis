@@ -105,13 +105,7 @@ pub(super) fn existing(
         }
     }
     if bitbucket {
-        for package in &release.packages {
-            if resend {
-                package.preview_verification(&release.repo, plan);
-            } else {
-                package.preview(&release.repo, plan);
-            }
-        }
+        release.packages.preview(&release.repo, plan, !resend);
     }
     if scope != Scope::PublicationRequirements {
         for (name, &service) in &release.notifications {
@@ -135,9 +129,7 @@ pub(super) fn existing(
     }
     if !resend {
         if !bitbucket {
-            for package in &release.packages {
-                package.preview(&release.repo, plan);
-            }
+            release.packages.preview(&release.repo, plan, true);
         }
         if scope != Scope::PublicationRequirements
             && let Some(command) = release.publication_command(public_releases)

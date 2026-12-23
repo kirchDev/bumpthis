@@ -212,12 +212,15 @@ pub(crate) fn declared_members(
     resolve_member_patterns(root, commit, prefix, name, patterns, manifest)
 }
 
-/// Locate the project .npmrc used by a package in a committed npm workspace.
-pub fn npm_project_dir(
-    root: &Path,
-    commit: &str,
-    package: &Path,
-) -> Result<std::path::PathBuf, Diagnostic> {
+/// The committed npm or pnpm project that a package belongs to.
+pub struct NpmProject {
+    /// Directory of the .npmrc that applies to the package.
+    pub dir: std::path::PathBuf,
+    /// Committed pnpm-workspace.yaml in the package directory or above it.
+    pub pnpm_workspace: Option<String>,
+}
+
+pub fn npm_project(root: &Path, commit: &str, package: &Path) -> Result<NpmProject, Diagnostic> {
     let member = package
         .join("package.json")
         .to_string_lossy()
@@ -234,7 +237,10 @@ pub fn npm_project_dir(
         let pnpm = format!("{prefix}pnpm-workspace.yaml");
         let files = bumpthis_git::read_root_files(root, commit, &[&manifest, &pnpm])?;
         if matches!(files.get(&pnpm), Some(bumpthis_git::RootFile::Regular(_))) {
-            return Ok(parent.to_owned());
+            return Ok(NpmProject {
+                dir: parent.to_owned(),
+                pnpm_workspace: Some(pnpm),
+            });
         }
         if parent != package
             && npm_root.is_none()
@@ -251,7 +257,10 @@ pub fn npm_project_dir(
             npm_root = Some(parent.to_owned());
         }
     }
-    Ok(npm_root.unwrap_or_else(|| package.to_owned()))
+    Ok(NpmProject {
+        dir: npm_root.unwrap_or_else(|| package.to_owned()),
+        pnpm_workspace: None,
+    })
 }
 
 /// Only uv's lock uses the workspace declaration in pyproject.toml.
