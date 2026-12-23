@@ -54,4 +54,4 @@ bumpthis-core = { path = "../core", version = "0.8.0", features = [
   "config-schema"
 ] }
 schemars = "1"
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.67.0", default-features = false }
