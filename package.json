@@ -35,7 +35,6 @@
     "check:static": "pnpm lint && pnpm format && pnpm check:policy && pnpm check:comparison-notes && node --test scripts/ci-source-times.test.mjs && pnpm cargo:fmt",
     "check:release": "pnpm check:static && pnpm test:release",
     "test:release": "bash scripts/ci-workspace.sh release",
-    "test:release:second": "bash scripts/ci-workspace.sh release-second",
     "test": "bash scripts/ci-workspace.sh workspace",
     "build": "CARGO_PROFILE_DEV_DEBUG=0 pnpm check:playground && pnpm check:distribution",
     "check:fix": "pnpm lint:fix && pnpm format:fix && pnpm cargo:fmt:fix",

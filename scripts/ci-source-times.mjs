@@ -24,30 +24,13 @@ try {
   if (error.code !== 'ENOENT') throw error;
 }
 const current = {};
-const files = execFileSync(
-  'git',
-  [
-    'ls-files',
-    '-z',
-    'crates/*/src/**',
-    'crates/cli/tests/**',
-    'crates/cli/schema/**',
-    'crates/cli/examples/**',
-    // These fixtures are compiled into release_pr via include_str!/include_bytes!.
-    'examples/plugins/commit-rules.wat',
-    'examples/version-file-plugin/edition.wasm'
-  ],
-  { encoding: 'utf8' }
-)
+const files = execFileSync('git', ['ls-files', '-z', 'crates/*/src/**'], {
+  encoding: 'utf8'
+})
   .split('\0')
   .filter(Boolean);
 for (const [name, paths] of Object.entries(
-  // A fixture edit must invalidate test binaries without rebuilding the CLI.
-  Object.groupBy(files, (path) => {
-    if (path.startsWith('examples/')) return 'cli/fixtures';
-    const [, crate, tree] = path.split('/');
-    return tree === 'src' ? crate : crate + '/' + tree;
-  })
+  Object.groupBy(files, (path) => path.split('/')[1])
 )) {
   const digest = createHash('sha256');
   // The files whose timestamps change must be the same ones we hashed.

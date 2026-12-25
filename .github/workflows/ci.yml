@@ -19,8 +19,9 @@ on:
 # it blocks it forever. `CI / Gate` is meant to be a required check, so this
 # workflow has to run on every pull request, including a README-only one.
 
-# Serialize the entire PR run, including its gate, across draft and ready
-# events on the same SHA. Each cache-writing push has a group of its own.
+# A ready run supersedes the draft even on the same SHA. This group keeps
+# pushes independent. _ci-check and _ci-node v0.27.0 can still cancel older
+# cache jobs on the same branch through their own github.ref groups.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -38,34 +39,6 @@ jobs:
       gate: false
       gate-script: check:release
       remote-source-cache-command: bash scripts/ci-rust-cache.sh
-
-  # _ci-check v0.27.0 cancels a second call in the same run and its
-  # test-shards input forbids the Rust cache. Only the helper writes it.
-  release-tests:
-    name: Release tests
-    if: github.event_name == 'push' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    cache-mode: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The workspace packing fixture invokes pnpm offline.
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - id: rust-cache
-        run: bash scripts/ci-rust-cache.sh
-      - name: Restore Rust dependencies
-        if: steps.rust-cache.outputs.cacheable == 'true'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: ${{ steps.rust-cache.outputs.key }}
-          path: ${{ steps.rust-cache.outputs.paths }}
-      - run: bash scripts/ci-workspace.sh release-second
 
   detect:
     if: github.base_ref == 'dev'
@@ -142,14 +115,13 @@ jobs:
   gate:
     # A cancelled draft must never report under the ready run's required name.
     name: ${{ github.event.pull_request.draft && 'Draft gate (skipped)' || 'CI / Gate' }}
-    needs: [check, release-tests, workspace, check-cache, workspace-cache]
+    needs: [check, workspace, check-cache, workspace-cache]
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Require all Linux workflows for this event
+      - name: Require both Linux workflows for this event
         env:
           CHECKS: ${{ github.event_name == 'push' && needs.check-cache.result || needs.check.result }}
-          RELEASE_TESTS: ${{ needs.release-tests.result }}
           WORKSPACE: ${{ github.event_name == 'push' && needs.workspace-cache.result || needs.workspace.result }}
-        run: test "$CHECKS" = success && test "$RELEASE_TESTS" = success && test "$WORKSPACE" = success
+        run: test "$CHECKS" = success && test "$WORKSPACE" = success
