@@ -39,14 +39,28 @@ jobs:
       gate-script: check:release
       remote-source-cache-command: bash scripts/ci-rust-cache.sh
 
+  # _ci-check v0.27.0 cancels a second call in the same run and its
+  # test-shards input forbids the Rust cache. This group only needs Cargo
+  # and the runner's Node binary, with the original helper as sole writer.
   release-tests:
     name: Release tests
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
     cache-mode: read
-    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
-    with:
-      gate: false
-      gate-script: test:release:second
-      remote-source-cache-command: bash scripts/ci-rust-cache.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust-cache
+        run: bash scripts/ci-rust-cache.sh
+      - name: Restore Rust dependencies
+        if: steps.rust-cache.outputs.cacheable == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.rust-cache.outputs.key }}
+          path: ${{ steps.rust-cache.outputs.paths }}
+      - run: bash scripts/ci-workspace.sh release-second
 
   detect:
     if: github.base_ref == 'dev'
