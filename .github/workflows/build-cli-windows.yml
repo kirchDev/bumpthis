@@ -35,7 +35,7 @@ jobs:
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ steps.rust-cache.outputs.key }}-sources-${{ hashFiles('crates/*/src/**') }}
+          key: ${{ steps.rust-cache.outputs.key }}-tests-${{ hashFiles('crates/*/src/**', 'crates/cli/tests/**', 'crates/cli/schema/**', 'crates/cli/examples/**', 'examples/plugins/commit-rules.wat', 'examples/version-file-plugin/edition.wasm') }}
           path: ${{ steps.rust-cache.outputs.paths }}
           # Reuse unchanged dependencies after a version or lockfile update.
           # The cache version includes the pinned toolchain path. Cargo validates the lock.
@@ -83,12 +83,19 @@ jobs:
           path: bumpthis-x86_64-pc-windows-msvc.tar.gz
           if-no-files-found: error
           overwrite: true
-      - name: Omit dependency test data from the cache
-        id: compact
+      - name: Build the remaining CLI tests for the shared cache
+        id: prebuild
         continue-on-error: true
         if: >-
           github.event_name == 'push' && matrix.shard == 0 &&
           steps.rust-cache.outputs.cacheable == 'true' && steps.restore.outputs.cache-hit != 'true'
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: cargo test --locked --release --target $env:TARGET -p bumpthis --tests --examples --no-run
+      - name: Omit dependency test data from the cache
+        id: compact
+        if: steps.prebuild.outcome == 'success'
+        continue-on-error: true
         shell: bash
         run: |
           # These 9,206 upstream test files account for nearly half of the registry
@@ -102,5 +109,5 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ steps.rust-cache.outputs.key }}-sources-${{ hashFiles('crates/*/src/**') }}
+          key: ${{ steps.restore.outputs.cache-primary-key }}
           path: ${{ steps.rust-cache.outputs.paths }}
