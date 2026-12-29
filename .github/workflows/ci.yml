@@ -20,7 +20,7 @@ on:
 # workflow has to run on every pull request, including a README-only one.
 
 # A ready run supersedes the draft even on the same SHA. This group keeps
-# pushes independent. _ci-check and _ci-node v0.27.0 can still cancel older
+# pushes independent. _ci-check and _ci-node v0.28.0 can still cancel older
 # cache jobs on the same branch through their own github.ref groups.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
@@ -34,7 +34,7 @@ jobs:
     name: Checks
     if: github.event_name == 'pull_request'
     cache-mode: read
-    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
+    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@0a717ed55ff19ce24c100bf33d61e99d1392c9ab # v0.28.0
     with:
       gate: false
       gate-script: check:release
@@ -42,7 +42,7 @@ jobs:
 
   detect:
     if: github.base_ref == 'dev'
-    uses: kirchDev/workflows/.github/workflows/_detect-changes.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
+    uses: kirchDev/workflows/.github/workflows/_detect-changes.yml@0a717ed55ff19ce24c100bf33d61e99d1392c9ab # v0.28.0
     permissions:
       contents: read
       pull-requests: read
@@ -84,7 +84,7 @@ jobs:
   check-cache:
     name: Checks Cache
     if: github.event_name == 'push'
-    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
+    uses: kirchDev/workflows/.github/workflows/_ci-check.yml@0a717ed55ff19ce24c100bf33d61e99d1392c9ab # v0.28.0
     with:
       gate: false
       gate-script: check:release
@@ -101,14 +101,14 @@ jobs:
     name: Workspace
     if: github.event_name == 'pull_request'
     cache-mode: read
-    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
+    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@0a717ed55ff19ce24c100bf33d61e99d1392c9ab # v0.28.0
     with:
       coverage-artifact: ''
 
   workspace-cache:
     name: Workspace Cache
     if: github.event_name == 'push'
-    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@794ad086b9cf6f31d468d3c8db3439153a351bda # v0.27.0
+    uses: kirchDev/workflows/.github/workflows/_ci-node.yml@0a717ed55ff19ce24c100bf33d61e99d1392c9ab # v0.28.0
     with:
       coverage-artifact: ''
 
