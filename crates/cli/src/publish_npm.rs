@@ -184,6 +184,48 @@ fn stage(path: &Path, dir: &Path) -> Result<Manifest, Diagnostic> {
     manifest(&tar(&["-xOzf", "package.tgz", "package/package.json"])?)
 }
 
+fn publish_failure(result: &std::process::Output) -> Diagnostic {
+    // npm may print credentials and authenticated URLs. Only accept complete code lines.
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let code = stderr
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("npm error code ")
+                .or_else(|| line.strip_prefix("npm ERR! code "))
+        })
+        .unwrap_or_default();
+    let status = result.status;
+    let hint = match code {
+        "E401" | "ENEEDAUTH" => {
+            "Check the package's trusted publisher workflow, environment and id-token: write permission."
+        }
+        "E403" => "Check package publish permissions and whether this version already exists.",
+        "E404" => "Check the package name, scope and registry access.",
+        "EPUBLISHCONFLICT" | "E409" => {
+            "Check whether this version is already published before choosing a new version."
+        }
+        "EUSAGE" => "Check the publish options and npm provenance requirements.",
+        "E429" | "E500" | "E502" | "E503" | "E504" => {
+            "Check npm registry availability and retry later."
+        }
+        "ENOTFOUND" | "EAI_AGAIN" | "ECONNRESET" | "ECONNREFUSED" | "ETIMEDOUT" => {
+            "Check network connectivity to the npm registry."
+        }
+        _ => {
+            return Diagnostic::new(
+                "publish.npm",
+                format!("npm publish failed ({status})."),
+                "Check the package, version and registry status before retrying.",
+            );
+        }
+    };
+    Diagnostic::new(
+        "publish.npm",
+        format!("npm publish failed ({status}, {code})."),
+        hint,
+    )
+}
+
 fn publish(args: &Args, dir: &Path) -> Result<(), Diagnostic> {
     if env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || !env::var("ACTIONS_ID_TOKEN_REQUEST_URL").is_ok_and(|url| url.starts_with("https://"))
@@ -219,10 +261,7 @@ fn publish(args: &Args, dir: &Path) -> Result<(), Diagnostic> {
         .output()
         .map_err(|e| invalid(format!("Cannot run npm publish: {e}")))?;
     if !result.status.success() {
-        return Err(invalid(format!(
-            "npm publish failed ({}). Check the workflow and environment trusted by the package.",
-            result.status
-        )));
+        return Err(publish_failure(&result));
     }
     Ok(())
 }
