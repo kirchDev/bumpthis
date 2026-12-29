@@ -185,6 +185,70 @@ esac
 }
 
 #[test]
+fn publish_errors_expose_only_known_stderr_codes_and_safe_hints() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    archive(root, json!({"name":"tool","version":"1.0.0"}));
+    npm(
+        root,
+        r#"
+if test "$1" = --version; then echo 11.5.1; exit 0; fi
+test "$1" = publish
+echo 'npm error code E401'
+echo "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+echo "npm error 403 PUT https://example.org/$ACTIONS_ID_TOKEN_REQUEST_TOKEN" >&2
+cat "$(dirname "$0")/stderr" >&2
+exit 7
+"#,
+    );
+    for (stderr, code, hint) in [
+        ("npm error code E403", "E403", "permissions"),
+        (
+            "npm ERR! code EPUBLISHCONFLICT",
+            "EPUBLISHCONFLICT",
+            "new version",
+        ),
+        ("npm error code ENEEDAUTH", "ENEEDAUTH", "trusted publisher"),
+        ("npm error code ETIMEDOUT", "ETIMEDOUT", "network"),
+        ("npm error code ESECRET", "", "registry status"),
+        ("npm error code E403-secret", "", "registry status"),
+        ("npm error code E403 secret", "", "registry status"),
+        ("noise npm error code E403", "", "registry status"),
+        ("", "", "registry status"),
+    ] {
+        fs::write(root.join("stderr"), stderr).unwrap();
+        let output = cli(root)
+            .args(["built package.tgz", "--write"])
+            .env("GITHUB_ACTIONS", "true")
+            .env("ACTIONS_ID_TOKEN_REQUEST_URL", "https://example.org")
+            .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "test-identity")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stderr.is_empty());
+        let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let error = &doc["error"];
+        assert_eq!(error["code"], "publish.npm");
+        let suffix = if code.is_empty() {
+            String::new()
+        } else {
+            format!(", {code}")
+        };
+        assert_eq!(
+            error["message"],
+            format!("npm publish failed (exit status: 7{suffix}).")
+        );
+        assert!(
+            error["suggestion"].as_str().unwrap().contains(hint),
+            "{doc}"
+        );
+        for hidden in ["test-identity", "https://", "E401", "ESECRET", "secret"] {
+            assert!(!doc.to_string().contains(hidden), "{doc}");
+        }
+    }
+}
+
+#[test]
 fn directory_preview_packs_offline_without_scripts_or_identity() {
     let dir = tempdir().unwrap();
     let root = dir.path();
