@@ -572,7 +572,7 @@ fn publish(
     if release.resend.is_empty() {
         release.finish_publication(client, &urls)?;
     }
-    if release.number.is_none() {
+    if release.number.is_none() && !release.waiting_for_drafts(urls.len()) {
         client
             .git_remote()
             .map_err(forge_error)?

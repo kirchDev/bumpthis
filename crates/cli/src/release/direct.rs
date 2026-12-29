@@ -1,4 +1,4 @@
-use super::{VerifiedRelease, invalid, preview, publish};
+use super::{FastForward, VerifiedRelease, invalid, preview, publish};
 use crate::dry_run::{Plan, State};
 use bumpthis_core::Diagnostic;
 use bumpthis_forge::{Branch, IntegratedRelease, ReleasePulls};
@@ -113,7 +113,17 @@ impl VerifiedRelease {
         plan: &mut Plan,
         scope: preview::Scope,
     ) -> Result<(), Diagnostic> {
-        preview::existing(client, self, plan, scope)?;
+        let public_releases = preview::existing(client, self, plan, scope)?;
+        if self.waiting_for_drafts(public_releases) {
+            plan.add(
+                State::Done,
+                format!(
+                    "Keep bumpthis/pending/{} for integration branch updates after publishing the drafts",
+                    self.base.as_str()
+                ),
+            );
+            return Ok(());
+        }
         plan.add(
             State::Planned,
             format!(
@@ -122,6 +132,16 @@ impl VerifiedRelease {
             ),
         );
         Ok(())
+    }
+
+    pub(super) fn waiting_for_drafts(&self, public_releases: usize) -> bool {
+        public_releases < self.releases.len()
+            && self.follow_up.fast_forward == FastForward::Enabled
+            && self
+                .follow_up
+                .integration_branches
+                .iter()
+                .any(|name| Branch::new(name).is_ok_and(|branch| branch != self.base))
     }
 
     pub(crate) fn check_direct_publication(

@@ -385,6 +385,89 @@ fn direct_release_previews_the_new_commit_and_skips_a_diverged_branch() {
     assert_eq!(repo.git(&["rev-parse", "side"]), side);
 }
 
+fn direct_draft(settings: &str) -> (Repo, std::ffi::OsString) {
+    let (repo, path) = direct_fixture();
+    fs::write(
+        repo.0.join("bumpthis.toml"),
+        format!("{settings}\ndraft = true"),
+    )
+    .unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: configure a draft release");
+    repo.git(&["branch", "dev"]);
+    (repo, path)
+}
+
+#[test]
+fn direct_draft_retries_the_original_release_after_manual_publication() {
+    let (repo, path) = direct_draft(ENABLED);
+    let before = repo.git(&["rev-parse", "dev"]);
+    let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
+    assert!(preview.status.success(), "{preview:?}");
+    let report = String::from_utf8_lossy(&preview.stdout);
+    assert!(report.contains("Keep bumpthis/pending/main"), "{report}");
+    assert!(!report.contains("Remove bumpthis/pending/main"), "{report}");
+
+    let first = release_with(&repo, &path, &["--direct"]);
+    assert!(first.status.success(), "{first:?}");
+    let target = repo.git(&["rev-parse", "v0.1.0^{}"]);
+    assert_eq!(repo.git(&["rev-parse", "bumpthis/pending/main"]), target);
+    assert_dev_untouched(&repo, &before);
+
+    let record = repo.0.join("release-v0.1.0");
+    let mut release: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(release["draft"], true);
+    release["draft"] = json!(false);
+    fs::write(&record, release.to_string()).unwrap();
+    fs::write(repo.0.join("bumpthis.toml"), "").unwrap();
+    repo.git(&["add", "bumpthis.toml"]);
+    repo.commit("chore: disable integration updates on main");
+    let refs = repo.git(&["show-ref"]);
+    let preview = release_with(&repo, &path, &["--direct", "--dry-run"]);
+    assert!(preview.status.success(), "{preview:?}");
+    let report = String::from_utf8_lossy(&preview.stdout);
+    assert!(
+        report.contains(&format!("'dev' from {before} to {target}")),
+        "{report}"
+    );
+    assert!(report.contains("Remove bumpthis/pending/main"), "{report}");
+    assert_eq!(repo.git(&["show-ref"]), refs);
+
+    let retry = release_with(&repo, &path, &["--direct"]);
+    assert!(retry.status.success(), "{retry:?}");
+    assert_eq!(repo.git(&["rev-parse", "dev"]), target);
+    assert_eq!(repo.git(&["branch", "--list", "bumpthis/*"]), "");
+    let refs = repo.git(&["show-ref"]);
+    let again = release_with(&repo, &path, &["--direct"]);
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(repo.git(&["show-ref"]), refs);
+
+    repo.commit("feat: start the next release");
+    let next = release_with(&repo, &path, &["--direct"]);
+    assert!(next.status.success(), "{next:?}");
+    assert_eq!(
+        repo.git(&["rev-parse", "v0.2.0^{}"]),
+        repo.git(&["rev-parse", "main"])
+    );
+    assert_eq!(repo.git(&["rev-parse", "dev"]), target);
+}
+
+#[test]
+fn direct_drafts_without_integration_updates_clear_the_pending_branch() {
+    for settings in [
+        "integration-branches = ['dev']",
+        "fast-forward-integration-branches = true",
+        "fast-forward-integration-branches = true\nintegration-branches = ['refs/heads/main']",
+    ] {
+        let (repo, path) = direct_draft(settings);
+        let before = repo.git(&["rev-parse", "dev"]);
+        let out = release_with(&repo, &path, &["--direct"]);
+        assert!(out.status.success(), "{settings}: {out:?}");
+        assert_dev_untouched(&repo, &before);
+        assert_eq!(repo.git(&["branch", "--list", "bumpthis/*"]), "");
+    }
+}
+
 #[test]
 fn prereleases_leave_integration_branches_alone() {
     let (repo, path, _) = published_candidate_with(ENABLED);

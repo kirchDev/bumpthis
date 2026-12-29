@@ -48,7 +48,7 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         release.packages.preview(&release.repo, plan, true);
         return Ok(());
     }
-    existing(client.as_ref(), &release, plan, Scope::AllSteps)
+    existing(client.as_ref(), &release, plan, Scope::AllSteps).map(|_| ())
 }
 
 pub(super) fn existing(
@@ -56,7 +56,7 @@ pub(super) fn existing(
     release: &VerifiedRelease,
     plan: &mut Plan,
     scope: Scope,
-) -> Result<(), Diagnostic> {
+) -> Result<usize, Diagnostic> {
     let bitbucket = client.bitbucket_cloud().is_some();
     let resend = !release.resend.is_empty();
     for target in &release.resend {
@@ -181,7 +181,7 @@ pub(super) fn existing(
         }
         plan.add(State::NotVerifiable, "Forge write permissions");
     }
-    Ok(())
+    Ok(public_releases)
 }
 
 pub(super) fn publication(
