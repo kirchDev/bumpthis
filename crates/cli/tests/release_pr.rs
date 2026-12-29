@@ -73,6 +73,8 @@ fn release_requires_explicit_opt_in_and_token() {
 }
 
 mod lifecycle {
+    mod integration_branches;
+
     use super::*;
     use std::fs;
 
