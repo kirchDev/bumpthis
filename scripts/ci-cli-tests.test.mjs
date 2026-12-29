@@ -71,6 +71,18 @@ test('a late alphabetical name can start on the first six threads', () => {
   const groups = releaseShards(listing(names), 8);
   const shard = groups.find((group) => group.includes(slow));
   assert.ok(shard.toSorted().indexOf(slow) < 6);
+
+  const heavy = [
+    'lifecycle::crates_io_compares_the_release_archive_before_retrying',
+    'lifecycle::draft_waits_for_verified_artifacts_and_reuses_uploaded_evidence',
+    'lifecycle::npm_pack_selects_the_tool_from_the_released_commit_or_the_setting'
+  ];
+  const mixed = releaseShards(listing([...names, ...heavy]), 10);
+  for (const name of [slow, ...heavy]) {
+    const group = mixed.find((cases) => cases.includes(name));
+    assert.equal(group[0], name);
+    assert.ok(group.toSorted().indexOf(name) < 6);
+  }
   assert.deepEqual(groups.flat().sort(), names.toSorted());
 });
 

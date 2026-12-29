@@ -49,30 +49,34 @@ export function cliShards(workspace, count) {
   );
 }
 
-// Coarse weights from Windows run 52598050405 and the preceding runs.
-// Give the longest case extra room for its four release setups.
+// Coarse weights from Windows runs 52598050405 and 52602225751.
+// Spread expensive cases across runners before filling the shorter gaps.
 const slowCases = [
-  ['an_unconfirmed_publishing_account', 180],
-  ['bitbucket_tags_the_verified_merge', 80],
-  ['closing_can_be_turned_off', 80],
+  ['an_unconfirmed_publishing_account', 150],
+  ['a_failed_step_keeps', 100],
+  ['bitbucket_tags_the_verified_merge', 100],
+  ['bitbucket_promotes_the_tagged', 80],
+  ['crates_io_compares_the_release', 80],
+  ['draft_waits_for_verified', 80],
   ['gitlab_checks_permissions', 80],
   ['opting_out_and_incomplete_releases', 80],
+  ['npm_pack_selects', 80],
   ['npm_redirects_only', 80],
   ['npm_requires_one_matching_pack', 80],
   ['npm_uses_the_workspace', 80],
+  ['npm_validates_every_stable_range', 80],
   ['registry_upload_requires', 80],
-  ['a_failed_step_keeps', 60],
+  ['closing_can_be_turned_off', 60],
   ['an_unresolved_commit_holds_back', 60],
   ['discord_requires_a_confirmed', 60],
-  ['draft_waits_for_verified', 60],
   ['gitea_29_checks_attachment_digests', 60],
   ['gitlab_registry_jobs_and_replays', 60],
   ['each_forge_fast_forwards', 60],
-  ['the_final_job_requires', 60],
-  ['npm_pack_selects', 60]
+  ['the_final_job_requires', 60]
 ];
 const defaultWeight = 25;
-const threads = 6; // RUST_TEST_THREADS in build-cli-windows.yml
+const earlySlots = 6;
+const mixedThreads = 8;
 
 function releaseWeight(name) {
   const match = slowCases.find(([prefix]) => name.includes('::' + prefix));
@@ -86,7 +90,7 @@ function startPenalty(group, name) {
   const first = group[0];
   if (!first || name >= first || releaseWeight(first) < 80) return 0;
   const earlier = group.filter((other) => other < first).length;
-  return earlier >= threads - 1 ? threads * defaultWeight : 0;
+  return earlier >= earlySlots - 1 ? earlySlots * defaultWeight : 0;
 }
 
 export function releaseShards(listing, count) {
@@ -164,7 +168,11 @@ function main(index, count) {
       // Share dependency builds but leave the rehearsal's binaries in its own workspace.
       process.env.CARGO_BUILD_BUILD_DIR = resolve('target');
     }
-    run(...test, '--', '--exact', ...names);
+    test.push('--', '--exact');
+    if (index !== rehearsalShard && index !== promotionShard) {
+      test.push('--test-threads=' + mixedThreads);
+    }
+    run(...test, ...names);
   } else {
     const workspace = JSON.parse(
       read('metadata', '--locked', '--format-version', '1', '--no-deps')
