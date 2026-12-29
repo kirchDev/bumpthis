@@ -3811,13 +3811,21 @@ echo again >> '{0}'
             MergeMethod::Squash,
             "trusted-publishing = true\npublish.lib = 'crates-io'",
         );
-        let inspect = || publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
-        assert_blocked(inspect(), "id-token: write");
+        let inspect = |event: &str| {
+            publish_command(&repo, &path, "17", &["--dry-run", "--json"])
+                .env("GITHUB_EVENT_NAME", event)
+                .output()
+                .unwrap()
+        };
+        assert_blocked(inspect("push"), "id-token: write");
         fs::write(repo.0.join("fixture-identity"), "").unwrap();
         fs::write(repo.0.join("first-publication"), "").unwrap();
-        assert_blocked(inspect(), "first version");
+        assert_blocked(inspect("push"), "first version");
         fs::remove_file(repo.0.join("first-publication")).unwrap();
-        let out = inspect();
+        for event in ["pull_request_target", "workflow_run"] {
+            assert_blocked(inspect(event), "crates.io blocks trusted publishing");
+        }
+        let out = inspect("push");
         assert!(out.status.success(), "{out:?}");
         assert!(
             String::from_utf8_lossy(&out.stdout).contains("Revoke the temporary crates.io token")
@@ -6427,22 +6435,35 @@ publish = { cli = "npm", lib = "npm" }"#,
             },
         );
         executable(&repo, "cargo", include_str!("fixtures/registry-cargo.py"));
-        let missing = publish(&repo, &path);
+        let run = |event: &str| {
+            publish_command(&repo, &path, "17", &[])
+                .env("GITHUB_EVENT_NAME", event)
+                .output()
+                .unwrap()
+        };
+        let missing = run("push");
         assert!(
             String::from_utf8_lossy(&missing.stderr).contains("id-token: write"),
             "{missing:?}"
         );
         fs::write(repo.0.join("fixture-identity"), "").unwrap();
         fs::write(repo.0.join("first-publication"), "").unwrap();
-        let first = publish(&repo, &path);
+        let first = run("push");
         assert!(String::from_utf8_lossy(&first.stderr).contains("first version"));
-        assert!(!repo.0.join("token-requests").exists());
         fs::remove_file(repo.0.join("first-publication")).unwrap();
-        let out = publish(&repo, &path);
+        let blocked = run("workflow_run");
+        assert!(String::from_utf8_lossy(&blocked.stderr).contains("crates.io blocks"));
+        assert!(!repo.0.join("token-requests").exists());
+        let out = run("push");
         assert!(out.status.success(), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("revoke"));
+        let record = repo.0.join("crate-record");
+        let mut metadata: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        metadata["version"]["yanked"] = json!(true);
+        fs::write(&record, metadata.to_string()).unwrap();
+        assert!(run("push").status.success());
         fs::remove_file(repo.0.join("fixture-identity")).unwrap();
-        assert!(publish(&repo, &path).status.success());
+        assert!(run("workflow_run").status.success());
         assert_eq!(
             fs::read_to_string(repo.0.join("token-requests")).unwrap(),
             "exchange\nrevoke\n"
@@ -6458,7 +6479,34 @@ publish = { cli = "npm", lib = "npm" }"#,
         for _ in 0..2 {
             let out = publish(&repo, &path);
             assert!(out.status.success(), "{out:?}");
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("yanked"));
         }
+        let record = repo.0.join("crate-record");
+        let mut metadata: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        let retry = || publish_with(&repo, &path, "17", &["--json"]);
+        metadata["version"]["yanked"] = json!(false);
+        fs::write(&record, metadata.to_string()).unwrap();
+        let active = retry();
+        assert!(active.status.success(), "{active:?}");
+        assert!(!String::from_utf8_lossy(&active.stderr).contains("yanked"));
+        metadata["version"]["yanked"] = json!(true);
+        metadata["version"]["yank_message"] = json!("untrusted registry text");
+        fs::write(&record, metadata.to_string()).unwrap();
+        let warning = "warning: fixture-crate@0.1.0 is yanked on crates.io.";
+        for _ in 0..2 {
+            let out = retry();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, active.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains(warning), "{out:?}");
+            assert!(!stderr.contains("untrusted registry text"));
+        }
+        metadata["version"]["checksum"] = json!("0".repeat(64));
+        fs::write(&record, metadata.to_string()).unwrap();
+        let conflict = publish(&repo, &path);
+        assert!(!conflict.status.success());
+        let stderr = String::from_utf8_lossy(&conflict.stderr);
+        assert!(stderr.contains(warning) && stderr.contains("checksum conflicts"));
         let uploads = repo.0.join("crate-uploads");
         assert_eq!(
             fs::read_to_string(&uploads).unwrap(),
@@ -6468,7 +6516,7 @@ publish = { cli = "npm", lib = "npm" }"#,
             "{}",
             r#"{"version":{"crate":"fixture-crate","num":"0.1.0","checksum":"other"}}"#,
         ] {
-            fs::write(repo.0.join("crate-record"), content).unwrap();
+            fs::write(&record, content).unwrap();
             let out = publish(&repo, &path);
             assert!(!out.status.success());
             assert!(String::from_utf8_lossy(&out.stderr).contains("release.registry"));
