@@ -75,8 +75,8 @@ mod http;
 mod managed;
 mod push;
 pub use managed::{
-    GitRemote, Instructions, IntegratedRelease, PendingDirect, PreviewCheckout, ReleaseEdits,
-    ReleaseSnapshot,
+    GitRemote, Instructions, IntegratedRelease, IntegrationUpdate, PendingDirect, PreviewCheckout,
+    ReleaseEdits, ReleaseSnapshot,
 };
 mod publication;
 pub use publication::{
