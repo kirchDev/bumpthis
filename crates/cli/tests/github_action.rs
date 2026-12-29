@@ -677,12 +677,44 @@ fn crate_publication_is_opt_in_and_isolated_from_the_release_app() {
     let inputs = &workflow["on"]["workflow_call"]["inputs"];
     assert_eq!(inputs["publish-crate"]["default"].as_str(), Some(""));
     let job = &workflow["jobs"]["crates-io"];
+    let checkout = &job["steps"][0]["with"];
+    assert!(checkout["ref"].is_null());
+    assert_eq!(checkout["fetch-depth"].as_u64(), Some(0));
+    assert_eq!(checkout["persist-credentials"].as_bool(), Some(false));
+    let verify = &job["steps"][1];
+    assert_eq!(
+        verify["env"]["TAG"].as_str(),
+        Some("${{ needs.release.outputs.tag-name }}")
+    );
+    let repo = Repo::init(&["-b", "main"]);
+    repo.commit("feat: first");
+    repo.git(&["tag", "old"]);
+    repo.commit("feat: second");
+    repo.git(&["tag", "-a", "v2", "-m", "release"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let check = |tag: &str| {
+        Command::new("bash")
+            .current_dir(&repo.0)
+            .args(["-c", verify["run"].as_str().unwrap()])
+            .env("TAG", tag)
+            .env("GITHUB_SHA", head.trim())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(check("v2"));
+    assert!(!check("old"));
+    assert!(!check("missing"));
+    assert!(!check("v2^{}"));
     assert_eq!(job["environment"].as_str(), Some("crates-io"));
     assert_eq!(job["permissions"]["id-token"].as_str(), Some("write"));
     assert_eq!(job["permissions"]["contents"].as_str(), Some("read"));
     assert_eq!(
         job["if"].as_str(),
-        Some("inputs.publish-crate != '' && needs.release.outputs.release-created == 'true'")
+        Some(
+            "github.event_name == 'push' && inputs.publish-crate != '' && needs.release.outputs.release-created == 'true'"
+        )
     );
     assert!(
         !yaml_serde::to_string(job)
