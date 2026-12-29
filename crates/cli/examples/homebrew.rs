@@ -68,7 +68,16 @@ fn prepare(gh: &Path, tag: &str, source: &str) -> Result<Option<Value>, Box<dyn 
         return Ok(None);
     }
 
-    let output = Command::new(gh).args(["api", FORMULA]).output()?;
+    let output = Command::new(gh)
+        .args([
+            "api",
+            FORMULA,
+            "--hostname",
+            "github.com",
+            "-H",
+            "X-GitHub-Api-Version: 2026-03-10",
+        ])
+        .output()?;
     if !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("(HTTP 404)") {
         eprintln!("Add Formula/bumpthis.rb to kirchDev/homebrew-tap before updating it.");
         return Ok(None);

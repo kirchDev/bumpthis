@@ -35,6 +35,12 @@ fn binds_the_preferred_token_to_one_https_api_origin() {
         (
             "acme.ghe.com",
             "acme.ghe.com",
+            None,
+            Some("https://api.acme.ghe.com/repos/org/repo"),
+        ),
+        (
+            "acme.ghe.com",
+            "acme.ghe.com",
             Some("https://api.other.ghe.com"),
             None,
         ),
@@ -83,9 +89,21 @@ impl Http for Server {
         let Exchange(verb, path, payload, status, response) =
             self.0.borrow_mut().pop_front().expect("unexpected request");
         assert_eq!(method, verb);
-        assert_eq!(url, format!("https://api.github.com/repos/org/repo{path}"));
         assert_eq!(token.secret.trim_start_matches("ghs_"), "test-token");
-        assert_eq!(body, payload.as_ref());
+        if path == "/graphql" {
+            assert_eq!(url, "https://api.github.com/graphql");
+            let body = body.unwrap();
+            assert_eq!(body["variables"], payload.unwrap());
+            assert!(
+                body["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("mergeCommit { oid }")
+            );
+        } else {
+            assert_eq!(url, format!("https://api.github.com/repos/org/repo{path}"));
+            assert_eq!(body, payload.as_ref());
+        }
         Ok((status, serde_json::to_vec(&response).unwrap()))
     }
 }
@@ -114,6 +132,77 @@ const SHA: &str = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
 fn pull_json() -> Value {
     json!({"number": 17, "title":"release", "body":null, "state":"open", "merged_at":null,
            "head":{"ref":"release/main", "sha":SHA.to_uppercase()}, "base":{"ref":"main"}})
+}
+
+#[test]
+fn a_cloud_upload_url_cannot_switch_tenants() {
+    let host = "acme.ghe.com";
+    let repo = Repository::new(host, "org/repo").unwrap();
+    let token = Token::new(host, "test-token".into()).unwrap();
+    let mut hub = GitHub::new(repo, None, token).unwrap();
+    hub.api.http = Box::new(Server(RefCell::default()));
+    let release = serde_json::from_value(json!({
+        "id": 3, "draft": true, "prerelease": false, "name": "v1", "tag_name": "v1",
+        "target_commitish": SHA,
+        "upload_url": "https://uploads.other.ghe.com/repos/org/repo/releases/3/assets{?name,label}"
+    }))
+    .unwrap();
+    let result = hub
+        .drafts()
+        .unwrap()
+        .upload(&release, "asset", std::path::Path::new("unused"));
+    assert!(matches!(result, Err(Error::Invalid(_))));
+}
+
+#[test]
+fn release_requires_the_actual_merge_commit_of_the_requested_pull() {
+    let head = "1".repeat(40);
+    let pr = json!({"number":17, "title":"chore: release main", "body":crate::MANAGED_MARKER,
+        "state":"closed", "merged_at":"2026-03-10T00:00:00Z",
+        "head":{"ref":"bumpthis/release/main","sha":head,"repo":{"full_name":"org/repo"}},
+        "base":{"ref":"main","repo":{"full_name":"org/repo"}}});
+    for mode in [
+        "merged",
+        "legacy",
+        "wrong number",
+        "unmerged",
+        "missing",
+        "invalid",
+        "partial",
+    ] {
+        let mut rest = pr.clone();
+        let mut response = json!({"data":{"repository":{"pullRequest":{
+            "number":17, "merged":true, "mergeCommit":{"oid":SHA}
+        }}}});
+        let pull = &mut response["data"]["repository"]["pullRequest"];
+        match mode {
+            "legacy" => rest["merge_commit_sha"] = json!(SHA),
+            "wrong number" => pull["number"] = json!(33),
+            "unmerged" => pull["merged"] = json!(false),
+            "missing" => pull["mergeCommit"] = Value::Null,
+            "invalid" => pull["mergeCommit"]["oid"] = json!("abc"),
+            "partial" => response["errors"] = json!([{}]),
+            _ => {}
+        }
+        let mut steps = vec![Exchange("GET", "/pulls/17", None, 200, rest)];
+        if mode != "legacy" {
+            steps.push(Exchange(
+                "POST",
+                "/graphql",
+                Some(json!({"owner":"org","repo":"repo","number":17})),
+                200,
+                response,
+            ));
+        }
+        let merged = server(steps).merged_pull(17, &Branch::new("main").unwrap());
+        if matches!(mode, "merged" | "legacy") {
+            let merged = merged.unwrap();
+            assert_eq!(merged.head.as_str(), head);
+            assert_eq!(merged.integrated.as_str(), SHA);
+        } else {
+            assert!(merged.is_err(), "{mode}");
+        }
+    }
 }
 
 #[test]
@@ -636,6 +725,180 @@ fn preview_updates_only_the_app_check_for_this_pr_and_head() {
     }
 }
 
+const FIRST: &str = "/commits/abcdefabcdefabcdefabcdefabcdefabcdefabcd/pulls?per_page=100&page=1";
+const NEXT: &str = "/commits/abcdefabcdefabcdefabcdefabcdefabcdefabcd/pulls?per_page=100&page=2";
+
+fn association(number: u64) -> Value {
+    json!({"number":number,"title":"chore: release main", "merged_at":"2026-03-10T00:00:00Z",
+        "head":{"ref":"bumpthis/release/main","repo":{"full_name":"Org/Repo"}},
+        "base":{"ref":"main","repo":{"full_name":"org/repo"}}})
+}
+
+fn full_page() -> Vec<Value> {
+    (100..200)
+        .map(|number| {
+            let mut row = association(number);
+            row["merged_at"] = Value::Null;
+            row
+        })
+        .collect()
+}
+
+fn managed(steps: Vec<Exchange>) -> Result<Option<CommitPull>, Error> {
+    server(steps).managed_release_pull(&ObjectId::new(SHA).unwrap(), &Branch::new("main").unwrap())
+}
+
+#[test]
+fn a_full_page_needs_a_final_page_before_identifying_the_merge() {
+    let mut rows = full_page();
+    rows[0] = association(17);
+    let first = || Exchange("GET", FIRST, None, 200, json!(rows));
+    let commit = ObjectId::new(SHA).unwrap();
+    assert!(
+        server(vec![first()])
+            .merged_pull_details(&commit)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        server(vec![first()])
+            .release_comments()
+            .unwrap()
+            .pull(&commit, &[])
+            .unwrap()
+            .is_none()
+    );
+
+    let merge = "1".repeat(40);
+    let found = managed(vec![
+        first(),
+        Exchange("GET", NEXT, None, 200, json!([])),
+        Exchange(
+            "POST",
+            "/graphql",
+            Some(json!({"owner":"org","repo":"repo","number":17})),
+            200,
+            json!({"data":{"repository":{"pullRequest":{
+                "number":17,"merged":true,"mergeCommit":{"oid":merge}
+            }}}}),
+        ),
+    ])
+    .unwrap()
+    .unwrap();
+    assert_eq!(found.number, 17);
+    assert_eq!(found.merge_commit_sha.as_deref(), Some(merge.as_str()));
+}
+
+#[test]
+fn managed_associations_must_be_unique_across_all_pages() {
+    for (a, b) in [(17, 18), (18, 17)] {
+        let mut rows = full_page();
+        rows[0] = association(a);
+        let result = managed(vec![
+            Exchange("GET", FIRST, None, 200, Value::Array(rows)),
+            Exchange("GET", NEXT, None, 200, json!([association(b)])),
+        ]);
+        assert!(matches!(
+            result,
+            Err(Error::Invalid("Ambiguous managed pull request"))
+        ));
+    }
+}
+
+#[test]
+fn incomplete_pages_cannot_establish_presence_or_absence() {
+    for (status, response) in [
+        (503, json!({})),
+        (206, json!([])),
+        (200, json!([{}])),
+        (200, json!(full_page())),
+        (200, json!(vec![association(17); 101])),
+    ] {
+        for candidate in [false, true] {
+            let mut rows = full_page();
+            if candidate {
+                rows[0] = association(17);
+            }
+            assert!(
+                managed(vec![
+                    Exchange("GET", FIRST, None, 200, Value::Array(rows)),
+                    Exchange("GET", NEXT, None, status, response.clone()),
+                ])
+                .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn only_merged_local_release_branches_for_this_target_match() {
+    let rows = [
+        ("/head/repo/full_name", json!("fork/repo")),
+        ("/base/repo/full_name", json!("org/elsewhere")),
+        ("/head/ref", json!("dev")),
+        ("/base/ref", json!("dev")),
+        ("/merged_at", Value::Null),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (path, value))| {
+        let mut row = association(index as u64 + 1);
+        *row.pointer_mut(path).unwrap() = value;
+        row
+    })
+    .collect();
+    assert!(
+        managed(vec![Exchange("GET", FIRST, None, 200, Value::Array(rows))])
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn a_managed_association_requires_branch_identity_and_a_valid_merge_oid() {
+    let lookup = |row| managed(vec![Exchange("GET", FIRST, None, 200, json!([row]))]);
+    for field in ["merged_at", "head", "base"] {
+        let mut row = association(17);
+        row.as_object_mut().unwrap().remove(field);
+        assert!(lookup(row).is_err(), "{field}");
+    }
+    for (path, value) in [
+        ("/number", json!(0)),
+        ("/head/ref", Value::Null),
+        ("/head/repo", Value::Null),
+        ("/head/repo/full_name", json!("")),
+        ("/base/ref", Value::Null),
+        ("/merged_at", json!("")),
+    ] {
+        let mut row = association(17);
+        *row.pointer_mut(path).unwrap() = value;
+        assert!(lookup(row).is_err(), "{path}");
+    }
+    let mut row = association(17);
+    row["merge_commit_sha"] = json!("invalid");
+    assert!(lookup(row.clone()).is_err());
+    row["merge_commit_sha"] = json!(SHA);
+    assert_eq!(
+        lookup(row).unwrap().unwrap().merge_commit_sha.as_deref(),
+        Some(SHA)
+    );
+    assert!(
+        managed(vec![
+            Exchange("GET", FIRST, None, 200, json!([association(17)])),
+            Exchange(
+                "POST",
+                "/graphql",
+                Some(json!({"owner":"org","repo":"repo","number":17})),
+                200,
+                json!({"data":{"repository":{"pullRequest":{
+                    "number":17,"merged":true,"mergeCommit":null
+                }}}})
+            ),
+        ])
+        .is_err()
+    );
+}
+
 #[test]
 fn a_promotion_yields_to_the_pull_request_that_introduced_the_commit() {
     let row = |number: u64, head: &str, owner: &str, base: &str| {
@@ -666,13 +929,7 @@ fn a_promotion_yields_to_the_pull_request_that_introduced_the_commit() {
             None,
         ),
     ] {
-        let hub = server(vec![Exchange(
-            "GET",
-            "/commits/abcdefabcdefabcdefabcdefabcdefabcdefabcd/pulls?per_page=100",
-            None,
-            200,
-            Value::Array(rows),
-        )]);
+        let hub = server(vec![Exchange("GET", FIRST, None, 200, Value::Array(rows))]);
         let pull = crate::ReleaseComments::GitHub(&hub)
             .pull(&ObjectId::new(SHA).unwrap(), &["dev".into()])
             .unwrap();

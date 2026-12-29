@@ -10,7 +10,31 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit, parse_qs
 
 root = Path(__file__).resolve().parent.parent
+headers = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--header"]
+versions = [h for h in headers if h.lower().startswith("x-github-api-version:")]
+if "--url" not in sys.argv:
+    # The signed storage URL travels only on stdin, without forge credentials.
+    (root / "followed-redirect").touch()
+    config = sys.stdin.read().strip()
+    assert config.startswith("url = ") and "Authorization" not in config and not headers
+    assert "--location" in sys.argv and sys.argv[sys.argv.index("--proto-redir") + 1] == "=https"
+    location = urlsplit(json.loads(config.removeprefix("url = ")))
+    assert location.scheme == "https" and location.netloc == "storage.invalid" and location.query == "signed=fixture"
+    assert all("signed=fixture" not in arg for arg in sys.argv)
+    asset_id = int(location.path.removeprefix("/"))
+    assets = sorted((root / f"assets-{asset_id // 1000}").iterdir())
+    Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(assets[asset_id % 1000].read_bytes())
+    print("200", end="")
+    sys.exit(0)
 url = sys.argv[sys.argv.index("--url") + 1]
+rest = url.startswith(("https://api.github.com/repos/", "https://uploads.github.com/repos/"))
+assert versions == (["X-GitHub-Api-Version: 2026-03-10"] if rest else [])
+if rest:
+    assert "--location" not in sys.argv
+    binary = "--output" in sys.argv and "--data-binary" not in sys.argv
+    assert ("Accept: application/octet-stream" if binary else "Accept: application/vnd.github+json") in headers
+else:
+    assert "Accept: application/vnd.github+json" not in headers
 if url == "https://actions.invalid/token?job=1&audience=crates.io":
     assert 'Authorization: Bearer fixture-identity' in sys.stdin.read()
     print('{"value":"fixture-jwt"}')
@@ -145,6 +169,7 @@ if "--output" in sys.argv:
         sys.exit(0)
     if method == "POST":
         assert parts.hostname == "uploads.github.com"
+        assert "Content-Type: application/octet-stream" in headers
         release_id = parts.path.split("/")[-2]
         name = parse_qs(parts.query)["name"][0]
         dest = root / ("assets-" + release_id) / name
@@ -163,6 +188,11 @@ if "--output" in sys.argv:
     else:
         assert parts.hostname == "api.github.com"
         asset_id = int(parts.path.split("/")[-1])
+        if (root / "redirect-assets").exists():
+            assert "%{redirect_url}" in sys.argv[sys.argv.index("--write-out") + 1]
+            scheme = (root / "redirect-assets").read_text()
+            print(f"{scheme}://storage.invalid/{asset_id}?signed=fixture302", end="")
+            sys.exit(0)
         assets = sorted((root / ("assets-" + str(asset_id // 1000))).iterdir())
         Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(assets[asset_id % 1000].read_bytes())
         print("200", end="")
@@ -306,6 +336,18 @@ if url.startswith("https://gitlab.com/"):
         respond(payload, 201)
     respond({}, 500)
 
+if url == "https://api.github.com/graphql" and "mergeCommit" in payload["query"]:
+    assert method == "POST" and "mergeCommit { oid }" in payload["query"]
+    number = payload["variables"]["number"]
+    assert payload["variables"] == {"owner": "org", "repo": "repo", "number": number}
+    pull = json.loads((root / ("promotion.json" if number == 18 else "pull.json")).read_text())
+    if pull["number"] != number:
+        history = json.loads((root / "pull-associations").read_text())
+        pull = next(p for rows in history.values() for p in rows if p["number"] == number)
+    respond({"data": {"repository": {"pullRequest": {
+        "number": pull["number"], "merged": bool(pull.get("merged_at")),
+        "mergeCommit": {"oid": pull.get("merge_commit_sha")}}}}})
+
 if method == "POST":
     with (root / "writes").open("a") as log:
         print(path, file=log)
@@ -373,7 +415,14 @@ if (root / "mock-comments").exists():
         respond(comments)
 associations = root / "pull-associations"
 if associations.exists() and path.startswith("/commits/") and "/pulls?" in path:
-    respond(json.loads(associations.read_text()).get(path.split("/")[2], []))
+    pulls = json.loads(associations.read_text()).get(path.split("/")[2], [])
+    query = parse_qs(urlsplit(url).query)
+    assert query["per_page"] == ["100"]
+    page = int(query.get("page", ["1"])[0])
+    pulls = pulls[(page - 1) * 100:page * 100]
+    for pull in pulls:
+        pull.pop("merge_commit_sha", None)
+    respond(pulls)
 if path.startswith("/issues/") and "/comments?" in path:
     respond([])
 if path.startswith("/issues/") and path.removeprefix("/issues/").isdigit():
@@ -444,10 +493,11 @@ if path.startswith("/pulls?") or path == "/pulls" or (path.startswith("/pulls/")
     pr.update(number=18, state="open", merged_at=None, body=managed_body)
     pr["head"]["sha"] = git("rev-parse", "bumpthis/release/main")
     respond([pr] if method == "GET" else pr)
-if path == "/pulls/18":
-    respond(json.loads((root / "promotion.json").read_text()))
-if path == "/pulls/17":
-    respond(json.loads((root / "pull.json").read_text()))
+if path in ("/pulls/17", "/pulls/18"):
+    pr = json.loads((root / ("pull.json" if path == "/pulls/17" else "promotion.json")).read_text())
+    if not gitea:
+        pr.pop("merge_commit_sha", None)
+    respond(pr)
 if path.startswith("/git/ref/tags/"):
     ref = "refs/tags/" + path.removeprefix("/git/ref/tags/")
     if subprocess.run(["git", "-C", root, "show-ref", "--verify", "--quiet", ref]).returncode:

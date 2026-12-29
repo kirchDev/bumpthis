@@ -22,18 +22,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Every push to main merges a PR, but GitHub can list it a moment later.
-          for delay in 5 10 20 40 0; do
-            pulls=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
-              jq -c '.[] | select(.merged_at and .merge_commit_sha == env.GITHUB_SHA and .base.ref == "main")')
-            [ -z "$pulls" ] || break
-            sleep "$delay"
-          done
-          if [ -z "$pulls" ]; then
-            echo "::error::No merged pull request found for $GITHUB_SHA. Rerun all jobs."
+          if [[ $GITHUB_SERVER_URL != https://github.com || ${GH_HOST:-github.com} != github.com ]]; then
+            echo '::error::GitHub App signing requires https://github.com and GH_HOST unset or github.com.' >&2
             exit 1
           fi
-          jq -r 'select(.head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == "bumpthis/release/main") | "pr=\(.number)"' <<< "$pulls" >> "$GITHUB_OUTPUT"
+          # Every push to main merges a PR, but GitHub can list it a moment later.
+          for delay in 0 5 10 20 40; do
+            sleep "$delay"
+            if pr=$(gh api --paginate -H 'X-GitHub-Api-Version: 2026-03-10' "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+              jq -c '.[] | select(.merged_at and .base.ref == "main")' |
+              while IFS= read -r pull; do
+                number=$(jq -er '.number | select(type == "number" and . > 0 and floor == .)' <<< "$pull") || exit 1
+                oid=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json mergeCommit --jq .mergeCommit.oid) || exit 1
+                if [[ ! $oid =~ ^[0-9a-fA-F]{40}$ || $oid =~ ^0{40}$ ]]; then
+                  echo "Invalid merge commit for PR #$number" >&2
+                  exit 1
+                fi
+                if [[ ${oid,,} == "$GITHUB_SHA" ]]; then printf '%s\n' "$pull"; fi
+              done |
+              jq -ers 'select(length > 0) |
+                map(select(.head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == "bumpthis/release/main")) |
+                if length > 1 then error("Multiple managed pull requests merged at the pushed commit")
+                else .[0].number // "" end'); then
+              echo "pr=$pr" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error::Could not verify the merged pull request for $GITHUB_SHA. Rerun all jobs."
+          exit 1
         shell: bash
 
   # Compile without credentials. Only prepare, publish and homebrew need the Release App key.
@@ -273,7 +289,9 @@ jobs:
         if: steps.formula.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: gh api -X PUT repos/kirchDev/homebrew-tap/contents/Formula/bumpthis.rb --input "$RUNNER_TEMP/formula.json" --jq .commit.html_url
+        run: |
+          gh api --hostname github.com -H 'X-GitHub-Api-Version: 2026-03-10' -X PUT \
+            repos/kirchDev/homebrew-tap/contents/Formula/bumpthis.rb --input "$RUNNER_TEMP/formula.json" --jq .commit.html_url
 
   site:
     needs: publish

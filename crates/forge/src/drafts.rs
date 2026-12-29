@@ -248,8 +248,9 @@ impl<'a> Drafts<'a> {
                     .as_deref()
                     .and_then(|u| u.strip_suffix("{?name,label}"))
                     .ok_or(Error::InvalidResponse)?;
-                let alternate = (self.repo.host() == "github.com").then_some("uploads.github.com");
-                let url = validated_base(base, self.repo.host(), alternate)?;
+                let alternate = crate::github::cloud(self.repo.host())
+                    .then(|| format!("uploads.{}", self.repo.host()));
+                let url = validated_base(base, self.repo.host(), alternate.as_deref())?;
                 if !url.to_ascii_lowercase().ends_with(&format!(
                     "/repos/{}/releases/{}/assets",
                     self.repo.project(),

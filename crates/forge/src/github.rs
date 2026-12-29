@@ -1,6 +1,6 @@
 use crate::{
-    Applied, Branch, Capability, Change, Error, Forge, ObjectId, PullRequest, Release, Repository,
-    Tag, Token,
+    Applied, Branch, Capability, Change, Error, Forge, ObjectId, PullRequest, Release,
+    ReleasePulls, Repository, Tag, Token,
     http::{Rest, encode, validated_base},
     repo_api::PullResponse,
 };
@@ -10,6 +10,24 @@ use serde_json::{Value, json};
 pub mod preview;
 #[cfg(test)]
 mod tests;
+
+pub(super) const REST_ACCEPT: &str = "Accept: application/vnd.github+json";
+
+pub(super) fn cloud(host: &str) -> bool {
+    host == "github.com"
+        || host
+            .strip_suffix(".ghe.com")
+            .is_some_and(|label| !label.contains('.'))
+}
+
+pub(super) fn rest_version(host: &str) -> &'static str {
+    if cloud(host) {
+        "X-GitHub-Api-Version: 2026-03-10"
+    } else {
+        // Enterprise Server 3.20 and earlier do not offer the 2026 version.
+        "X-GitHub-Api-Version: 2022-11-28"
+    }
+}
 
 /// A GitHub REST client scoped to one repository.
 pub struct GitHub {
@@ -73,17 +91,11 @@ impl GitHub {
         if token.host != repository.host {
             return Err(Error::Invalid("GitHub token belongs to a different host"));
         }
-        let default = if repository.host == "github.com" {
-            "https://api.github.com".to_owned()
-        } else {
-            format!("https://{}/api/v3", repository.host)
+        let alternate_host = cloud(&repository.host).then(|| format!("api.{}", repository.host));
+        let default = match &alternate_host {
+            Some(host) => format!("https://{host}"),
+            None => format!("https://{}/api/v3", repository.host),
         };
-        let tenant = repository
-            .host
-            .strip_suffix(".ghe.com")
-            .is_some_and(|label| !label.contains('.'));
-        let alternate_host =
-            (repository.host == "github.com" || tenant).then(|| format!("api.{}", repository.host));
         let base = validated_base(
             api_base.unwrap_or(&default),
             &repository.host,
@@ -91,12 +103,7 @@ impl GitHub {
         )?;
         let endpoint = format!("{base}/repos/{}", repository.project);
         Ok(Self {
-            api: Rest::new(
-                endpoint,
-                token,
-                "Accept: application/vnd.github+json",
-                "Bearer",
-            ),
+            api: Rest::github(endpoint, token),
             repository,
             signer: None,
         })
@@ -305,10 +312,34 @@ pub struct CommitPull {
     pub local_head: bool,
     pub base_ref: Option<String>,
     pub merged_at: Option<String>,
+    /// Older REST versions supply this directly. Use [`GitHub::merge_commit`] if absent.
     pub merge_commit_sha: Option<String>,
 }
 
 impl GitHub {
+    /// REST 2026-03-10 no longer reports the integrated commit. An associated
+    /// commit can be anywhere in the pull request, including a nested merge.
+    pub fn merge_commit(&self, number: u64) -> Result<ObjectId, Error> {
+        let (owner, repo) = self.repository.project().split_once('/').unwrap();
+        let result = self.discussion(number)?.graphql(&json!({
+            "query": "query($owner: String!, $repo: String!, $number: Int!) {
+                repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) { number merged mergeCommit { oid } }
+                }
+            }",
+            "variables": {"owner": owner, "repo": repo, "number": number},
+        }))?;
+        let pull = &result["data"]["repository"]["pullRequest"];
+        if pull["number"] != number || pull["merged"] != true {
+            return Err(Error::InvalidResponse);
+        }
+        ObjectId::new(
+            pull["mergeCommit"]["oid"]
+                .as_str()
+                .ok_or(Error::InvalidResponse)?,
+        )
+    }
+
     /// Resolve an unambiguous merged PR in this repository. A full page may
     /// hide another association, so it cannot establish a unique identity.
     pub fn merged_pull_for_commit(&self, id: &ObjectId) -> Result<Option<(u64, String)>, Error> {
@@ -345,78 +376,154 @@ impl GitHub {
         base: &Branch,
     ) -> Result<Option<CommitPull>, Error> {
         let head = format!("bumpthis/release/{}", base.as_str());
-        Ok(self.merged_commit_pulls(id)?.into_iter().find(|pr| {
-            pr.local_head
-                && pr.head_ref.as_deref() == Some(&head)
-                && pr.base_ref.as_deref() == Some(base.as_str())
-        }))
+        let project = self.repository.project();
+        let mut found = None;
+        let mut seen = std::collections::HashSet::new();
+        // Bound requests even if the server keeps returning new full pages.
+        for page in 1..=100 {
+            let rows = self.commit_pull_page(id, page)?;
+            let done = rows.len() < 100;
+            for row in rows {
+                if !seen.insert(row.number) {
+                    return Err(Error::InvalidResponse);
+                }
+                if !row.merged_in(project) {
+                    continue;
+                }
+                let source = row.head.as_ref().ok_or(Error::InvalidResponse)?;
+                let from = source.branch.as_deref().ok_or(Error::InvalidResponse)?;
+                let to = row.base.branch.as_deref().ok_or(Error::InvalidResponse)?;
+                Branch::new(from)?;
+                Branch::new(to)?;
+                if from != head || to != base.as_str() {
+                    continue;
+                }
+                let repo = source.repo.as_ref().ok_or(Error::InvalidResponse)?;
+                if repo.full_name.eq_ignore_ascii_case(project)
+                    && found.replace(row.into_pull(project)).is_some()
+                {
+                    return Err(Error::Invalid("Ambiguous managed pull request"));
+                }
+            }
+            if done {
+                // A contained commit need not be the integration commit. Resolve
+                // the latter only after establishing a unique association.
+                if let Some(pr) = &mut found {
+                    let oid = match &pr.merge_commit_sha {
+                        Some(sha) => ObjectId::new(sha)?,
+                        None => self.merge_commit(pr.number)?,
+                    };
+                    pr.merge_commit_sha = Some(oid.as_str().to_owned());
+                }
+                return Ok(found);
+            }
+        }
+        Err(Error::InvalidResponse)
     }
 
+    /// Optional attribution for notes and comments. Skip a full first page
+    /// because additional associations could change the choice of pull.
     pub fn merged_commit_pulls(&self, id: &ObjectId) -> Result<Vec<CommitPull>, Error> {
-        #[derive(Deserialize)]
-        struct User {
-            login: String,
-        }
-        #[derive(Deserialize)]
-        struct Association {
-            body: Option<String>,
-            user: Option<User>,
-            number: u64,
-            title: String,
-            merged_at: Option<String>,
-            base: Base,
-            head: Option<Head>,
-            merge_commit_sha: Option<String>,
-        }
-        #[derive(Deserialize)]
-        struct Head {
-            #[serde(rename = "ref")]
-            branch: Option<String>,
-            repo: Option<Repo>,
-        }
-        #[derive(Deserialize)]
-        struct Base {
-            #[serde(rename = "ref")]
-            branch: Option<String>,
-            repo: Repo,
-        }
-        #[derive(Deserialize)]
-        struct Repo {
-            full_name: String,
-        }
-
-        let pulls: Vec<Association> = self.api.request(
-            "GET",
-            &format!("/commits/{}/pulls?per_page=100", id.as_str()),
-            None,
-        )?;
-        if pulls.len() == 100 {
+        let rows = self.commit_pull_page(id, 1)?;
+        if rows.len() == 100 {
             return Ok(Vec::new());
         }
-        let local = |repo: &Repo| {
-            repo.full_name
-                .eq_ignore_ascii_case(self.repository.project())
-        };
-        let merged = pulls
+        Ok(rows
             .into_iter()
-            .filter(|pr| pr.merged_at.is_some() && local(&pr.base.repo));
-        Ok(merged
-            .map(|pr| CommitPull {
-                number: pr.number,
-                title: pr.title,
-                body: pr.body.unwrap_or_default(),
-                login: pr.user.map(|u| u.login),
-                local_head: pr
-                    .head
-                    .as_ref()
-                    .and_then(|head| head.repo.as_ref())
-                    .is_some_and(local),
-                base_ref: pr.base.branch,
-                merged_at: pr.merged_at,
-                head_ref: pr.head.and_then(|head| head.branch),
-                merge_commit_sha: pr.merge_commit_sha,
-            })
+            .filter(|row| row.merged_in(self.repository.project()))
+            .map(|row| row.into_pull(self.repository.project()))
             .collect())
+    }
+
+    fn commit_pull_page(&self, id: &ObjectId, page: usize) -> Result<Vec<Association>, Error> {
+        let url = format!(
+            "{}/commits/{}/pulls?per_page=100&page={page}",
+            self.api.endpoint,
+            id.as_str()
+        );
+        // Only a 200 response can establish that a short page is the last one.
+        let (status, bytes) = self.api.http.send("GET", &url, &self.api.token, None)?;
+        if status != 200 {
+            return Err(Error::Http(status));
+        }
+        let rows: Vec<Association> =
+            serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
+        if rows.len() > 100 {
+            return Err(Error::InvalidResponse);
+        }
+        for row in &rows {
+            if row.number == 0
+                || row
+                    .merged_at
+                    .as_ref()
+                    .is_some_and(|date| date.trim().is_empty())
+            {
+                return Err(Error::InvalidResponse);
+            }
+            Repository::new(self.repository.host(), &row.base.repo.full_name)?;
+            if let Some(repo) = row.head.as_ref().and_then(|head| head.repo.as_ref()) {
+                Repository::new(self.repository.host(), &repo.full_name)?;
+            }
+        }
+        Ok(rows)
+    }
+}
+
+#[derive(Deserialize)]
+struct User {
+    login: String,
+}
+#[derive(Deserialize)]
+struct Association {
+    body: Option<String>,
+    user: Option<User>,
+    number: u64,
+    title: String,
+    // GitHub sends null for an open pull. A missing field is incomplete evidence.
+    #[serde(deserialize_with = "Option::deserialize")]
+    merged_at: Option<String>,
+    base: Base,
+    head: Option<Head>,
+    merge_commit_sha: Option<String>,
+}
+#[derive(Deserialize)]
+struct Head {
+    #[serde(rename = "ref")]
+    branch: Option<String>,
+    repo: Option<Repo>,
+}
+#[derive(Deserialize)]
+struct Base {
+    #[serde(rename = "ref")]
+    branch: Option<String>,
+    repo: Repo,
+}
+#[derive(Deserialize)]
+struct Repo {
+    full_name: String,
+}
+
+impl Association {
+    fn merged_in(&self, project: &str) -> bool {
+        self.merged_at.is_some() && self.base.repo.full_name.eq_ignore_ascii_case(project)
+    }
+
+    fn into_pull(self, project: &str) -> CommitPull {
+        CommitPull {
+            number: self.number,
+            title: self.title,
+            body: self.body.unwrap_or_default(),
+            login: self.user.map(|u| u.login),
+            local_head: self
+                .head
+                .as_ref()
+                .and_then(|head| head.repo.as_ref())
+                .is_some_and(|repo| repo.full_name.eq_ignore_ascii_case(project)),
+            base_ref: self.base.branch,
+            merged_at: self.merged_at,
+            head_ref: self.head.and_then(|head| head.branch),
+            merge_commit_sha: self.merge_commit_sha,
+        }
     }
 }
 
@@ -449,8 +556,11 @@ impl crate::ReleasePulls for GitHub {
     }
 
     fn merged_pull(&self, number: u64, base: &Branch) -> Result<crate::MergedPull, Error> {
-        self.api
-            .merged_pull(number, self.repository.project(), base)
+        let (pr, mut integrated) = self.api.local_pull(number, self.repository.project())?;
+        if pr.merged && integrated.is_none() {
+            integrated = Some(self.merge_commit(number)?.as_str().to_owned());
+        }
+        crate::MergedPull::verified(pr, number, base, integrated)
     }
     fn inspect_tag(&self, tag: &Tag, target: &ObjectId) -> Result<bool, Error> {
         crate::publication::Publisher::tag_at(self, tag, target)

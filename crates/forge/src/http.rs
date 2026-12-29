@@ -1,4 +1,4 @@
-use crate::{Error, repository::host};
+use crate::{Error, github, repository::host};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
@@ -19,6 +19,7 @@ pub(super) trait Http {
 struct Curl {
     accept: &'static str,
     auth_scheme: &'static str,
+    github_repo: Option<String>,
 }
 
 impl Http for Curl {
@@ -40,14 +41,30 @@ impl Http for Curl {
                 Value::String(body.to_string())
             ));
         }
-        let mut child = Command::new("curl")
-            .env_remove("GITHUB_TOKEN")
+        let mut cmd = Command::new("curl");
+        cmd.env_remove("GITHUB_TOKEN")
             .env_remove("GH_TOKEN")
             .env_remove("GITLAB_TOKEN")
             .env_remove("BITBUCKET_TOKEN")
             .env_remove("GITEA_TOKEN")
+            .arg("--disable");
+        // GraphQL shares the host and token but is outside the REST repository URL.
+        if self
+            .github_repo
+            .as_ref()
+            .is_some_and(|repo| url.starts_with(repo))
+        {
+            cmd.args([
+                "--header",
+                github::REST_ACCEPT,
+                "--header",
+                github::rest_version(&token.host),
+            ]);
+        } else {
+            cmd.args(["--header", self.accept]);
+        }
+        let mut child = cmd
             .args([
-                "--disable",
                 "--silent",
                 "--globoff",
                 "--proto",
@@ -56,8 +73,6 @@ impl Http for Curl {
                 "60",
                 "--request",
                 method,
-                "--header",
-                self.accept,
                 "--header",
                 "Content-Type: application/json",
                 "--config",
@@ -148,7 +163,20 @@ impl Rest {
             http: Box::new(Curl {
                 accept,
                 auth_scheme,
+                github_repo: None,
             }),
+        }
+    }
+
+    pub(super) fn github(endpoint: String, token: Token) -> Self {
+        Self {
+            http: Box::new(Curl {
+                accept: "Accept: application/json",
+                auth_scheme: "Bearer",
+                github_repo: Some(endpoint.clone()),
+            }),
+            endpoint,
+            token,
         }
     }
 

@@ -3,8 +3,10 @@
 //! Online callers select a repository from Git (optionally naming a remote) or
 //! supply a host and project with [`Repository::new`]. Bind the environment
 //! credential to a trusted host independently of that selection. The GitHub
-//! adapter uses `curl` on PATH, reads `GITHUB_TOKEN` before `GH_TOKEN`, and
-//! defaults to `https://api.github.com` or the enterprise host's `/api/v3`.
+//! adapter uses `curl` on PATH and reads `GITHUB_TOKEN` before `GH_TOKEN`.
+//! GitHub.com and GHE.com use `https://api.<host>` and REST `2026-03-10`.
+//! Enterprise Server defaults to `https://<host>/api/v3` and REST `2022-11-28`.
+//! Allow GraphQL reads to resolve the integrated commit of a merged pull request.
 //!
 //! For GitLab, call [`GitLab::new`] with [`GitLabToken::from_env`], which reads
 //! `GITLAB_TOKEN`. The default base is `https://<host>/api/v4`. For an instance

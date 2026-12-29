@@ -170,6 +170,10 @@ cat >/dev/null
 for url do :; done
 test "$FAIL_LOOKUP" != 1 || exit 1
 case "$url" in
+  */graphql)
+    case "$*" in *X-GitHub-Api-Version*|*application/vnd.github*) exit 1;; esac
+    echo lookup >>merge-lookups
+    printf '{"data":{"repository":{"pullRequest":{"number":17,"merged":true,"mergeCommit":{"oid":"%s"}}}}}\n200' "$MERGE";;
   */commits/"$REBASE_FIRST"/pulls*|*/commits/"$REBASE_LAST"/pulls*) printf '[%s,%s]\n200' "$PROMOTION" "$REBASE";;
   */commits/*/pulls*) printf '[%s]\n200' "$PROMOTION";;
   */commits/"$INDEXED") printf '{"author":{"login":"index-author"}}\n200';;
@@ -182,11 +186,11 @@ esac
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    let pull = |number, title: &str, head: &str, merge: &str| {
+    let pull = |number, title: &str, head: &str| {
         serde_json::json!({
             "number": number, "title": title, "merged_at": "2026-01-01",
             "user": { "login": if number == 17 { "maintainer" } else { "pr-author" } },
-            "head": {"ref": head}, "merge_commit_sha": merge,
+            "head": {"ref": head},
             "base": {"repo": {"full_name": "demo/widgets"}}
         })
     };
@@ -196,13 +200,14 @@ esac
             .env("PATH", &path)
             .env("GITHUB_TOKEN", "mock-token")
             .env_remove("GH_TOKEN")
+            .env("MERGE", &promotion)
             .env(
                 "PROMOTION",
-                pull(17, "feat: Promotion title", "release/dev", &promotion).to_string(),
+                pull(17, "feat: Promotion title", "release/dev").to_string(),
             )
             .env(
                 "REBASE",
-                pull(18, "fix: Rebased index fixes", "index", &rebase_last).to_string(),
+                pull(18, "fix: Rebased index fixes", "index").to_string(),
             )
             .env("INDEXED", &indexed)
             .env("REBASE_FIRST", &rebase_first)
@@ -216,6 +221,10 @@ esac
     };
     assert_eq!(online(true), offline);
     let enriched = online(false);
+    assert_eq!(
+        fs::read_to_string(repo.0.join("merge-lookups")).unwrap(),
+        "lookup\n"
+    );
     assert_eq!(enriched["nextVersion"], offline["nextVersion"]);
     let entries = enriched["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 5, "{entries:?}");

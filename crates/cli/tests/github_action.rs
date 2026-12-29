@@ -6,24 +6,36 @@ mod support;
 use std::{fs, process::Command};
 use support::Repo;
 
-fn reusable_release(repo: &Repo, operation: &str) -> Command {
+const PUSH_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn release_shell(repo: &Repo) -> Command {
     let path = std::env::var_os("PATH").unwrap();
     let paths = std::iter::once(repo.0.clone()).chain(std::env::split_paths(&path));
     let mut command = Command::new("bash");
     command
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../integrations/github/reusable-release/release.sh"
-        ))
-        .arg(operation)
         .current_dir(&repo.0)
         .env("PATH", std::env::join_paths(paths).unwrap())
         .env("GITHUB_OUTPUT", repo.0.join("outputs"))
         .env("GITHUB_EVENT_NAME", "push")
         .env("GITHUB_REF", "refs/heads/stable/v1")
-        .env("GITHUB_SHA", "fixture-sha")
+        .env("GITHUB_SHA", PUSH_SHA)
         .env("GITHUB_REPOSITORY", "org/widget")
+        .env("GITHUB_SERVER_URL", "https://github.com")
+        .env_remove("GH_HOST")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
         .env("PUSH_DELETED", "false");
+    command
+}
+
+fn reusable_release(repo: &Repo, operation: &str) -> Command {
+    let mut command = release_shell(repo);
+    command
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../integrations/github/reusable-release/release.sh"
+        ))
+        .arg(operation);
     command
 }
 
@@ -275,25 +287,205 @@ fn only_the_publishing_token_of_this_repository_writes_issues() {
     );
 }
 
+fn identify_step(repo: &Repo, yaml: &str) -> Command {
+    let workflow: yaml_serde::Value = yaml_serde::from_str(yaml).unwrap();
+    let script = workflow["jobs"]["identify"]["steps"][0]["run"]
+        .as_str()
+        .unwrap();
+    let mut command = release_shell(repo);
+    command.args(["-eo", "pipefail", "-c", script]);
+    command
+}
+
+const SELF_RELEASE: &str = include_str!("../../../.github/workflows/release.yml");
+
+#[test]
+fn signed_releases_reject_other_hosts_before_calling_gh_or_bumpthis() {
+    let workflow: yaml_serde::Value = yaml_serde::from_str(include_str!(
+        "../../../.github/workflows/reusable-release.yml"
+    ))
+    .unwrap();
+    let first = &workflow["jobs"]["release"]["steps"][0];
+    assert_eq!(first["uses"], "$/integrations/github/reusable-release");
+    assert_eq!(first["with"]["operation"], "identify");
+
+    let repo = Repo::new();
+    for tool in ["gh", "bumpthis"] {
+        support::executable::write(
+            &repo.0.join(tool),
+            "#!/bin/sh\necho called >> calls\nexit 1\n",
+        );
+    }
+    for (server, host) in [
+        ("https://github.com", "acme.ghe.com"),
+        ("https://github.com", "ghe.test"),
+        ("https://acme.ghe.com", "github.com"),
+        ("https://ghe.test", ""),
+        ("http://github.com", ""),
+        ("", "github.com"),
+    ] {
+        for mut command in [
+            reusable_release(&repo, "identify"),
+            reusable_release(&repo, "apply"),
+            identify_step(&repo, SELF_RELEASE),
+        ] {
+            let out = command
+                .env("GITHUB_SERVER_URL", server)
+                .env("GH_HOST", host)
+                .env("SIGNING_IDENTITY", "123+release")
+                .env("MANAGED_PR", "9")
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("requires https://github.com"),
+                "{out:?}"
+            );
+            assert!(!repo.0.join("calls").exists());
+            assert!(!repo.0.join("outputs").exists());
+        }
+    }
+}
+
+#[test]
+fn app_signing_rejects_enterprise_hosts_in_both_release_commands() {
+    for host in ["acme.ghe.com", "ghe.test"] {
+        for args in [&["release-pr"][..], &["release", "--pr=9"]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+                .env_clear()
+                .args(args)
+                .args([
+                    "--write",
+                    "--github-release-only",
+                    "--project=org/widget",
+                    "--target=main",
+                    "--github-app-signing=123+release",
+                    "--host",
+                    host,
+                ])
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("GitHub App signing requires github.com"),
+                "{out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn release_lookups_require_one_verified_managed_merge_before_publishing() {
+    let example = include_str!("../../../docs/5.publish/2.publish-packages.md")
+        .split_once("```yaml\nname: Publish release")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let repo = Repo::new();
+    support::executable::write(&repo.0.join("sleep"), "#!/bin/sh\nexit 0\n");
+    support::executable::write(
+        &repo.0.join("gh"),
+        r#"#!/bin/sh
+case "$*" in
+  'api graphql '*) echo graphql >> attempts; cat graphql ;;
+  'api --paginate -H X-GitHub-Api-Version: 2026-03-10 '*) echo rest >> attempts; cat rest ;;
+  'pr view 7 '*) echo "$GITHUB_SHA" ;;
+  'pr view 8 '*) echo "$OID" ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    let outputs = repo.0.join("outputs");
+    for (branch, oid, expected) in [
+        ("topic", PUSH_SHA, Some("pr=\n")),
+        (
+            "bumpthis/release/main",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            Some("pr=7\n"),
+        ),
+        ("bumpthis/release/main", PUSH_SHA, None),
+        ("bumpthis/release/main", "null", None),
+        ("bumpthis/release/main", "", None),
+        ("bumpthis/release/main", "0123456", None),
+        (
+            "bumpthis/release/main",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            None,
+        ),
+    ] {
+        let numbers = [7, 8];
+        let rest = numbers.map(|number| {
+            serde_json::json!({
+                "number":number,"merged_at":"now","base":{"ref":"main"},
+                "head":{"ref":branch,"repo":{"full_name":"org/widget"}}
+            })
+        });
+        let nodes = numbers.map(|number| {
+            let sha = if number == 7 { PUSH_SHA } else { oid };
+            serde_json::json!({
+                "number":number,"merged":true,"baseRefName":"main","headRefName":branch,
+                "repository":{"nameWithOwner":"org/widget"},"headRepository":{"nameWithOwner":"org/widget"},
+                "mergeCommit":{"oid": (sha != "null").then_some(sha)}
+            })
+        });
+        let graphql = serde_json::json!({"data":{"repository":{"object":{"associatedPullRequests":{"nodes":nodes}}}}});
+        fs::write(repo.0.join("rest"), serde_json::to_vec(&rest).unwrap()).unwrap();
+        fs::write(repo.0.join("graphql"), graphql.to_string()).unwrap();
+
+        for mut command in [
+            identify_step(&repo, SELF_RELEASE),
+            identify_step(&repo, example),
+            reusable_release(&repo, "identify"),
+        ] {
+            let attempts = repo.0.join("attempts");
+            fs::write(&attempts, "").unwrap();
+            let out = command
+                .env("GITHUB_REF", "refs/heads/main")
+                .env("OID", oid)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.success(), expected.is_some(), "{oid:?} {out:?}");
+            if let Some(expected) = expected {
+                assert_eq!(fs::read_to_string(&outputs).unwrap(), expected);
+                fs::remove_file(&outputs).unwrap();
+            } else {
+                assert!(!outputs.exists(), "{oid:?} {out:?}");
+                assert!(
+                    fs::read_to_string(attempts).unwrap().lines().count() > 1,
+                    "{out:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn reusable_release_finds_the_managed_merge_at_the_pushed_commit() {
     let repo = Repo::new();
     support::executable::write(
         &repo.0.join("gh"),
         r#"#!/bin/sh
-case "$*" in *repos/org/widget/commits/fixture-sha/pulls*) ;; *) exit 2 ;; esac
+case "$*" in *X-GitHub-Api-Version*) exit 2;; esac
+case "$*" in
+  "api graphql --hostname github.com --paginate -f owner=org -f repo=widget -f sha=$GITHUB_SHA"*'associatedPullRequests('*'mergeCommit { oid }'*'pageInfo { hasNextPage endCursor }'*) ;;
+  *) exit 2 ;;
+esac
 cat <<'JSON'
-[[],[
-  {"number":7,"merged_at":"now","merge_commit_sha":"older-sha",
-   "head":{"ref":"bumpthis/release/stable/v1","repo":{"full_name":"org/widget"}},
-   "base":{"ref":"stable/v1","repo":{"full_name":"org/widget"}}},
-  {"number":8,"merged_at":"now","merge_commit_sha":"fixture-sha",
-   "head":{"ref":"bumpthis/release/stable/v1","repo":{"full_name":"org/fork"}},
-   "base":{"ref":"stable/v1","repo":{"full_name":"org/widget"}}},
-  {"number":9,"merged_at":"now","merge_commit_sha":"fixture-sha",
-   "head":{"ref":"bumpthis/release/stable/v1","repo":{"full_name":"org/widget"}},
-   "base":{"ref":"stable/v1","repo":{"full_name":"org/widget"}}}
-]]
+{"data":{"repository":{"object":{"associatedPullRequests":{"nodes":[]}}}}}
+{"data":{"repository":{"object":{"associatedPullRequests":{"nodes":[
+  {"number":7,"merged":true,"mergeCommit":{"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+   "headRefName":"bumpthis/release/stable/v1","headRepository":{"nameWithOwner":"org/widget"},
+   "baseRefName":"stable/v1","repository":{"nameWithOwner":"org/widget"}},
+  {"number":8,"merged":true,"mergeCommit":{"oid":"0123456789abcdef0123456789abcdef01234567"},
+   "headRefName":"bumpthis/release/stable/v1","headRepository":{"nameWithOwner":"org/fork"},
+   "baseRefName":"stable/v1","repository":{"nameWithOwner":"org/widget"}},
+  {"number":9,"merged":true,"mergeCommit":{"oid":"0123456789abcdef0123456789abcdef01234567"},
+   "headRefName":"bumpthis/release/stable/v1","headRepository":{"nameWithOwner":"org/widget"},
+   "baseRefName":"stable/v1","repository":{"nameWithOwner":"org/widget"}}
+]}}}}}
 JSON
 "#,
     );
@@ -313,7 +505,13 @@ fn reusable_release_distinguishes_direct_pushes_from_failed_discovery() {
     support::executable::write(&repo.0.join("sleep"), "#!/bin/sh\nexit 0\n");
     support::executable::write(
         &repo.0.join("gh"),
-        "#!/bin/sh\n[ -z \"$LOOKUP_FAILED\" ] || exit 1\nprintf '[[]]\\n'\n",
+        r#"#!/bin/sh
+case "$LOOKUP_FAILED" in
+  1) exit 1 ;;
+  partial) echo '{"errors":[{}],"data":{"repository":{"object":{"associatedPullRequests":{"nodes":[]}}}}}' ;;
+  *) echo '{"data":{"repository":{"object":{"associatedPullRequests":{"nodes":[]}}}}}' ;;
+esac
+"#,
     );
     let outputs = repo.0.join("outputs");
     let direct = reusable_release(&repo, "identify")
@@ -324,12 +522,14 @@ fn reusable_release_distinguishes_direct_pushes_from_failed_discovery() {
     assert_eq!(fs::read_to_string(&outputs).unwrap(), "pr=\n");
     fs::remove_file(&outputs).unwrap();
 
-    let failed = reusable_release(&repo, "identify")
-        .env("LOOKUP_FAILED", "1")
-        .output()
-        .unwrap();
-    assert!(!failed.status.success(), "{failed:?}");
-    assert!(!outputs.exists());
+    for failure in ["1", "partial"] {
+        let failed = reusable_release(&repo, "identify")
+            .env("LOOKUP_FAILED", failure)
+            .output()
+            .unwrap();
+        assert!(!failed.status.success(), "{failed:?}");
+        assert!(!outputs.exists());
+    }
 
     let tag = reusable_release(&repo, "identify")
         .env("GITHUB_REF", "refs/tags/v1")
@@ -347,7 +547,7 @@ fn reusable_release_reports_the_selected_public_release_on_reruns() {
         &repo.0.join("bumpthis"),
         r#"#!/bin/sh
 case "$*" in
-  *'release --pr=9 --json --write --github-release-only --project=org/widget --target=stable/v1 --github-app-signing=123+release'*) ;;
+  'release --pr=9 --json --write --github-release-only --host=github.com --project=org/widget --target=stable/v1 --github-app-signing=123+release') ;;
   *) exit 2 ;;
 esac
 cat <<'JSON'
@@ -355,9 +555,16 @@ cat <<'JSON'
 JSON
 "#,
     );
-    support::executable::write(&repo.0.join("gh"), "#!/bin/sh\ncat forge-releases.json\n");
+    support::executable::write(
+        &repo.0.join("gh"),
+        r#"#!/bin/sh
+test "$*" = "api --hostname github.com -H X-GitHub-Api-Version: 2026-03-10 --paginate --slurp repos/org/widget/releases?per_page=100" || exit 1
+cat forge-releases.json
+"#,
+    );
     let apply = |component: &str| {
         reusable_release(&repo, "apply")
+            .env("GH_HOST", "github.com")
             .env("MANAGED_PR", "9")
             .env("SIGNING_IDENTITY", "123+release")
             .env("COMPONENT", component)
@@ -374,10 +581,6 @@ JSON
 
     for (draft, expected) in [
         (true, empty),
-        (
-            false,
-            "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\n",
-        ),
         (
             false,
             "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\n",
@@ -462,6 +665,91 @@ case "$3" in 'https://[fd00::1]/assets/v1.2.3/'*|'https://[fd00::1]/assets/bumpt
         sums.push_str(&run("sha256sum", &[&asset]));
     }
     fs::write(repo.0.join("SHA256SUMS"), sums).unwrap();
+}
+
+#[test]
+fn installer_follows_only_https_redirects_and_keeps_headers_on_the_api_request() {
+    let repo = Repo::new();
+    release_assets(&repo);
+    support::executable::write(&repo.0.join("cosign"), "#!/bin/sh\nexit 0\n");
+    support::executable::write(
+        &repo.0.join("curl"),
+        r#"#!/bin/bash
+set -eu
+echo "$*" >> calls
+if [[ $* == *'--write-out %{http_code}:%{redirect_url} '* ]]; then
+  [[ $* == "-q --proto =https --globoff -fsS -o "* ]]
+  case "${!#}" in
+    https://api.github.com/repos/kirchDev/bumpthis/releases/latest)
+      [[ $# == 14 && $* == *" -H Accept: application/vnd.github+json -H X-GitHub-Api-Version: 2026-03-10 "* ]]
+      echo "$STATUS:$REDIRECT" ;;
+    https://mirror.example/latest)
+      [[ $# == 10 ]]
+      echo "200:"
+      STATUS=200 ;;
+    *) exit 1 ;;
+  esac
+  if [[ $STATUS == 200 ]]; then echo '{"tag_name":"bumpthis-v1.2.3"}' > "$7"; fi
+  exit 0
+fi
+[[ $# == 9 && $* == "-q --proto =https --proto-redir =https -fsSL -o "* ]]
+out=$8
+url=$9
+[[ $url == https://github.com/kirchDev/bumpthis/releases/download/bumpthis-v1.2.3/* ]]
+name=${url##*/}
+case "$name" in
+  *.intoto.json)
+    archive=${name%.intoto.json}
+    digest=$(sha256sum "$archive")
+    echo '{"predicateType":"https://slsa.dev/provenance/v1","predicate":{"buildDefinition":{"externalParameters":{"tag":"bumpthis-v1.2.3"}}},"subject":[{"name":"'"$archive"'","digest":{"sha256":"'"${digest%% *}"'"}}]}' > "$out" ;;
+  *.sigstore.json) touch "$out" ;;
+  *) cp "$name" "$out" ;;
+esac
+"#,
+    );
+    let mut install = Command::new("sh");
+    install
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../install.sh"))
+        .current_dir(&repo.0)
+        .env("HOME", &repo.0)
+        .env("TEST_CLI", repo.0.join("version"))
+        .env("PATH", format!("{}:/usr/bin:/bin", repo.0.display()));
+    support::executable::write(
+        &repo.0.join("version"),
+        "#!/bin/sh\necho 'bumpthis 1.2.3'\n",
+    );
+    let calls = repo.0.join("calls");
+    let mirror = "https://mirror.example/latest";
+    let mut run = |status: &str, location: &str, expected_calls: usize| {
+        fs::write(&calls, "").unwrap();
+        let out = install
+            .env("STATUS", status)
+            .env("REDIRECT", location)
+            .output()
+            .unwrap();
+        let log = fs::read_to_string(&calls).unwrap();
+        assert_eq!(log.lines().count(), expected_calls, "{out:?} {log}");
+        out
+    };
+    for (status, location, message) in [
+        ("302", "http://mirror.example/latest", "HTTPS redirect"),
+        ("301", "", "HTTPS redirect"),
+        ("304", mirror, "unexpected HTTP response"),
+    ] {
+        let out = run(status, location, 1);
+        assert!(!out.status.success(), "{out:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains(message), "{out:?}");
+    }
+    for location in ["", mirror] {
+        let out = run("200", location, 5);
+        assert!(out.status.success(), "{out:?}");
+    }
+    for status in ["301", "302", "303", "307", "308"] {
+        let out = run(status, mirror, 6);
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert!(repo.0.join(".local/bin/bumpthis").is_file());
 }
 
 #[test]
@@ -584,6 +872,7 @@ fn preview_publishes_a_check_without_accessing_comments_when_opted_out() {
 set -eu
 request=$(cat)
 for url; do :; done
+case "$*" in *'X-GitHub-Api-Version: 2022-11-28'*) ;; *) exit 1 ;; esac
 case "$url" in
   */pulls/43) cat pull ;;
   */commits/*/check-runs\?*) echo '{"check_runs":[]}' ;;
@@ -594,6 +883,8 @@ printf '\n200:50'
 "#,
     );
     let out = preview_command(&repo)
+        .env("GITHUB_SERVER_URL", "https://ghe.test")
+        .env("GITHUB_API_URL", "https://ghe.test/api/v3")
         .args(["pr-preview", "publish", "--no-comment", "--json"])
         .env(
             "PREVIEW_REPORT",
@@ -750,6 +1041,10 @@ fn mock_preview_api(repo: &Repo) {
 set -eu
 cat > /dev/null
 for url; do :; done
+case "$url" in
+  */graphql) case "$*" in *X-GitHub-Api-Version*|*application/vnd.github*) exit 1;; esac ;;
+  *) case "$*" in *'X-GitHub-Api-Version: 2026-03-10'*) ;; *) exit 1;; esac ;;
+esac
 case "$url" in
   */pulls/43) cat pull ;;
   */graphql) echo '{"data":{"repository":{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":true}}}' ;;

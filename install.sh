@@ -15,6 +15,32 @@ fetch() {
   curl -q --proto '=https' --proto-redir '=https' -fsSL -o "$2" "$1"
 }
 
+fetch_latest() {
+  url="https://api.github.com/repos/${repo}/releases/latest"
+  redirects=0
+  set -- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2026-03-10'
+  while :; do
+    response=$(curl -q --proto '=https' --globoff -fsS -o "$tmp/latest.json" "$@" \
+      --write-out '%{http_code}:%{redirect_url}' "$url") ||
+      die 'could not look up the latest CLI release.'
+    # A successful response may also include Location.
+    case "${response%%:*}" in
+      200) return 0 ;;
+      301|302|303|307|308) ;;
+      *) die 'unexpected HTTP response for the latest CLI release.' ;;
+    esac
+    url=${response#*:}
+    case "$url" in
+      https://?*) ;;
+      *) die 'expected an HTTPS redirect for the latest CLI release.' ;;
+    esac
+    [ "$redirects" -lt 5 ] || die 'too many redirects for the latest CLI release.'
+    redirects=$((redirects + 1))
+    # Keep REST headers on the original api.github.com request.
+    set --
+  done
+}
+
 usage() {
   cat <<'EOF'
 Install bumpthis for Linux or macOS.
@@ -97,8 +123,7 @@ main() {
   trap 'exit 1' HUP INT TERM
 
   if [ "$version" = latest ]; then
-    fetch "https://api.github.com/repos/${repo}/releases/latest" "$tmp/latest.json" ||
-      die 'could not look up the latest CLI release.'
+    fetch_latest
     tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/latest.json")
     case "$tag" in bumpthis-v*) version=${tag#bumpthis-v} ;; *) die 'latest release has no CLI tag.' ;; esac
   else

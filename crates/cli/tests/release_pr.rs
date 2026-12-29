@@ -3980,8 +3980,14 @@ echo again >> '{0}'
         assert_eq!(draft(), true);
         assert!(fs::read(stored.join("app.bin")).unwrap().is_empty());
 
+        fs::write(repo.0.join("redirect-assets"), "http").unwrap();
+        assert!(!publish(&repo, &path).status.success());
+        assert_eq!(draft(), true);
+        assert!(!repo.0.join("followed-redirect").exists());
+        fs::write(repo.0.join("redirect-assets"), "https").unwrap();
         let retry = publish(&repo, &path);
         assert!(retry.status.success(), "{retry:?}");
+        assert!(repo.0.join("followed-redirect").exists());
         assert_eq!(draft(), false);
         assert_eq!(fs::read(stored.join("app.bin")).unwrap(), b"abc");
         assert_eq!(fs::read_dir(stored).unwrap().count(), 4);
@@ -6569,12 +6575,16 @@ publish = { cli = "npm", lib = "npm" }"#,
 
         /// The run fails before any write. Returns the message and the help text.
         fn stopped(repo: &Repo, path: &std::ffi::OsStr) -> (String, String) {
+            blocked(repo, path, "release.unpublished")
+        }
+
+        fn blocked(repo: &Repo, path: &std::ffi::OsStr, code: &str) -> (String, String) {
             let refs = repo.git(&["show-ref"]);
             let writes = fs::read(repo.0.join("writes")).ok();
             let out = release_with(repo, path, &[ONLY, "--json"]);
             assert!(!out.status.success(), "{out:?}");
             let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-            assert_eq!(doc["error"]["code"], "release.unpublished", "{doc}");
+            assert_eq!(doc["error"]["code"], code, "{doc}");
             assert_eq!(repo.git(&["show-ref"]), refs);
             assert_eq!(fs::read(repo.0.join("writes")).ok(), writes);
             assert!(!repo.0.join("promotion-open").exists());
@@ -6773,9 +6783,14 @@ publish = { cli = "npm", lib = "npm" }"#,
                 let mut first = None;
                 for name in ["api", "web"] {
                     change(&repo, &format!("{name}/file"), &format!("feat: add {name}"));
-                    let pull = merge_release(&repo, &path, MergeMethod::MergeCommit);
+                    let mut pull = merge_release(&repo, &path, MergeMethod::MergeCommit);
                     publish_only(&repo, &path);
-                    first.get_or_insert(pull);
+                    if name == "api" {
+                        // Keep the older merge addressable when the fixture reuses #17.
+                        pull["number"] = json!(16);
+                        associate(&repo, &pull);
+                        first = Some(pull);
+                    }
                 }
                 change(&repo, "web/file", "fix: correct web");
                 repo.git(&["tag", "-d", "api-v0.1.0"]);
@@ -6813,6 +6828,48 @@ publish = { cli = "npm", lib = "npm" }"#,
                 publish_only(&repo, &path);
                 prepares(&repo, &path, "0.1.1", "CHANGELOG.md");
             }
+        }
+
+        #[test]
+        fn a_squash_without_a_trailer_checks_every_page_before_preparing() {
+            let (repo, path, pull) = merged_with("", MergeMethod::Squash);
+            let merge = pull["merge_commit_sha"].as_str().unwrap();
+            assert!(
+                !repo
+                    .git(&["show", "-s", "--format=%B", merge])
+                    .contains("Bumpthis-Tree:")
+            );
+            let mut rows: Vec<_> = (100..200)
+                .map(|number| {
+                    let mut other = pull.clone();
+                    other["number"] = json!(number);
+                    other["head"]["ref"] = json!("dev");
+                    other
+                })
+                .collect();
+            rows.push(pull.clone());
+            let save = |rows: &[Value]| {
+                write(
+                    &repo,
+                    "pull-associations",
+                    &json!({(merge): rows}).to_string(),
+                );
+            };
+            save(&rows);
+            let (message, _) = stopped(&repo, &path);
+            assert!(
+                message.contains(&format!("#17, merge commit {merge}")),
+                "{message}"
+            );
+
+            rows[0] = pull.clone();
+            rows[0]["number"] = json!(19);
+            save(&rows);
+            blocked(&repo, &path, "release.forge");
+
+            rows[100] = json!({});
+            save(&rows);
+            blocked(&repo, &path, "release.forge");
         }
 
         #[test]
