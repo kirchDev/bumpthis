@@ -1,3 +1,9 @@
+# 0.13.0 (2026-12-29)
+
+## Features
+
+- **cli:** publish npm packages and crates in separate registry jobs (#340, [e817a08](https://github.com/kirchdev/bumpthis/commit/e817a080cf3ef7502e0fe8f89be59a3241bfe6f6))
+
 # 0.12.0 (2026-12-23)
 
 ## Features
