@@ -148,6 +148,16 @@ function main(index, count) {
   ) {
     throw new Error('Invalid CLI test matrix');
   }
+  // Keep fixtures on the runner's work drive, next to the tested binaries.
+  if (
+    count > 1 &&
+    process.platform === 'win32' &&
+    process.env.GITHUB_ACTIONS === 'true' &&
+    process.env.RUNNER_TEMP
+  ) {
+    process.env.TEMP = process.env.RUNNER_TEMP;
+    process.env.TMP = process.env.RUNNER_TEMP;
+  }
   const test = ['test', '--locked', '-p', 'bumpthis', '--no-fail-fast'];
   if (count > 1) {
     test.push(
