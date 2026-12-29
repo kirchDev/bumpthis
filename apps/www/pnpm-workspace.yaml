@@ -20,9 +20,8 @@ overrides:
   # package commands, and tar 8 breaks the streaming extract of install. Nothing
   # here runs them: @vercel/nft only loads node-pre-gyp's path helpers.
   '@mapbox/node-pre-gyp>tar': 8.1.10
-  # engine.io-client (socket.io-client under @nuxt/content's preview mode)
-  # declares ~8.21.0. The fix is in the same 8.x line.
-  'engine.io-client>ws': 8.23.1
   # minimatch 10 has no fix. readdir-glob only constructs `Minimatch` and calls
   # `match()`, which 11 still accepts.
-  'readdir-glob>minimatch': 11.0.10
+  'readdir-glob>minimatch': 11.0.27
+  # Remove when Miniflare accepts ws 8.23.4 or newer.
+  'miniflare@5.20261217.1>ws': 8.23.4
