@@ -4836,12 +4836,13 @@ Closes https://github.com/org/repo/issues/5";
 
     #[test]
     fn a_failed_step_keeps_the_release_and_a_rerun_completes_only_the_rest() {
-        for (failure, status, missing) in [
+        let cases = [
             ("issue 7", 403, "#7"),
             ("comment 7", 403, "#7"),
             ("close 7", 503, "#7"),
             ("commits 23", 503, "#23"),
-        ] {
+        ];
+        in_two_chains(&cases, |&(failure, status, missing)| {
             let mut tracker = tracker(
                 "Closes #8",
                 &["fix: filters\n\nCloses #7"],
@@ -4867,7 +4868,7 @@ Closes https://github.com/org/repo/issues/5";
             for issue in [7, 8] {
                 assert_eq!(comments_on(&repo, issue).len(), 1, "{failure}: #{issue}");
             }
-        }
+        });
     }
 
     /// Pull request 23 introduced the commit of `lib`, and 24 the one that all packages share.
@@ -5528,7 +5529,7 @@ fi
 
     #[test]
     fn bitbucket_tags_the_verified_merge_and_announces_after_registry_completion() {
-        for interrupted in [false, true] {
+        in_two_chains(&[false, true], |&interrupted| {
             let (repo, path, pull) = merged_packages(
                 MergeMethod::Squash,
                 "release-comments = true\nnotifications = { team = 'slack' }\npublish = { cli = 'npm', lib = 'npm' }",
@@ -5605,7 +5606,7 @@ fi
             assert!(messages.contains(&format!(
                 "https://bitbucket.org/org/repo/src/{commit}/NEWS.md"
             )));
-        }
+        });
     }
 
     #[test]
@@ -5778,7 +5779,7 @@ fi
 
     #[test]
     fn npm_pack_selects_the_tool_from_the_released_commit_or_the_setting() {
-        for (setting, committed, expected) in [
+        let cases = [
             (
                 "",
                 false,
@@ -5795,7 +5796,8 @@ fi
                 false,
                 "with pnpm (configured by npm-pack)",
             ),
-        ] {
+        ];
+        in_two_chains(&cases, |&(setting, committed, expected)| {
             let settings = format!("{setting}\npublish = {{ lib = 'npm' }}");
             let (repo, path, _) = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
                 if committed {
@@ -5826,7 +5828,7 @@ fi
                 expected.starts_with("with pnpm"),
                 "{expected}"
             );
-        }
+        });
     }
 
     #[test]
