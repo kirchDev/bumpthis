@@ -23,24 +23,29 @@ pub fn executable(repo: &Repo, name: &str, body: &str) {
     script::write(&path, body);
 }
 
-// A workspace release alone makes hundreds of sequential API calls. Keep one
-// interpreter per repository, with fresh script globals and streams per call.
 pub fn release_api(repo: &Repo) {
+    // The worker switches fixtures on the next call. Notification tests also
+    // run this file directly after replacing the curl launcher.
+    let script = repo.0.join("bin/forge-curl");
+    if !script.is_file() {
+        fs::write(script, include_str!("../fixtures/release-curl.py")).unwrap();
+    }
+}
+
+// Keep one interpreter per repository across preparation and publication,
+// with fresh script globals and streams per call.
+fn start_worker(repo: &Repo) {
     use std::{
         io::{BufRead, BufReader},
         process::{Command, Stdio},
     };
-    if repo.1.get().is_some() {
-        return;
-    }
     let bin = repo.0.join("bin");
-    fs::write(
-        bin.join("forge-curl"),
-        include_str!("../fixtures/release-curl.py"),
-    )
-    .unwrap();
     let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
-        .args(["-c", include_str!("../fixtures/forge-worker.py")])
+        .args([
+            "-c",
+            include_str!("../fixtures/forge-worker.py"),
+            include_str!("../fixtures/release-pr-curl.py"),
+        ])
         .current_dir(&repo.0)
         .env("PYTHONUTF8", "1")
         .stdout(Stdio::piped())
@@ -123,7 +128,7 @@ pub fn mock_forge(repo: &Repo) -> std::ffi::OsString {
     )
     .unwrap();
     install_launcher(&repo.0.join("bin/git"));
-    executable(repo, "curl", include_str!("../fixtures/release-pr-curl.sh"));
+    start_worker(repo);
     let mut paths = vec![repo.0.join("bin")];
     let path = std::env::var_os("PATH").unwrap();
     #[cfg(windows)]

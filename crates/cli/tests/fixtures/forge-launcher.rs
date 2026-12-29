@@ -112,17 +112,18 @@ fn forward_request(address: &str) {
         .unwrap();
     pipe.write_all(&request).unwrap();
     #[cfg(unix)]
-    {
+    let mut pipe = {
         let mut size = [0; 4];
         pipe.read_exact(&mut size).unwrap();
-        io::copy(
-            &mut pipe.take(u32::from_be_bytes(size).into()),
-            &mut io::stdout(),
-        )
-        .unwrap();
-    }
-    #[cfg(windows)]
+        pipe.take(u32::from_be_bytes(size).into())
+    };
+    // Each response starts with the exit status of this curl invocation.
+    let mut status = [0];
+    pipe.read_exact(&mut status).unwrap();
     io::copy(&mut pipe, &mut io::stdout()).unwrap();
+    if status[0] != 0 {
+        std::process::exit(status[0].into());
+    }
 }
 
 fn main() {

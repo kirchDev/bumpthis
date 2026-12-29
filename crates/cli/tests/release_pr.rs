@@ -5198,11 +5198,10 @@ Closes https://github.com/org/repo/issues/5";
         assert_eq!(close_requests(&repo), ["7"]);
     }
 
+    const NOTIFICATION_CURL: &str = include_str!("fixtures/notification-curl.py");
+
     fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {
-        // This fixture can have two concurrent publishers. Each invocation
-        // needs its own interpreter to observe the other publisher's writes.
-        fs::remove_file(repo.0.join("bin/curl.ipc")).unwrap();
-        executable(repo, "curl", include_str!("fixtures/notification-curl.py"));
+        fs::write(repo.0.join("bin/notification-curl"), NOTIFICATION_CURL).unwrap();
         for (service, status) in services {
             fs::write(repo.0.join(format!("{service}-status")), status.to_string()).unwrap();
         }
@@ -5334,6 +5333,10 @@ Closes https://github.com/org/repo/issues/5";
             let (repo, path, _) =
                 merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
             notification_fixtures(&repo, &[("slack", 200)]);
+            // The first publisher waits inside curl for the second one. Give
+            // each call its own interpreter so the worker cannot serialize them.
+            fs::remove_file(repo.0.join("bin/curl.ipc")).unwrap();
+            executable(&repo, "curl", NOTIFICATION_CURL);
             let first_record = if forge == "bitbucket" {
                 // Hold the first tag push response until the other publisher creates the second tag.
                 executable(
