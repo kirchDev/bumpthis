@@ -5207,6 +5207,58 @@ Closes https://github.com/org/repo/issues/5";
     }
 
     #[test]
+    fn discord_requires_a_confirmed_message_and_preserves_thread_routing() {
+        let (repo, path, _) =
+            merged_packages(MergeMethod::Squash, "notifications = { chat = 'discord' }");
+        notification_fixtures(&repo, &[("discord", 200)]);
+        let message = r#"{"id":"123456789012345678","content":"private-response"}"#;
+        for (index, (status, body, expected)) in [
+            (200, message, "sent"),
+            (204, "", "unknown"),
+            (202, message, "unknown"),
+            (200, "", "unknown"),
+            (200, "private-response", "unknown"),
+            (200, r#"{"id":"invalid"}"#, "unknown"),
+            (408, "", "unknown"),
+            (429, "private-response", "failed"),
+            (503, "private-response", "unknown"),
+            (0, "", "unknown"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fs::write(repo.0.join("discord-status"), status.to_string()).unwrap();
+            fs::write(repo.0.join("discord-response"), body).unwrap();
+            let args = if index == 0 {
+                &["--json"][..]
+            } else {
+                &["--json", "--resend", "chat"][..]
+            };
+            let out = publish_command(&repo, &path, "17", args)
+                .env(
+                    "BUMPTHIS_NOTIFY_CHAT_URL",
+                    "https://discord.invalid/fixture?wait=false&thread_id=42&key=private%26value&wait&wa%69t=false#fragment",
+                )
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            for stream in [&out.stdout, &out.stderr] {
+                let text = String::from_utf8_lossy(stream);
+                assert!(!text.contains("discord.invalid") && !text.contains("private"));
+            }
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                result["data"]["notifications"]["chat"], expected,
+                "{status}"
+            );
+            let query = fs::read_to_string(repo.0.join("discord-query")).unwrap();
+            assert_eq!(query, "wait=true&thread_id=42&key=private%26value");
+            let sent = fs::read_to_string(repo.0.join("discord-messages")).unwrap();
+            assert_eq!(sent.lines().count(), index + 1);
+        }
+    }
+
+    #[test]
     fn reports_each_service_outcome_even_when_delivery_fails() {
         let (repo, path, _) = merged_packages(
             MergeMethod::Squash,
@@ -5232,6 +5284,10 @@ Closes https://github.com/org/repo/issues/5";
             assert!(text.contains("https://github.com/org/repo/releases/tag/v0.1.0"));
             assert!(!text.contains("registry"));
         }
+        assert_eq!(
+            fs::read_to_string(repo.0.join("discord-query")).unwrap(),
+            "wait=true"
+        );
     }
 
     #[test]
