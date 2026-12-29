@@ -1,5 +1,5 @@
 mod crates_io;
-mod npm;
+pub(crate) mod npm;
 mod plugin;
 mod preview;
 mod trusted;
@@ -17,6 +17,13 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
+
+#[derive(Clone, Copy, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Target {
+    CratesIo,
+    Npm,
+}
 
 enum Destination {
     Plugin(plugin::Program),
@@ -437,6 +444,26 @@ impl Package {
 }
 
 impl Packages {
+    pub(super) fn select(&mut self, target: Option<Target>) -> Result<(), Diagnostic> {
+        if self
+            .ordered
+            .iter()
+            .any(|pkg| matches!(pkg.registry, Destination::Plugin(_)))
+        {
+            return Err(invalid(
+                "Separate package jobs require built-in registries.",
+            ));
+        }
+        self.ordered.retain(|pkg| {
+            matches!(
+                (target, &pkg.registry),
+                (Some(Target::CratesIo), Destination::CratesIo)
+                    | (Some(Target::Npm), Destination::Npm(_))
+            )
+        });
+        Ok(())
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.ordered.is_empty()
     }

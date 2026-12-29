@@ -372,7 +372,7 @@ fn lookup_integrity(
         .ok_or_else(|| pkg.error("Missing npm registry integrity."))
 }
 
-fn trusted_command(action: &str, artifacts: &Path) -> Command {
+pub(crate) fn trusted_command(action: &str, artifacts: &Path) -> Command {
     let mut cmd = npm_command();
     cmd.arg(action);
     // npm can fall back to a configured token after an OIDC rejection.
