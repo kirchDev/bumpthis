@@ -8,11 +8,11 @@ const rehearsalShard = 6;
 const promotionShard = rehearsalShard + 1;
 
 // Place the longest jobs first, breaking ties by name and then runner index.
-function balance(names, count, weight, penalty = () => 0) {
+function balance(names, count, weight, score = (load) => load) {
   const groups = Array.from({ length: count }, () => []);
   const loads = Array(count).fill(0);
   for (const name of names.sort().sort((a, b) => weight(b) - weight(a))) {
-    const scores = loads.map((load, i) => load + penalty(groups[i], name));
+    const scores = loads.map((load, i) => score(load, [...groups[i], name]));
     const runner = scores.indexOf(Math.min(...scores));
     loads[runner] += weight(name);
     groups[runner].push(name);
@@ -49,58 +49,73 @@ export function cliShards(workspace, count) {
   );
 }
 
-// Coarse weights from Windows runs 52598050405, 52602225751 and 52609588039.
-// Spread expensive cases across runners before filling the shorter gaps.
-const slowCases = [
-  ['an_unconfirmed_publishing_account', 150],
-  ['a_failed_step_keeps', 100],
-  ['bitbucket_tags_the_verified_merge', 100],
-  ['bitbucket_promotes_the_tagged', 80],
-  ['crates_io_compares_the_release', 80],
-  ['draft_waits_for_verified', 80],
-  ['gitlab_checks_permissions', 80],
-  ['opting_out_and_incomplete_releases', 80],
-  ['npm_pack_selects', 80],
-  ['npm_redirects_only', 80],
-  ['npm_requires_one_matching_pack', 80],
-  ['npm_uses_the_workspace', 80],
-  ['npm_uses_the_effective', 80],
-  ['registry_upload_requires', 80],
-  ['closing_can_be_turned_off', 80],
-  ['each_forge_fast_forwards', 80],
-  ['npm_validates_every_stable_range', 60],
-  ['an_unresolved_commit_holds_back', 60],
-  ['discord_requires_a_confirmed', 60],
-  ['gitea_29_checks_attachment_digests', 60],
-  ['gitlab_registry_jobs_and_replays', 60],
-  ['the_final_job_requires', 60],
-  ['pypi_preview', 50],
-  ['npm_', 50],
-  ['trusted_', 40],
-  ['signs_and_checks_existing', 40],
-  ['unpublished::every_', 40],
-  ['unpublished::a_component_moved', 40]
-];
-const defaultWeight = 25;
-const earlySlots = 6;
+// Typical seconds from Windows runs 52598050405, 52602225751, 52609588039 and
+// 52620400428. Two coarse classes are enough. Unlisted and new cases use the default.
+const slowCases = {
+  75: [
+    'a_failed_step_keeps',
+    'an_unconfirmed_publishing_account',
+    'bitbucket_promotes_the_tagged',
+    'bitbucket_tags_the_verified_merge',
+    'closing_can_be_turned_off',
+    'crates_io_compares_the_release',
+    'discord_requires_a_confirmed',
+    'draft_waits_for_verified',
+    'each_forge_fast_forwards',
+    'gitlab_checks_permissions',
+    'gitlab_registry_jobs_and_replays',
+    'npm_pack_selects',
+    'npm_requires_one_matching_pack',
+    'npm_uses_the_effective',
+    'npm_uses_the_workspace',
+    'npm_validates_every_stable_range',
+    'opting_out_and_incomplete_releases'
+  ],
+  55: [
+    'a_reopened_issue_waits',
+    'a_stable_release_closes',
+    'accepted_summary_is_frozen',
+    'actions_signing_rejects',
+    'an_unresolved_commit_holds_back',
+    'bitbucket_direct_recovers',
+    'comment_commands_reconcile',
+    'direct_draft_retries',
+    'dry_runs_list_the_before_publication',
+    'gitea_29_',
+    'gitlab_release_uses_persisted',
+    'latest_label_stays',
+    'npm_preflight_rejects_private',
+    'npm_redirects_only',
+    'only_the_publisher_creating',
+    'publishes_all_linked_tags',
+    'pypi_preview',
+    'recovers_partial_publication',
+    'refreshes_one_pull',
+    'registry_upload_requires',
+    'signs_and_checks_existing',
+    'the_final_job_requires',
+    'trusted_npm_does_not_require'
+  ]
+};
+const defaultWeight = 20;
+// Keep in step with RUST_TEST_THREADS in build-cli-windows.yml.
+const threads = 6;
 
 function releaseWeight(name) {
-  const match = slowCases.find(([prefix]) => name.includes('::' + prefix));
-  return match?.[1] ?? defaultWeight;
+  const match = Object.entries(slowCases).find(([, prefixes]) =>
+    prefixes.some((prefix) => name.includes('::' + prefix))
+  );
+  return match ? Number(match[0]) : defaultWeight;
 }
 
 // libtest starts cases alphabetically, regardless of the --exact argument order.
-// Prefer the first six slots for long cases and the first eleven for medium
-// cases. Bound the penalty so new cases still spread across runners.
-function startPenalty(group, name) {
-  const order = group.toSorted();
-  const delays = (slots, weight) =>
-    order
-      .slice(slots - 1)
-      .some((other) => name < other && releaseWeight(other) >= weight);
-  const batch = earlySlots * defaultWeight;
-  if (delays(earlySlots, 80)) return batch;
-  return delays(2 * earlySlots - 1, 40) ? batch / 2 : 0;
+// Replay that order to see when a group would finish.
+function finishTime(group) {
+  const busy = Array(threads).fill(0);
+  for (const name of group.toSorted()) {
+    busy[busy.indexOf(Math.min(...busy))] += releaseWeight(name);
+  }
+  return Math.max(...busy);
 }
 
 export function releaseShards(listing, count) {
@@ -129,7 +144,8 @@ export function releaseShards(listing, count) {
     [...remaining],
     count - cliCount - 2,
     releaseWeight,
-    startPenalty
+    // The load term also spreads cases that would not extend a group.
+    (load, group) => finishTime(group) + load / threads
   );
   groups.splice(rehearsalShard - cliCount, 0, [rehearsal], [promotion]);
   return groups;

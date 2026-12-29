@@ -29,7 +29,7 @@ test('Windows balances ordinary targets, Linux runs them all together', () => {
       }
     ]
   };
-  assert.deepEqual(cliShards(workspace, 20), [
+  assert.deepEqual(cliShards(workspace, 24), [
     ['update_versions'],
     ['foreign'],
     ['tui'],
@@ -47,15 +47,15 @@ test('release cases run exactly once with rehearsal on 6 and promotion on 7', ()
     'lifecycle::integration_branches::each_forge_fast_forwards_to_the_released_commit_using_its_original_settings',
     ...Array.from({ length: 32 }, (_, i) => 'new::case_' + i)
   ];
-  const groups = releaseShards(listing(cases), 20);
-  assert.equal(groups.length, 16);
+  const groups = releaseShards(listing(cases), 24);
+  assert.equal(groups.length, 20);
   assert.equal(groups[0][0], cases[3]);
   assert.equal(groups[1][0], cases[4]);
   assert.deepEqual(groups[6 - 4], [rehearsal]);
   assert.deepEqual(groups[7 - 4], [promotion]);
   assert.ok(groups.every((group) => group.length > 0));
   assert.deepEqual(groups.flat().sort(), cases.toSorted());
-  assert.deepEqual(releaseShards(listing(cases.reverse()), 20), groups);
+  assert.deepEqual(releaseShards(listing(cases.reverse()), 24), groups);
 });
 
 test('a late alphabetical name can start on the first six threads', () => {
@@ -87,7 +87,8 @@ test('a late alphabetical name can start on the first six threads', () => {
 });
 
 test('early names leave room for a medium case in the second wave', () => {
-  const medium = 'lifecycle::trusted_npm_publishes_with_the_workflow_identity';
+  const medium =
+    'lifecycle::trusted_npm_does_not_require_latest_or_a_stable_version';
   const names = [
     rehearsal,
     promotion,
@@ -100,6 +101,25 @@ test('early names leave room for a medium case in the second wave', () => {
   assert.deepEqual(groups.flat().sort(), names.toSorted());
 });
 
+test('slow cases start on the first six threads among many short ones', () => {
+  const slow = [
+    'lifecycle::npm_pack_selects_the_tool_from_the_released_commit_or_the_setting',
+    'lifecycle::npm_requires_one_matching_pack_and_registry_record'
+  ];
+  const names = [
+    rehearsal,
+    promotion,
+    ...slow,
+    ...Array.from({ length: 45 }, (_, i) => 'early::case_' + i)
+  ];
+  const groups = releaseShards(listing(names), 10);
+  for (const name of slow) {
+    const group = groups.find((cases) => cases.includes(name));
+    assert.ok(group.toSorted().indexOf(name) < 6);
+  }
+  assert.deepEqual(groups.flat().sort(), names.toSorted());
+});
+
 test('fail on incomplete discovery, lost isolation or empty shards', () => {
   const names = [rehearsal, promotion, 'a', 'b'];
   const valid = listing(names);
@@ -108,5 +128,5 @@ test('fail on incomplete discovery, lost isolation or empty shards', () => {
   assert.throws(() => releaseShards(listing([...names, '']), 8));
   assert.throws(() => releaseShards(listing(names.slice(1)), 8));
   assert.throws(() => releaseShards(valid.replace(promotion, 'new'), 8));
-  assert.throws(() => releaseShards(valid, 20), /Empty test shard/);
+  assert.throws(() => releaseShards(valid, 24), /Empty test shard/);
 });
