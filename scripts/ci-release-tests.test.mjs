@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 const rehearsal =
   'lifecycle::rehearses_the_first_workspace_release_from_the_repository_configuration';
-const names = [rehearsal, 'lifecycle::a_case', 'lifecycle::npm_pack', 'new'];
+const names = [rehearsal, 'lifecycle::stable', 'lifecycle::direct', 'new'];
 
 function select(group, tests, count = tests.length) {
   const input = tests.map((name) => name + ': test\n').join('');

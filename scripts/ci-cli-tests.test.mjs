@@ -58,6 +58,22 @@ test('release cases run exactly once with rehearsal on 6 and promotion on 7', ()
   assert.deepEqual(releaseShards(listing(cases.reverse()), 20), groups);
 });
 
+test('a late alphabetical name can start on the first six threads', () => {
+  const slow =
+    'lifecycle::registry_upload_requires_a_valid_reply_even_when_bytes_arrived';
+  const names = [
+    rehearsal,
+    promotion,
+    slow,
+    ...Array.from({ length: 18 }, (_, i) => 'early::case_' + i),
+    ...Array.from({ length: 12 }, (_, i) => 'tail::case_' + i)
+  ];
+  const groups = releaseShards(listing(names), 8);
+  const shard = groups.find((group) => group.includes(slow));
+  assert.ok(shard.toSorted().indexOf(slow) < 6);
+  assert.deepEqual(groups.flat().sort(), names.toSorted());
+});
+
 test('fail on incomplete discovery, lost isolation or empty shards', () => {
   const names = [rehearsal, promotion, 'a', 'b'];
   const valid = listing(names);

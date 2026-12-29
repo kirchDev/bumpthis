@@ -8,11 +8,12 @@ const rehearsalShard = 6;
 const promotionShard = rehearsalShard + 1;
 
 // Place the longest jobs first, breaking ties by name and then runner index.
-function balance(names, count, weight) {
+function balance(names, count, weight, penalty = () => 0) {
   const groups = Array.from({ length: count }, () => []);
   const loads = Array(count).fill(0);
   for (const name of names.sort().sort((a, b) => weight(b) - weight(a))) {
-    const runner = loads.indexOf(Math.min(...loads));
+    const scores = loads.map((load, i) => load + penalty(groups[i], name));
+    const runner = scores.indexOf(Math.min(...scores));
     loads[runner] += weight(name);
     groups[runner].push(name);
   }
@@ -48,26 +49,44 @@ export function cliShards(workspace, count) {
   );
 }
 
-// Rounded median seconds for the slowest cases with six Windows test threads
-// (runs 52511436421, 52522475415 and 52590589394). Other cases center on 25s.
+// Coarse weights from Windows run 52598050405 and the preceding runs.
+// Give the longest case extra room for its four release setups.
 const slowCases = [
-  ['an_unconfirmed_publishing_account', 130],
-  ['a_failed_step_keeps', 120],
-  ['bitbucket_tags_the_verified_merge', 120],
-  ['closing_can_be_turned_off', 100],
-  ['each_forge_fast_forwards', 100],
-  ['gitlab_checks_permissions', 100],
-  ['npm_pack_selects', 100],
-  ['npm_uses_the_workspace', 100],
-  ['draft_waits_for_verified', 90],
-  ['npm_redirects_only', 90],
-  ['registry_upload_requires', 90],
-  ['the_final_job_requires', 90],
-  ['bitbucket_promotes_the_tagged', 80]
+  ['an_unconfirmed_publishing_account', 180],
+  ['bitbucket_tags_the_verified_merge', 80],
+  ['closing_can_be_turned_off', 80],
+  ['gitlab_checks_permissions', 80],
+  ['opting_out_and_incomplete_releases', 80],
+  ['npm_redirects_only', 80],
+  ['npm_requires_one_matching_pack', 80],
+  ['npm_uses_the_workspace', 80],
+  ['registry_upload_requires', 80],
+  ['a_failed_step_keeps', 60],
+  ['an_unresolved_commit_holds_back', 60],
+  ['discord_requires_a_confirmed', 60],
+  ['draft_waits_for_verified', 60],
+  ['gitea_29_checks_attachment_digests', 60],
+  ['gitlab_registry_jobs_and_replays', 60],
+  ['each_forge_fast_forwards', 60],
+  ['the_final_job_requires', 60],
+  ['npm_pack_selects', 60]
 ];
+const defaultWeight = 25;
+const threads = 6; // RUST_TEST_THREADS in build-cli-windows.yml
 
 function releaseWeight(name) {
-  return slowCases.find(([prefix]) => name.includes('::' + prefix))?.[1] ?? 25;
+  const match = slowCases.find(([prefix]) => name.includes('::' + prefix));
+  return match?.[1] ?? defaultWeight;
+}
+
+// libtest starts cases alphabetically, regardless of the --exact argument order.
+// Prefer to keep the longest case among the first six. Limit the penalty to one
+// batch so a run of earlier names cannot overload the remaining shards.
+function startPenalty(group, name) {
+  const first = group[0];
+  if (!first || name >= first || releaseWeight(first) < 80) return 0;
+  const earlier = group.filter((other) => other < first).length;
+  return earlier >= threads - 1 ? threads * defaultWeight : 0;
 }
 
 export function releaseShards(listing, count) {
@@ -92,7 +111,12 @@ export function releaseShards(listing, count) {
   if (!remaining.delete(rehearsal) || !remaining.delete(promotion)) {
     throw new Error('Missing isolated release test');
   }
-  const groups = balance([...remaining], count - cliCount - 2, releaseWeight);
+  const groups = balance(
+    [...remaining],
+    count - cliCount - 2,
+    releaseWeight,
+    startPenalty
+  );
   groups.splice(rehearsalShard - cliCount, 0, [rehearsal], [promotion]);
   return groups;
 }

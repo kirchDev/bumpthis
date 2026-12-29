@@ -15,13 +15,11 @@ if (
   throw new Error('Incomplete or duplicate release test listing');
 }
 
-// Test also runs the ordinary CLI suite, so give Typecheck more cases.
-// Keep the offline workspace rehearsal on the runner that fetched its crates.
+// Test shares its runner with the ordinary CLI suite.
+// Typecheck builds after Clippy. Checks has the Rust cache and the offline rehearsal.
 const groups = Object.groupBy(tests, (name) => {
-  if (/^lifecycle::([a-cs]|promotes_only_a_published)/.test(name)) {
-    return 'workspace';
-  }
-  if (/^lifecycle::([d-m]|npm_)/.test(name)) return 'typecheck';
+  if (/^lifecycle::[cs]/.test(name)) return 'workspace';
+  if (/^lifecycle::[d-m]/.test(name)) return 'typecheck';
   return 'release';
 });
 const selected = groups[process.argv[2]];
