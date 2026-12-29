@@ -49,7 +49,7 @@ export function cliShards(workspace, count) {
   );
 }
 
-// Coarse weights from Windows runs 52598050405 and 52602225751.
+// Coarse weights from Windows runs 52598050405, 52602225751 and 52609588039.
 // Spread expensive cases across runners before filling the shorter gaps.
 const slowCases = [
   ['an_unconfirmed_publishing_account', 150],
@@ -64,19 +64,25 @@ const slowCases = [
   ['npm_redirects_only', 80],
   ['npm_requires_one_matching_pack', 80],
   ['npm_uses_the_workspace', 80],
-  ['npm_validates_every_stable_range', 80],
+  ['npm_uses_the_effective', 80],
   ['registry_upload_requires', 80],
-  ['closing_can_be_turned_off', 60],
+  ['closing_can_be_turned_off', 80],
+  ['each_forge_fast_forwards', 80],
+  ['npm_validates_every_stable_range', 60],
   ['an_unresolved_commit_holds_back', 60],
   ['discord_requires_a_confirmed', 60],
   ['gitea_29_checks_attachment_digests', 60],
   ['gitlab_registry_jobs_and_replays', 60],
-  ['each_forge_fast_forwards', 60],
-  ['the_final_job_requires', 60]
+  ['the_final_job_requires', 60],
+  ['pypi_preview', 50],
+  ['npm_', 50],
+  ['trusted_', 40],
+  ['signs_and_checks_existing', 40],
+  ['unpublished::every_', 40],
+  ['unpublished::a_component_moved', 40]
 ];
 const defaultWeight = 25;
 const earlySlots = 6;
-const mixedThreads = 8;
 
 function releaseWeight(name) {
   const match = slowCases.find(([prefix]) => name.includes('::' + prefix));
@@ -84,13 +90,17 @@ function releaseWeight(name) {
 }
 
 // libtest starts cases alphabetically, regardless of the --exact argument order.
-// Prefer to keep the longest case among the first six. Limit the penalty to one
-// batch so a run of earlier names cannot overload the remaining shards.
+// Prefer the first six slots for long cases and the first eleven for medium
+// cases. Bound the penalty so new cases still spread across runners.
 function startPenalty(group, name) {
-  const first = group[0];
-  if (!first || name >= first || releaseWeight(first) < 80) return 0;
-  const earlier = group.filter((other) => other < first).length;
-  return earlier >= earlySlots - 1 ? earlySlots * defaultWeight : 0;
+  const order = group.toSorted();
+  const delays = (slots, weight) =>
+    order
+      .slice(slots - 1)
+      .some((other) => name < other && releaseWeight(other) >= weight);
+  const batch = earlySlots * defaultWeight;
+  if (delays(earlySlots, 80)) return batch;
+  return delays(2 * earlySlots - 1, 40) ? batch / 2 : 0;
 }
 
 export function releaseShards(listing, count) {
@@ -178,11 +188,7 @@ function main(index, count) {
       // Share dependency builds but leave the rehearsal's binaries in its own workspace.
       process.env.CARGO_BUILD_BUILD_DIR = resolve('target');
     }
-    test.push('--', '--exact');
-    if (index !== rehearsalShard && index !== promotionShard) {
-      test.push('--test-threads=' + mixedThreads);
-    }
-    run(...test, ...names);
+    run(...test, '--', '--exact', ...names);
   } else {
     const workspace = JSON.parse(
       read('metadata', '--locked', '--format-version', '1', '--no-deps')

@@ -86,6 +86,20 @@ test('a late alphabetical name can start on the first six threads', () => {
   assert.deepEqual(groups.flat().sort(), names.toSorted());
 });
 
+test('early names leave room for a medium case in the second wave', () => {
+  const medium = 'lifecycle::trusted_npm_publishes_with_the_workflow_identity';
+  const names = [
+    rehearsal,
+    promotion,
+    medium,
+    ...Array.from({ length: 23 }, (_, i) => 'early::case_' + i)
+  ];
+  const groups = releaseShards(listing(names), 8);
+  const shard = groups.find((group) => group.includes(medium));
+  assert.ok(shard.toSorted().indexOf(medium) < 11);
+  assert.deepEqual(groups.flat().sort(), names.toSorted());
+});
+
 test('fail on incomplete discovery, lost isolation or empty shards', () => {
   const names = [rehearsal, promotion, 'a', 'b'];
   const valid = listing(names);
