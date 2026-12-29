@@ -92,6 +92,163 @@ fn reusable_release_requests_issue_access_only_to_publish_for_a_caller_that_opts
 }
 
 #[test]
+fn self_release_separates_deployments_and_trusted_publishers() {
+    use yaml_serde::Value;
+    let release: Value =
+        yaml_serde::from_str(include_str!("../../../.github/workflows/release.yml")).unwrap();
+    let image: Value = yaml_serde::from_str(include_str!(
+        "../../../.github/workflows/publish-cli-image.yml"
+    ))
+    .unwrap();
+    let site: Value =
+        yaml_serde::from_str(include_str!("../../../.github/workflows/site.yml")).unwrap();
+    let jobs = &release["jobs"];
+    let publish = &jobs["publish"];
+    let crates = &jobs["crates-io"];
+    for (job, name) in [
+        (&jobs["prepare"], "release"),
+        (publish, "release"),
+        (&image["jobs"]["latest"], "ghcr"),
+    ] {
+        assert_eq!(job["environment"]["name"].as_str(), Some(name));
+        assert_eq!(job["environment"]["deployment"].as_bool(), Some(false));
+    }
+    for name in ["crates-io", "npm", "homebrew"] {
+        assert_eq!(jobs[name]["environment"].as_str(), Some(name));
+    }
+    assert_eq!(
+        image["jobs"]["version"]["environment"].as_str(),
+        Some("ghcr")
+    );
+    assert_eq!(
+        site["jobs"]["publish"]["environment"]["name"].as_str(),
+        Some("docs")
+    );
+
+    assert_eq!(
+        crates["needs"],
+        yaml_serde::from_str::<Value>("[identify, cli, publish]").unwrap()
+    );
+    assert_eq!(
+        crates["permissions"],
+        yaml_serde::from_str::<Value>("{contents: read, pull-requests: read, id-token: write}")
+            .unwrap()
+    );
+    for job in [crates, &jobs["npm"]] {
+        let steps = job["steps"].as_sequence().unwrap();
+        assert!(
+            steps
+                .iter()
+                .any(|step| step["with"]["name"] == "release-cli"
+                    && step["with"]["path"] == "target/release")
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|step| step["run"] == "chmod +x target/release/bumpthis")
+        );
+    }
+    fn action<'a>(job: &'a Value, prefix: &str) -> &'a Value {
+        job["steps"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|step| step["uses"].as_str().is_some_and(|s| s.starts_with(prefix)))
+            .unwrap()
+    }
+    let cosign = "sigstore/cosign-installer@";
+    assert_eq!(
+        action(crates, cosign)["uses"],
+        action(publish, cosign)["uses"]
+    );
+    let forge = action(publish, "./");
+    let registry = action(crates, "./");
+    assert_eq!(registry["env"]["GITHUB_TOKEN"], "${{ github.token }}");
+    for key in [
+        "BUMPTHIS_BUILDER_ID",
+        "BUMPTHIS_SIGSTORE_IDENTITY",
+        "BUMPTHIS_SIGSTORE_ISSUER",
+    ] {
+        assert!(forge["env"][key].is_string());
+        assert_eq!(registry["env"][key], forge["env"][key]);
+    }
+    let command = forge["with"]["command"]
+        .as_str()
+        .unwrap()
+        .strip_suffix(" --defer-packages --write --json")
+        .unwrap();
+    assert_eq!(
+        registry["with"]["command"],
+        format!("{command} --packages-only crates-io --write")
+    );
+    assert_eq!(registry["with"]["binary-path"], "target/release/bumpthis");
+}
+
+#[test]
+fn npm_self_release_verifies_each_upload_before_publishing_the_launcher() {
+    let repo = Repo::new();
+    let packages = repo.0.join("packages");
+    fs::create_dir(&packages).unwrap();
+    fs::create_dir_all(repo.0.join("target/release")).unwrap();
+    support::executable::write(
+        &repo.0.join("target/release/bumpthis"),
+        r#"#!/bin/bash
+echo "$*" >> calls
+touch "$3.sent"
+"#,
+    );
+    support::executable::write(
+        &repo.0.join("curl"),
+        r#"#!/bin/bash
+name=${!#}
+name=${name##*/}
+if [[ -f $name.tgz.sent ]]; then
+  cat <<JSON
+{"name":"$name","versions":{"1.0.0":{"dist":{"integrity":"${CHECKSUM-ok}"}}},"dist-tags":{"latest":"1.0.0"}}
+JSON
+else
+  printf '{"name":"%s","versions":{}}\n' "$name"
+fi
+"#,
+    );
+    let mut expected = String::new();
+    for suffix in [
+        "-linux-x64",
+        "-linux-arm64",
+        "-darwin-x64",
+        "-darwin-arm64",
+        "-win32-x64",
+        "",
+    ] {
+        let name = format!("bumpthis{suffix}");
+        let manifest = serde_json::json!([{
+            "name": name,
+            "version": "1.0.0",
+            "filename": format!("{name}.tgz"),
+            "integrity": "ok",
+        }]);
+        fs::write(packages.join(format!("{name}.json")), manifest.to_string()).unwrap();
+        expected.push_str(&format!(
+            "publish npm ./{name}.tgz --tag latest --provenance --write\n"
+        ));
+    }
+    let mut script = Command::new("bash");
+    script
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../npm/publish.sh"))
+        .arg(&packages)
+        .env("GITHUB_WORKSPACE", &repo.0)
+        .env("PATH", format!("{}:/usr/bin:/bin", repo.0.display()));
+    let failed = script.env("CHECKSUM", "wrong").output().unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("integrity mismatch"));
+    let calls = packages.join("calls");
+    assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    let retry = script.env_remove("CHECKSUM").output().unwrap();
+    assert!(retry.status.success(), "{retry:?}");
+    assert_eq!(fs::read_to_string(calls).unwrap(), expected);
+}
+
+#[test]
 fn only_the_publishing_token_of_this_repository_writes_issues() {
     let workflow: yaml_serde::Value =
         yaml_serde::from_str(include_str!("../../../.github/workflows/release.yml")).unwrap();
