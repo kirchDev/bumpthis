@@ -5,8 +5,10 @@ use crate::{
     repo_api::PullResponse,
 };
 
+use bumpthis_core::StableVersion;
 use serde::Deserialize;
 use serde_json::json;
+use std::cell::OnceCell;
 
 #[cfg(test)]
 mod tests;
@@ -28,6 +30,8 @@ pub struct Gitea {
     api: Rest,
     repository: Repository,
     user_endpoint: String,
+    version_endpoint: String,
+    supports_make_latest: OnceCell<bool>,
 }
 
 impl Gitea {
@@ -46,6 +50,8 @@ impl Gitea {
         let base = validated_base(api_base.unwrap_or(&default), &repository.host, None)?;
         Ok(Self {
             user_endpoint: format!("{base}/user"),
+            version_endpoint: format!("{base}/version"),
+            supports_make_latest: OnceCell::new(),
             api: Rest::new(
                 format!("{base}/repos/{}", repository.project),
                 token.0,
@@ -53,6 +59,29 @@ impl Gitea {
                 "token",
             ),
             repository,
+        })
+    }
+
+    fn supports_make_latest(&self) -> bool {
+        #[derive(Deserialize)]
+        struct ServerVersion {
+            version: String,
+        }
+
+        *self.supports_make_latest.get_or_init(|| {
+            if self.repository.host() == "codeberg.org" {
+                return false;
+            }
+            let Ok(ServerVersion { version }) =
+                self.api.request_url("GET", &self.version_endpoint, None)
+            else {
+                // An unavailable version endpoint must not block publication.
+                return false;
+            };
+            // Forgejo reports its own version with +gitea- compatibility metadata.
+            let minimum = StableVersion::parse("29.0.0").unwrap();
+            !version.contains("+gitea-")
+                && StableVersion::parse(&version).is_some_and(|v| v.precedence(&minimum).is_ge())
         })
     }
 }
@@ -346,22 +375,20 @@ impl crate::ReleasePulls for Gitea {
 }
 
 impl crate::publication::Publisher for Gitea {
+    fn make_latest(&self, requested: Option<bool>, prerelease: bool) -> Option<bool> {
+        let latest = requested?;
+        self.supports_make_latest().then_some(latest && !prerelease)
+    }
+
     fn create_release(
         &self,
         tag: &Tag,
         target: &ObjectId,
-        text: crate::ReleaseText<'_>,
+        mut text: crate::ReleaseText<'_>,
         prerelease: bool,
     ) -> Result<Release, Error> {
-        self.api.create_release(
-            tag,
-            target,
-            crate::ReleaseText {
-                latest: None,
-                ..text
-            },
-            prerelease,
-        )
+        text.latest = self.make_latest(text.latest, prerelease);
+        self.api.create_release(tag, target, text, prerelease)
     }
     fn published_record(
         &self,

@@ -53,7 +53,7 @@ impl MergedPull {
 pub struct ReleaseText<'a> {
     pub title: &'a str,
     pub body: &'a str,
-    /// GitHub's "Latest" label. None leaves the choice to the forge.
+    /// The "Latest" label on GitHub and Gitea 29 or later. None leaves the choice to the forge.
     pub latest: Option<bool>,
 }
 
@@ -77,6 +77,11 @@ pub(super) fn compare_path(from: &Tag, to: &Tag) -> String {
 pub(super) trait Publisher: Forge {
     fn require_tagged_release(&self) -> Result<(), Error> {
         self.require(&[Capability::ReleaseLookup, Capability::ReleaseCreate])
+    }
+
+    /// Select the make_latest value for the GitHub-compatible release endpoints.
+    fn make_latest(&self, requested: Option<bool>, _prerelease: bool) -> Option<bool> {
+        requested
     }
 
     fn published_record(

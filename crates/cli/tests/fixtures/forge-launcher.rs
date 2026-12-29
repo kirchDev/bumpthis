@@ -13,7 +13,13 @@ fn git(script: &Path) -> Command {
         .to_str()
         .unwrap()
         .replace(std::path::MAIN_SEPARATOR, "/");
-    for host in ["github.com", "bitbucket.org", "gitlab.com", "codeberg.org"] {
+    for host in [
+        "github.com",
+        "bitbucket.org",
+        "gitlab.com",
+        "codeberg.org",
+        "gitea.test",
+    ] {
         cmd.arg("-c").arg(format!(
             "url.{remote}.insteadOf=https://{host}/org/repo.git"
         ));

@@ -41,6 +41,7 @@ fn selects_each_v1_api_on_the_credentials_host() {
 struct Exchange(&'static str, &'static str, Option<Value>, u16, Value);
 struct Server(RefCell<VecDeque<Exchange>>);
 const ENDPOINT: &str = "https://forge.test/prefix/api/v1/repos/org/repo";
+const VERSION_URL: &str = "https://forge.test/prefix/api/v1/version";
 const SHA: &str = "0123456789012345678901234567890123456789";
 
 impl Http for Server {
@@ -53,7 +54,12 @@ impl Http for Server {
     ) -> Result<(u16, Vec<u8>), Error> {
         let Exchange(verb, path, payload, status, response) =
             self.0.borrow_mut().pop_front().expect("unexpected request");
-        assert_eq!((method, url), (verb, format!("{ENDPOINT}{path}").as_str()));
+        let expected = if path.starts_with("https://") {
+            path.to_owned()
+        } else {
+            format!("{ENDPOINT}{path}")
+        };
+        assert_eq!((method, url), (verb, expected.as_str()));
         assert_eq!(token.secret, "test-token");
         assert_eq!(body, payload.as_ref());
         Ok((status, serde_json::to_vec(&response).unwrap()))
@@ -407,6 +413,106 @@ fn publishes_the_annotated_tag_before_the_gitea_release() {
         get("/tags/lib-v1.2.0", 200, found),
     ]);
     forge.publish_release(&tag, &target, "saved notes").unwrap();
+}
+
+#[test]
+fn only_supported_gitea_releases_set_latest() {
+    use crate::{ReleaseText, publication::Publisher};
+    let tag = Tag::new("v1.0.0").unwrap();
+    let target = ObjectId::new(SHA).unwrap();
+    let record = json!({"id":12,"tag_name":tag.as_str(),"name":"v1","body":"notes"});
+    for (status, version, latest, prerelease, expected) in [
+        (200, "29.0.0", true, false, Some("true")),
+        (200, "29.0.1", false, false, Some("false")),
+        (200, "30.0.0", true, true, Some("false")),
+        (200, "28.0.0", true, false, None),
+        (200, "1.26.0", false, false, None),
+        (200, "17.0.5+gitea-1.22.0", true, false, None),
+        (200, "30.0.0+gitea-1.22.0", true, false, None),
+        (200, "29.0.0-rc.1", true, false, None),
+        (200, "29.invalid", true, false, None),
+        (404, "29.0.0", true, false, None),
+        (503, "29.0.0", false, false, None),
+    ] {
+        let mut payload = json!({
+            "tag_name": tag.as_str(), "target_commitish": SHA, "name": "v1", "body": "notes"
+        });
+        if prerelease {
+            payload["prerelease"] = json!(true);
+        }
+        if let Some(value) = expected {
+            payload["make_latest"] = json!(value);
+        }
+        let forge = server(vec![
+            get(VERSION_URL, status, json!({"version":version})),
+            Exchange("POST", "/releases", Some(payload), 201, record.clone()),
+        ]);
+        let text = ReleaseText {
+            title: "v1",
+            body: "notes",
+            latest: Some(latest),
+        };
+        forge
+            .create_release(&tag, &target, text, prerelease)
+            .unwrap();
+        // All components use the same decision, even if the lookup failed.
+        assert_eq!(forge.make_latest(Some(true), false), expected.map(|_| true));
+    }
+}
+
+#[test]
+fn latest_is_applied_only_when_publishing_a_draft() {
+    use crate::ReleasePulls;
+    let tag = Tag::new("v1.0.0").unwrap();
+    let target = ObjectId::new(SHA).unwrap();
+    for (keep, latest, prerelease, version, expected) in [
+        (true, Some(true), false, None, None),
+        (false, None, false, None, None),
+        (false, Some(true), false, Some("29.0.0"), Some("true")),
+        (false, Some(true), true, Some("29.0.0"), Some("false")),
+        (false, Some(false), false, Some("29.0.0"), Some("false")),
+        (false, Some(true), false, Some("28.0.0"), None),
+    ] {
+        let draft = json!({
+            "id":12, "tag_name":tag.as_str(), "target_commitish":SHA, "name":"v1", "body":"notes",
+            "draft":true, "prerelease":prerelease
+        });
+        let mut steps = vec![
+            get(
+                "/tags/v1.0.0",
+                200,
+                json!({"name":tag.as_str(),"commit":{"sha":SHA}}),
+            ),
+            get("/releases/12", 200, draft.clone()),
+        ];
+        if let Some(version) = version {
+            steps.push(get(VERSION_URL, 200, json!({"version":version})));
+        }
+        if !keep {
+            let mut payload = json!({"draft":false});
+            if let Some(value) = expected {
+                payload["make_latest"] = json!(value);
+            }
+            let mut published = draft.clone();
+            published["draft"] = json!(false);
+            steps.push(Exchange(
+                "PATCH",
+                "/releases/12",
+                Some(payload),
+                200,
+                published.clone(),
+            ));
+            steps.push(get("/releases/12", 200, published));
+        }
+        let forge = server(steps);
+        let release = serde_json::from_value(draft).unwrap();
+        let result = forge
+            .drafts()
+            .unwrap()
+            .finish_with_visibility(&release, &tag, &target, keep, latest)
+            .unwrap();
+        assert_eq!(result.draft, keep);
+    }
 }
 
 #[test]

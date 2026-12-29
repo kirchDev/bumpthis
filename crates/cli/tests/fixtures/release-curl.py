@@ -140,8 +140,9 @@ if url.startswith("https://api.bitbucket.org/"):
     }
     print(json.dumps({"values":[cloud_pr]} if associated else cloud_pr), end="\n200")
     sys.exit(0)
-gitea = url.startswith("https://codeberg.org/")
-gitea_download = "https://codeberg.org/org/repo/releases/download/lib@0.1.0/"
+gitea_host = urlsplit(url).netloc
+gitea = gitea_host in ("codeberg.org", "gitea.test")
+gitea_download = f"https://{gitea_host}/org/repo/releases/download/lib@0.1.0/"
 if gitea and "--form" in sys.argv:
     attachment = sys.argv[sys.argv.index("--form") + 1]
     src = Path(attachment.removeprefix('attachment=@"').removesuffix('"'))
@@ -151,8 +152,14 @@ if gitea and "--form" in sys.argv:
         assert not (root / "gitea-11").exists()
         (root / "gitea-11").write_bytes(b"winning build")
     assert not (root / f"gitea-{created}").exists()
-    (root / f"gitea-{created}").write_bytes(src.read_bytes())
-    print(json.dumps({"id": created, "name": name}), end="")
+    data = src.read_bytes()
+    (root / f"gitea-{created}").write_bytes(data)
+    asset = {"id": created, "name": name}
+    if gitea_host == "gitea.test":
+        import hashlib
+        asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+        (root / f"gitea-{created}.digest").write_text(asset["digest"])
+    print(json.dumps(asset), end="")
     print("201", end="")
     sys.exit(0)
 if gitea and "--output" in sys.argv:
@@ -243,12 +250,27 @@ def respond(value, status=200):
     sys.exit(0)
 
 if gitea:
-    path = unquote(url.removeprefix("https://codeberg.org/api/v1/repos/org/repo"))
+    base = f"https://{gitea_host}/api/v1"
+    path = unquote(url.removeprefix(f"{base}/repos/org/repo"))
     if not path:
-        respond({"clone_url": "https://codeberg.org/org/repo.git", "archived": False,
-                 "mirror": False, "permissions": {"push": True}, "has_pull_requests": True, "has_releases": True})
-    if url == "https://codeberg.org/api/v1/user":
+        assert method == "GET"
+        project = {"clone_url": f"https://{gitea_host}/org/repo.git", "archived": False,
+                   "mirror": False, "permissions": {"push": True}, "has_pull_requests": True, "has_releases": True}
+        if gitea_host == "gitea.test":
+            project["immutable_releases"] = True
+        respond(project)
+    if url == f"{base}/user":
         respond({"login": "fixture"})
+    if url == f"{base}/version":
+        assert method == "GET" and gitea_host == "gitea.test"
+        with (root / "version-requests").open("a") as log:
+            print("GET", file=log)
+        respond({"version": "29.0.0"})
+    if payload.get("draft") or gitea_host == "codeberg.org":
+        assert "make_latest" not in payload
+    if gitea_host == "gitea.test" and path.startswith("/releases") and method in ("POST", "PATCH"):
+        assert "immutable" not in payload
+        payload["immutable"] = not payload.get("draft", False)
     if path == "/tags" and method == "POST":
         git("update-ref", "refs/tags/" + payload["tag_name"], payload["target"], "0" * 40)
         respond({}, 201)
@@ -266,9 +288,15 @@ if gitea:
             (root / "gitea-22").unlink()
             respond({}, 204)
         assert path.endswith("/assets")  # both providers return the entire list
-        respond([{"id": i, "name": name, "browser_download_url": gitea_download + name}
-                 for i, name in [(7, "manual.txt"), (22, "tool.bin"), (11, "tool.bin")]
-                 if (root / f"gitea-{i}").exists()])
+        assets = []
+        for i, name in [(7, "manual.txt"), (22, "tool.bin"), (11, "tool.bin")]:
+            if (root / f"gitea-{i}").exists():
+                asset = {"id": i, "name": name, "browser_download_url": gitea_download + name}
+                digest = root / f"gitea-{i}.digest"
+                if digest.exists():
+                    asset["digest"] = digest.read_text()
+                assets.append(asset)
+        respond(assets)
 
 if url.startswith("https://gitlab.com/"):
     path = unquote(url.removeprefix("https://gitlab.com/api/v4/projects/org%2Frepo"))

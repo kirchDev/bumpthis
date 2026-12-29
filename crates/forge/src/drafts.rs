@@ -40,6 +40,7 @@ struct Asset {
     id: u64,
     name: String,
     browser_download_url: Option<String>,
+    digest: Option<String>,
     state: Option<String>,
     size: Option<u64>,
 }
@@ -234,6 +235,19 @@ impl<'a> Drafts<'a> {
             Provider::Gitea => asset.gitea_download_url(self.repo)?,
         };
         crate::transfer::file(self.api, self.provider.into(), &url, dest, false)?;
+        // Gitea 29 omits the digest for attachments stored before the upgrade.
+        if self.provider == Provider::Gitea
+            && let Some(digest) = asset.digest
+        {
+            let expected = digest.strip_prefix("sha256:").ok_or(Error::Invalid(
+                "Expected a SHA-256 digest for the Gitea attachment",
+            ))?;
+            if !expected.eq_ignore_ascii_case(&crate::artifact_sha256(dest)?) {
+                return Err(Error::Invalid(
+                    "Downloaded Gitea attachment does not match its SHA-256 digest",
+                ));
+            }
+        }
         Ok(true)
     }
 
@@ -384,7 +398,7 @@ impl<'a> Drafts<'a> {
                 });
             }
             let mut payload = json!({"draft":false});
-            if let Some(latest) = latest.filter(|_| self.provider == Provider::GitHub) {
+            if let Some(latest) = self.forge.make_latest(latest, current.prerelease) {
                 payload["make_latest"] = latest.to_string().into();
             }
             let patched = self.api.request::<Value>("PATCH", &path, Some(&payload));

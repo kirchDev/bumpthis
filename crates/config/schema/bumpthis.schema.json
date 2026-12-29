@@ -944,7 +944,7 @@
       "type": "array"
     },
     "latest-release": {
-      "description": "Component whose GitHub releases receive the Latest label.",
+      "description": "Component whose highest stable release gets the Latest label on GitHub and Gitea 29 or later.",
       "type": ["string", "null"]
     },
     "linked-groups": {

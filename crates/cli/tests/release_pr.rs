@@ -3921,11 +3921,96 @@ echo again >> '{0}'
         );
     }
 
+    const GITEA_29: &[&str] = &["--forge", "gitea", "--host", "gitea.test"];
+
+    #[test]
+    fn gitea_29_selects_latest_across_direct_and_staged_releases() {
+        for (newer, expected) in [(false, "true"), (true, "false")] {
+            let (repo, path, pull) = merged_packages(
+                MergeMethod::Squash,
+                "latest-release = 'lib'\nattachments.lib = ['manual.txt']\ncomponents.lib.tag-template = '{component}@{version}'",
+            );
+            if newer {
+                let commit = pull["merge_commit_sha"].as_str().unwrap();
+                repo.git(&["switch", "-c", "next", &format!("{commit}^")]);
+                repo.commit("feat: next line");
+                repo.git(&["tag", "lib@0.10.0"]);
+                repo.git(&["switch", "main"]);
+            }
+            let inputs = repo.0.join("artifacts");
+            fs::create_dir(&inputs).unwrap();
+            fs::write(inputs.join("manual.txt"), "usage").unwrap();
+            for _ in 0..2 {
+                let out = publish_with(&repo, &path, "17", GITEA_29);
+                assert!(out.status.success(), "{out:?}");
+            }
+            // Both publish paths share the version lookup. Replay only verifies the records.
+            let lookups = fs::read_to_string(repo.0.join("version-requests")).unwrap();
+            assert_eq!(lookups.lines().count(), 1);
+            for (tag, latest) in [("v0.1.0", "false"), ("lib@0.1.0", expected)] {
+                let record = fs::read(repo.0.join(format!("release-{tag}"))).unwrap();
+                let record: Value = serde_json::from_slice(&record).unwrap();
+                assert_eq!(record["make_latest"], latest, "{tag}");
+                assert_eq!(record["immutable"], true, "{tag}");
+            }
+        }
+    }
+
+    #[test]
+    fn gitea_29_checks_attachment_digests_even_without_local_inputs() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "attachments.lib = ['manual.txt']\ncomponents.lib.tag-template = '{component}@{version}'",
+        );
+        let inputs = repo.0.join("artifacts");
+        fs::create_dir(&inputs).unwrap();
+        let manual = inputs.join("manual.txt");
+        fs::write(&manual, "usage").unwrap();
+        let publish = || publish_with(&repo, &path, "17", GITEA_29);
+        let out = publish();
+        assert!(out.status.success(), "{out:?}");
+        assert!(!repo.0.join("version-requests").exists());
+        fs::remove_file(&manual).unwrap();
+        let verify = || {
+            publish_command(&repo, &path, "17", GITEA_29)
+                .args(["--packages-only", "npm"])
+                .output()
+                .unwrap()
+        };
+        let stored = repo.0.join("gitea-7");
+        let digest = repo.0.join("gitea-7.digest");
+        let verified = verify();
+        assert!(verified.status.success(), "{verified:?}");
+        fs::write(&stored, "corrupt download").unwrap();
+        let failed = verify();
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains("does not match its SHA-256 digest"),
+            "{failed:?}"
+        );
+        fs::write(&stored, "usage").unwrap();
+        for invalid in ["", "sha256:abc", "sha512:abc"] {
+            fs::write(&digest, invalid).unwrap();
+            let failed = verify();
+            assert!(!failed.status.success(), "{invalid}: {failed:?}");
+            assert!(String::from_utf8_lossy(&failed.stderr).contains("SHA-256"));
+        }
+        // Attachments uploaded before the upgrade have no stored digest.
+        fs::remove_file(digest).unwrap();
+        assert!(verify().status.success());
+
+        // A retry never tries to replace a missing asset on the locked release.
+        fs::write(manual, "usage").unwrap();
+        fs::remove_file(&stored).unwrap();
+        let failed = publish();
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("published release"));
+        assert!(!stored.exists());
+    }
+
     #[test]
     fn gitea_upload_removes_its_racing_copy_and_reads_the_winning_bytes() {
         let (repo, path, _) = merged_packages(
             MergeMethod::Squash,
-            "attachments.lib = ['manual.txt', 'tool.bin']\ncomponents.lib.tag-template = '{component}@{version}'",
+            "latest-release = 'lib'\nattachments.lib = ['manual.txt', 'tool.bin']\ncomponents.lib.tag-template = '{component}@{version}'",
         );
         let inputs = repo.0.join("artifacts");
         fs::create_dir(&inputs).unwrap();
@@ -3945,6 +4030,8 @@ echo again >> '{0}'
         let record: Value =
             serde_json::from_slice(&fs::read(repo.0.join("release-lib@0.1.0")).unwrap()).unwrap();
         assert_eq!(record["draft"], false);
+        assert!(record.get("make_latest").is_none());
+        assert!(!repo.0.join("version-requests").exists());
     }
 
     fn gitlab_token(repo: &Repo, extra: &[&str]) {
