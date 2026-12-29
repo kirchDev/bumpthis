@@ -1,6 +1,6 @@
 [package]
 name = "bumpthis-mcp"
-version = "0.8.0"
+version = "0.14.0"
 description = "MCP server exposing bumpthis to agents."
 license = "MIT"
 publish = ["crates-io"]

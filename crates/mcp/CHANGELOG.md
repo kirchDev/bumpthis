@@ -1,3 +1,9 @@
+# 0.14.0 (2026-12-29)
+
+## Features
+
+- support current forge, registry and MCP APIs (#349, [bcca661](https://github.com/kirchdev/bumpthis/commit/bcca6616587a2ebdf9047d87450f9813c3773332))
+
 # 0.8.0 (2026-12-17)
 
 ## Dependencies

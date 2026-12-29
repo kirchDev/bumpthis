@@ -1,3 +1,10 @@
+# 0.14.0 (2026-12-29)
+
+## Features
+
+- support current forge, registry and MCP APIs (#349, [bcca661](https://github.com/kirchdev/bumpthis/commit/bcca6616587a2ebdf9047d87450f9813c3773332))
+- **cli:** fast-forward integration branches after stable releases (#351, [a2484d1](https://github.com/kirchdev/bumpthis/commit/a2484d179752f176a68fdac848a9640e9e51076a))
+
 # 0.12.0 (2026-12-23)
 
 ## Bug fixes
