@@ -72,7 +72,7 @@ for manifest in bumpthis-{linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x6
       fi
     fi
     publish_status=0
-    npm publish "./$tarball" --registry="$registry" --access public --ignore-scripts --tag "$tag" || publish_status=$?
+    "$GITHUB_WORKSPACE/target/release/bumpthis" publish npm "./$tarball" --tag "$tag" --provenance --write || publish_status=$?
     record=$(packument)
     actual=$(integrity <<< "$record")
     if [[ "$actual" == missing ]]; then
