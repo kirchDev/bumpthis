@@ -667,3 +667,26 @@ fn preview_names_the_install_command_for_a_missing_base_plugin() {
         "{summary}"
     );
 }
+
+#[test]
+fn crate_publication_is_opt_in_and_isolated_from_the_release_app() {
+    let workflow: yaml_serde::Value = yaml_serde::from_str(include_str!(
+        "../../../.github/workflows/reusable-release.yml"
+    ))
+    .unwrap();
+    let inputs = &workflow["on"]["workflow_call"]["inputs"];
+    assert_eq!(inputs["publish-crate"]["default"].as_str(), Some(""));
+    let job = &workflow["jobs"]["crates-io"];
+    assert_eq!(job["environment"].as_str(), Some("crates-io"));
+    assert_eq!(job["permissions"]["id-token"].as_str(), Some("write"));
+    assert_eq!(job["permissions"]["contents"].as_str(), Some("read"));
+    assert_eq!(
+        job["if"].as_str(),
+        Some("inputs.publish-crate != '' && needs.release.outputs.release-created == 'true'")
+    );
+    assert!(
+        !yaml_serde::to_string(job)
+            .unwrap()
+            .contains("RELEASE_APP_PRIVATE_KEY")
+    );
+}
