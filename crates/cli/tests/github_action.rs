@@ -95,6 +95,7 @@ fn reusable_release_requests_issue_access_only_to_publish_for_a_caller_that_opts
     let [(_, token)] = tokens.as_slice() else {
         panic!("{tokens:?}")
     };
+    assert_eq!(token["permission-contents"], "write");
     assert_eq!(
         token["permission-issues"].as_str(),
         Some(
@@ -117,9 +118,25 @@ fn self_release_separates_deployments_and_trusted_publishers() {
     let jobs = &release["jobs"];
     let publish = &jobs["publish"];
     let crates = &jobs["crates-io"];
+    let final_job = &jobs["integration-branches"];
+    assert_eq!(
+        final_job["needs"],
+        yaml_serde::from_str::<Value>("[identify, cli, publish, crates-io, npm]").unwrap()
+    );
+    let condition = final_job["if"].as_str().unwrap();
+    for guard in [
+        "!cancelled()",
+        "needs.publish.result == 'success'",
+        "needs.crates-io.result == 'success'",
+        "needs.npm.result == 'success'",
+        "needs.npm.result == 'skipped' && needs.publish.outputs.cli-version == ''",
+    ] {
+        assert!(condition.contains(guard), "{condition}");
+    }
     for (job, name) in [
         (&jobs["prepare"], "release"),
         (publish, "release"),
+        (final_job, "release"),
         (&image["jobs"]["latest"], "ghcr"),
     ] {
         assert_eq!(job["environment"]["name"].as_str(), Some(name));
@@ -146,7 +163,7 @@ fn self_release_separates_deployments_and_trusted_publishers() {
         yaml_serde::from_str::<Value>("{contents: read, pull-requests: read, id-token: write}")
             .unwrap()
     );
-    for job in [crates, &jobs["npm"]] {
+    for job in [crates, &jobs["npm"], final_job] {
         let steps = job["steps"].as_sequence().unwrap();
         assert!(
             steps
@@ -175,6 +192,15 @@ fn self_release_separates_deployments_and_trusted_publishers() {
     );
     let forge = action(publish, "./");
     let registry = action(crates, "./");
+    let finalize = action(final_job, "./");
+    assert_eq!(
+        finalize["env"]["GITHUB_TOKEN"],
+        "${{ steps.app.outputs.token }}"
+    );
+    assert_eq!(
+        action(final_job, cosign)["uses"],
+        action(publish, cosign)["uses"]
+    );
     assert_eq!(registry["env"]["GITHUB_TOKEN"], "${{ github.token }}");
     for key in [
         "BUMPTHIS_BUILDER_ID",
@@ -183,6 +209,7 @@ fn self_release_separates_deployments_and_trusted_publishers() {
     ] {
         assert!(forge["env"][key].is_string());
         assert_eq!(registry["env"][key], forge["env"][key]);
+        assert_eq!(finalize["env"][key], forge["env"][key]);
     }
     let command = forge["with"]["command"]
         .as_str()
@@ -194,6 +221,11 @@ fn self_release_separates_deployments_and_trusted_publishers() {
         format!("{command} --packages-only crates-io --write")
     );
     assert_eq!(registry["with"]["binary-path"], "target/release/bumpthis");
+    assert_eq!(
+        finalize["with"]["command"],
+        format!("{command} --integration-branches-only --write")
+    );
+    assert_eq!(finalize["with"]["binary-path"], "target/release/bumpthis");
 }
 
 #[test]
@@ -308,6 +340,7 @@ fn only_the_publishing_token_of_this_repository_writes_issues() {
             ("prepare".to_owned(), write, write, None),
             ("publish".to_owned(), write, Some("read"), write),
             ("homebrew".to_owned(), write, None, None),
+            ("integration-branches".to_owned(), write, Some("read"), None),
         ]
     );
 }
