@@ -52,7 +52,7 @@ jobs:
           exit 1
         shell: bash
 
-  # Compile without credentials. Only prepare, publish and homebrew need the Release App key.
+  # Compile without credentials.
   cli:
     needs: identify
     runs-on: ubuntu-latest
@@ -304,3 +304,45 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  integration-branches:
+    needs: [identify, cli, publish, crates-io, npm]
+    if: >-
+      ${{ !cancelled() &&
+      needs.publish.result == 'success' &&
+      needs.crates-io.result == 'success' &&
+      (needs.npm.result == 'success' ||
+       (needs.npm.result == 'skipped' && needs.publish.outputs.cli-version == '')) }}
+    environment:
+      name: release
+      deployment: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-cli
+          path: target/release
+      - run: chmod +x target/release/bumpthis
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Mint a Release App token for this repository
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23li3hNqtsZ8fDlwqH
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+      - uses: ./
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+          BUMPTHIS_BUILDER_ID: ${{ github.server_url }}/${{ github.workflow_ref }}
+          BUMPTHIS_SIGSTORE_IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+          BUMPTHIS_SIGSTORE_ISSUER: https://token.actions.githubusercontent.com
+        with:
+          binary-path: target/release/bumpthis
+          command: release --github-app-signing 287319172+kirchdev-release --project ${{ github.repository }} --target main --pr ${{ needs.identify.outputs.pr }} --integration-branches-only --write

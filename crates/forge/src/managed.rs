@@ -12,6 +12,8 @@ use std::{
 
 mod direct;
 pub use direct::PendingDirect;
+mod integration;
+pub use integration::IntegrationUpdate;
 mod preview;
 pub use preview::PreviewCheckout;
 mod signed;

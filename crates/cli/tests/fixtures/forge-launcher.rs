@@ -33,20 +33,35 @@ fn git(script: &Path) -> Command {
             .unwrap();
         writeln!(log, "fetch").unwrap();
     }
+    let run = |args: &[&str]| {
+        assert!(
+            Command::new(real_git)
+                .current_dir(root)
+                .env("PATH", &path)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    if args.iter().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == "refs/heads/dev" || arg.ends_with(":refs/heads/dev")
+    }) {
+        let operation = if args.iter().any(|arg| arg == "push") {
+            if let Ok(tip) = fs::read_to_string(root.join("race-dev")) {
+                fs::remove_file(root.join("race-dev")).unwrap();
+                run(&["update-ref", "refs/heads/dev", &tip]);
+            }
+            "push"
+        } else {
+            "read"
+        };
+        fs::write(root.join(format!("dev-{operation}")), "").unwrap();
+    }
     let racing = root.join("racing-head");
     if args.iter().any(|arg| arg == "push") && racing.is_file() {
         let head = fs::read_to_string(&racing).unwrap();
-        let run = |args: &[&str]| {
-            assert!(
-                Command::new(real_git)
-                    .current_dir(root)
-                    .env("PATH", &path)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        };
         run(&["update-ref", "refs/heads/bumpthis/release/main", &head]);
         fs::rename(racing, root.join("raced")).unwrap();
         run(&[

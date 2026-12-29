@@ -1,6 +1,7 @@
 mod closing;
 mod comments;
 pub(crate) mod direct;
+mod integration;
 mod notifications;
 mod preview;
 pub(crate) use preview::preview;
@@ -45,7 +46,10 @@ pub struct Args {
     /// Verify the published release and upload packages only to this registry.
     #[arg(long, value_enum, conflicts_with_all = ["resend", "github_release_only"])]
     packages_only: Option<registry::Target>,
-    /// Allow annotated tag and forge release creation.
+    /// Verify the public releases and packages, then fast-forward integration branches only.
+    #[arg(long, conflicts_with_all = ["packages_only", "defer_packages", "resend"])]
+    integration_branches_only: bool,
+    /// Allow publication or the requested integration branch updates.
     #[arg(long)]
     write: bool,
     /// Show the ordered plan without making changes.
@@ -223,9 +227,26 @@ impl Publication {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FastForward {
+    Disabled,
+    Maintenance,
+    Deferred,
+    Enabled,
+}
+
+/// Follow-up settings from the revision that governed the release.
+struct FollowUp {
+    comment: bool,
+    /// Unset closes issues where that is possible and stays silent elsewhere.
+    close: Option<bool>,
+    fast_forward: FastForward,
+    integration_branches: Vec<String>,
+}
+
 struct Publications {
     after_publication: Option<bumpthis_config::ReleaseCommand>,
-    follow_up: comments::Settings,
+    follow_up: FollowUp,
     verification: bumpthis_config::Verification,
     notifications: notifications::Targets,
     releases: Vec<Publication>,
@@ -242,6 +263,7 @@ fn release_versions(releases: &[Publication]) -> crate::release_commands::Versio
 fn publications(
     client: &dyn ReleasePulls,
     snapshot: &IntegratedRelease,
+    base: &Branch,
     github_release_only: bool,
 ) -> Result<Publications, Diagnostic> {
     let root = snapshot.path();
@@ -460,11 +482,19 @@ fn publications(
         &sources,
         release_versions(&releases),
     )?;
+    let fast_forward = if !config.fast_forward_integration_branches {
+        FastForward::Disabled
+    } else if config.branch_line(base.as_str())?.is_some() {
+        FastForward::Maintenance
+    } else {
+        FastForward::Enabled
+    };
     Ok(Publications {
         after_publication: config.release_commands.after_publication,
-        follow_up: comments::Settings {
+        follow_up: FollowUp {
             comment: config.release_comments,
             close: config.close_released_issues,
+            fast_forward,
             integration_branches: config.integration_branches,
         },
         verification: config.verification,
@@ -486,33 +516,37 @@ pub fn run(
             "Pass --write to publish the verified release.",
         ));
     }
-    let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
     let mut release = VerifiedRelease::load(
         client.as_ref(),
-        &base,
+        &args.connection,
         args.pr,
         args.promote,
         args.resend,
-        args.connection.github_release_only,
+        args.integration_branches_only,
         None,
     )?;
     release.select_packages(client.as_ref(), args.defer_packages, args.packages_only)?;
-    if let Some(target) = args.packages_only {
+    if args.integration_branches_only {
+        release.integration_only(client.as_ref(), None)?;
+    } else if args.packages_only.is_some() {
         release.verify_published(client.as_ref())?;
         release.packages.publish(&release.repo, true)?;
-        if json {
-            let mut data = release.result();
-            data["registry"] = serde_json::json!(target);
-            let document = crate::output::success_document("release", data);
-            if let Some(provider) = runner {
-                provider.release_result(&document)?;
-            }
-            println!("{document}");
-        }
-        return Ok(());
+    } else {
+        return publish(client.as_ref(), &release, json, runner);
     }
-    publish(client.as_ref(), &release, json, runner)
+    if json {
+        let mut data = release.result();
+        if let Some(target) = args.packages_only {
+            data["registry"] = serde_json::json!(target);
+        }
+        let document = crate::output::success_document("release", data);
+        if let Some(provider) = runner {
+            provider.release_result(&document)?;
+        }
+        println!("{document}");
+    }
+    Ok(())
 }
 
 fn publish(
@@ -536,10 +570,9 @@ fn publish(
             })?;
     }
     if release.resend.is_empty() {
-        release.run_after_publication(urls.len())?;
-        release.comment(client, &urls);
+        release.finish_publication(client, &urls)?;
     }
-    if release.number.is_none() {
+    if release.number.is_none() && !release.waiting_for_drafts(urls.len()) {
         client
             .git_remote()
             .map_err(forge_error)?
@@ -567,7 +600,7 @@ fn publish(
 
 pub(crate) struct VerifiedRelease {
     after_publication: Option<bumpthis_config::ReleaseCommand>,
-    follow_up: comments::Settings,
+    follow_up: FollowUp,
     number: Option<u64>,
     base: Branch,
     verification: bumpthis_config::Verification,
@@ -614,6 +647,9 @@ impl VerifiedRelease {
                 "Separate package jobs do not support Bitbucket Cloud or after-publication commands.",
             ));
         }
+        if defer && self.follow_up.fast_forward == FastForward::Enabled {
+            self.follow_up.fast_forward = FastForward::Deferred;
+        }
         self.packages.select(target)
     }
 
@@ -635,15 +671,18 @@ impl VerifiedRelease {
 
     pub fn load(
         client: &dyn ReleasePulls,
-        base: &Branch,
+        connection: &Connection,
         number: u64,
         promote: Option<u64>,
         resend: Vec<String>,
-        github_release_only: bool,
+        integration_branches_only: bool,
         mut preview: Option<&mut crate::dry_run::Plan>,
     ) -> Result<Self, Diagnostic> {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
-        let required: &[_] = if client.bitbucket_cloud().is_some() {
+        let base = &Branch::new(&connection.target).map_err(forge_error)?;
+        let required: &[_] = if integration_branches_only {
+            &[PullRequestMetadata]
+        } else if client.bitbucket_cloud().is_some() {
             &[PullRequestMetadata, Capability::TagCreate]
         } else if !resend.is_empty() || client.package_registry().is_some() {
             // GitLab checks writes after inspecting the actual publication. Registry-only
@@ -669,7 +708,7 @@ impl VerifiedRelease {
             pull.head,
             Some(number),
             resend,
-            github_release_only,
+            connection.github_release_only,
         )?;
         promotion::verify(
             client,
@@ -698,7 +737,7 @@ impl VerifiedRelease {
             releases,
             packages,
             notifications,
-        } = publications(client, &repo, github_release_only)?;
+        } = publications(client, &repo, base, github_release_only)?;
         Ok(Self {
             after_publication,
             follow_up,
@@ -723,8 +762,12 @@ impl VerifiedRelease {
             .filter(|_| self.resend.is_empty() && public_releases == self.releases.len())
     }
 
-    pub fn run_after_publication(&self, public_releases: usize) -> Result<(), Diagnostic> {
-        if let Some(command) = self.publication_command(public_releases) {
+    pub fn finish_publication(
+        &self,
+        client: &dyn ReleasePulls,
+        urls: &[Option<String>],
+    ) -> Result<(), Diagnostic> {
+        if let Some(command) = self.publication_command(urls.len()) {
             crate::release_commands::after_publication(
                 self.repo.path(),
                 self.repo.commit.as_str(),
@@ -732,6 +775,8 @@ impl VerifiedRelease {
                 &release_versions(&self.releases),
             )?;
         }
+        self.fast_forward(client, urls.len(), None);
+        self.comment(client, urls);
         Ok(())
     }
 
@@ -749,20 +794,23 @@ impl VerifiedRelease {
             && self.releases == other.releases
     }
 
-    /// The comments and closures due once every release is public and stable.
+    fn public_and_stable(&self, public_releases: usize) -> bool {
+        public_releases == self.releases.len()
+            && self
+                .releases
+                .iter()
+                .all(|p| p.section.version.candidate_base().is_none())
+    }
+
     fn follow_up(&self, client: &dyn ReleasePulls, public_releases: usize) -> comments::Tasks {
-        let stable = self
-            .releases
-            .iter()
-            .all(|p| p.section.version.candidate_base().is_none());
-        if public_releases == self.releases.len() && stable {
+        if self.public_and_stable(public_releases) {
             self.follow_up.tasks(client)
         } else {
             comments::Tasks::default()
         }
     }
 
-    pub fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
+    fn comment(&self, client: &dyn ReleasePulls, urls: &[Option<String>]) {
         let tasks = self.follow_up(client, urls.len());
         if let Some(reason) = tasks.closing_unavailable {
             eprintln!("Released issues stay open: {reason}.");

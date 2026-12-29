@@ -96,3 +96,13 @@ fn selects_one_normalized_repository_or_requires_an_override() {
         "ghe.example.com:8443/org/repo"
     );
 }
+
+#[test]
+fn integration_branches_have_one_identity_per_git_head() {
+    use bumpthis_forge::Branch;
+    let mut branches = std::collections::HashSet::new();
+    assert!(branches.insert(Branch::new("queue/dev").unwrap()));
+    assert!(!branches.insert(Branch::new("refs/heads/queue/dev").unwrap()));
+    assert!(branches.insert(Branch::new("queue/Dev").unwrap()));
+    assert!(Branch::new("refs/tags/queue/dev").is_err());
+}

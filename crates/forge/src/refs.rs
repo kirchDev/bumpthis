@@ -21,7 +21,7 @@ fn short_ref<'a>(value: &'a str, prefix: &str) -> Result<&'a str, Error> {
     Ok(name)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Branch(String);
 impl Branch {
     pub fn new(value: &str) -> Result<Self, Error> {
