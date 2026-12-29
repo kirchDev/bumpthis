@@ -23,6 +23,7 @@ env:
 
 jobs:
   version:
+    environment: ghcr
     if: inputs.cli-tag != ''
     concurrency: bumpthis-image-${{ inputs.cli-tag }}
     runs-on: ubuntu-latest
@@ -83,6 +84,9 @@ jobs:
           tags: ${{ env.IMAGE }}:${{ steps.version.outputs.tag }}
 
   latest:
+    environment:
+      name: ghcr
+      deployment: false
     needs: version
     if: needs.version.outputs.stable == 'true'
     concurrency: bumpthis-image-latest
