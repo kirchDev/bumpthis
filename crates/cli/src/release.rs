@@ -6,7 +6,7 @@ mod preview;
 pub(crate) use preview::preview;
 pub(crate) mod promotion;
 pub(crate) mod publish_preview;
-mod registry;
+pub(crate) mod registry;
 mod verification;
 
 use crate::{
@@ -39,6 +39,12 @@ pub struct Args {
     /// Resend notifications only to these configured targets. Repeat to select more.
     #[arg(long, value_name = "TARGET")]
     resend: Vec<String>,
+    /// Leave configured packages for separate registry jobs.
+    #[arg(long, conflicts_with_all = ["packages_only", "resend", "github_release_only"])]
+    defer_packages: bool,
+    /// Verify the published release and upload packages only to this registry.
+    #[arg(long, value_enum, conflicts_with_all = ["resend", "github_release_only"])]
+    packages_only: Option<registry::Target>,
     /// Allow annotated tag and forge release creation.
     #[arg(long)]
     write: bool,
@@ -482,7 +488,7 @@ pub fn run(
     }
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
-    let release = VerifiedRelease::load(
+    let mut release = VerifiedRelease::load(
         client.as_ref(),
         &base,
         args.pr,
@@ -491,6 +497,21 @@ pub fn run(
         args.connection.github_release_only,
         None,
     )?;
+    release.select_packages(client.as_ref(), args.defer_packages, args.packages_only)?;
+    if let Some(target) = args.packages_only {
+        release.verify_published(client.as_ref())?;
+        release.packages.publish(&release.repo, true)?;
+        if json {
+            let mut data = release.result();
+            data["registry"] = serde_json::json!(target);
+            let document = crate::output::success_document("release", data);
+            if let Some(provider) = runner {
+                provider.release_result(&document)?;
+            }
+            println!("{document}");
+        }
+        return Ok(());
+    }
     publish(client.as_ref(), &release, json, runner)
 }
 
@@ -525,30 +546,21 @@ fn publish(
             .finish_direct(&release.base, &release.repo)
             .map_err(forge_error)?;
     }
-    let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
-    let commit = release.repo.commit.as_str();
     if json {
-        let releases: Vec<_> = release.releases.iter().map(|p| serde_json::json!({
-            "component": p.name, "version": p.section.version.as_str(), "tag": p.tag.as_str()
-        })).collect();
-        let mut data = serde_json::json!({
-            "number": release.number, "commit": commit, "tags": tags, "releases": releases, "notifications": notifications,
-        });
-        let version_targets: Vec<_> = release
-            .releases
-            .iter()
-            .flat_map(|p| &p.version_targets)
-            .collect();
-        if !version_targets.is_empty() {
-            data["versionTargets"] = serde_json::json!(version_targets);
-        }
+        let mut data = release.result();
+        data["notifications"] = serde_json::json!(notifications);
         let document = crate::output::success_document("release", data);
         if let Some(provider) = runner {
             provider.release_result(&document)?;
         }
         println!("{document}");
     } else {
-        println!("Released {} at {commit}.", tags.join(", "));
+        let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
+        println!(
+            "Released {} at {}.",
+            tags.join(", "),
+            release.repo.commit.as_str()
+        );
     }
     Ok(())
 }
@@ -568,6 +580,59 @@ pub(crate) struct VerifiedRelease {
 }
 
 impl VerifiedRelease {
+    fn result(&self) -> serde_json::Value {
+        let tags: Vec<_> = self.tags().map(Tag::as_str).collect();
+        let commit = self.repo.commit.as_str();
+        let releases: Vec<_> = self.releases.iter().map(|p| serde_json::json!({
+            "component": p.name, "version": p.section.version.as_str(), "tag": p.tag.as_str()
+        })).collect();
+        let mut data = serde_json::json!({
+            "number": self.number, "commit": commit, "tags": tags, "releases": releases,
+        });
+        let version_targets: Vec<_> = self
+            .releases
+            .iter()
+            .flat_map(|p| &p.version_targets)
+            .collect();
+        if !version_targets.is_empty() {
+            data["versionTargets"] = serde_json::json!(version_targets);
+        }
+        data
+    }
+
+    fn select_packages(
+        &mut self,
+        client: &dyn ReleasePulls,
+        defer: bool,
+        target: Option<registry::Target>,
+    ) -> Result<(), Diagnostic> {
+        if !defer && target.is_none() {
+            return Ok(());
+        }
+        if client.bitbucket_cloud().is_some() || self.after_publication.is_some() {
+            return Err(invalid(
+                "Separate package jobs do not support Bitbucket Cloud or after-publication commands.",
+            ));
+        }
+        self.packages.select(target)
+    }
+
+    fn verify_published(&self, client: &dyn ReleasePulls) -> Result<(), Diagnostic> {
+        for item in &self.releases {
+            let record = verification::reconcile(
+                client,
+                &self.repo,
+                item,
+                &self.verification,
+                PublicationMode::VerifyOnly,
+            )?;
+            if record.draft {
+                return Err(invalid("Publish the draft before starting a registry job."));
+            }
+        }
+        Ok(())
+    }
+
     pub fn load(
         client: &dyn ReleasePulls,
         base: &Branch,

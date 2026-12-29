@@ -1,14 +1,8 @@
 use super::{Diagnostic, Package, Path};
-use std::process::Command;
+use crate::publish::cargo_command;
 
 fn validate(pkg: &Package) -> Result<(), Diagnostic> {
-    let name = &pkg.name;
-    if name.is_empty()
-        || name.starts_with('-')
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    {
+    if !crate::publish::valid_crate_name(&pkg.name) {
         return Err(pkg.error("Invalid crates.io package name."));
     }
     Ok(())
@@ -59,19 +53,8 @@ pub(super) fn publish(
     let version = pkg.version.as_str();
     validate(pkg)?;
     let cargo = |action: &str| {
-        let mut cmd = Command::new("cargo");
-        cmd.current_dir(dir)
-            .args([
-                action,
-                "--registry",
-                "crates-io",
-                "--package",
-                name,
-                "--manifest-path",
-                "Cargo.toml",
-                "--target-dir",
-            ])
-            .arg(artifacts);
+        let mut cmd = cargo_command(action, name, Path::new("Cargo.toml"));
+        cmd.current_dir(dir).arg("--target-dir").arg(artifacts);
         cmd
     };
     pkg.checked(cargo("package").arg("--no-verify"))?;

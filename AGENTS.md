@@ -45,4 +45,4 @@ bumpthis is a Rust CLI and MCP server that predicts and explains the next releas
 
 ## Agent setup
 
-- **`.tituskirch-skills.json` is changed through the `tituskirch-skills-config` skill.** The skills are installed with `pnpm dlx skills add TitusKirch/skills`, never vendored; `pnpm skills:update` refreshes the project-scoped ones.
+- Use `update-tituskirch-skills` to add repository preferences if needed. Install the skills with `pnpm dlx skills add TitusKirch/skills`. Run `pnpm skills:update` to refresh project-scoped skills.

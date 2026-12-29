@@ -18,6 +18,8 @@ mod output;
 mod plugin;
 mod pr_preview;
 mod prediction;
+mod publish;
+mod publish_npm;
 mod release;
 mod release_commands;
 mod release_pr;
@@ -68,6 +70,9 @@ enum Command {
     },
     /// Review pending releases and confirm the next release step interactively.
     Tui(tui::Args),
+    /// Publish a package from the current checkout.
+    #[command(subcommand)]
+    Publish(publish::Target),
     /// Publish snapshot or nightly packages from the checked-out source commit.
     PublishPreview(release::publish_preview::Args),
     /// Tag and publish the verified merge of a managed release pull request.
@@ -180,6 +185,10 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
         Some(Command::Changeset(args)) => match changeset::run(args, cli.json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => failure("changeset", err, cli.json),
+        },
+        Some(Command::Publish(target)) => match publish::run(target, cli.json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => failure("publish", err, cli.json),
         },
         Some(Command::PublishPreview(args)) => {
             match release::publish_preview::run(args, cli.json) {

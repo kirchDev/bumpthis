@@ -19,6 +19,13 @@ on:
 # it blocks it forever. `CI / Gate` is meant to be a required check, so this
 # workflow has to run on every pull request, including a README-only one.
 
+# A ready run supersedes the draft even on the same SHA. This group keeps
+# pushes independent. _ci-check and _ci-node v0.27.0 can still cancel older
+# cache jobs on the same branch through their own github.ref groups.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -66,6 +73,7 @@ jobs:
     needs: detect
     if: >-
       github.event_name == 'pull_request' &&
+      !github.event.pull_request.draft &&
       !cancelled() && (github.base_ref == 'main' ||
       needs.detect.result != 'success' || needs.detect.outputs.changes != '[]')
     cache-mode: read
@@ -105,7 +113,8 @@ jobs:
       coverage-artifact: ''
 
   gate:
-    name: CI / Gate
+    # A cancelled draft must never report under the ready run's required name.
+    name: ${{ github.event.pull_request.draft && 'Draft gate (skipped)' || 'CI / Gate' }}
     needs: [check, workspace, check-cache, workspace-cache]
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
