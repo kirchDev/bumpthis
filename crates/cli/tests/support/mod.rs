@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::Write,
     path::PathBuf,
     process::{Command, Output},
     sync::atomic::{AtomicUsize, Ordering},
@@ -29,7 +30,13 @@ impl Repo {
         args.extend_from_slice(options);
         repo.git(&args);
         // Git for Windows converts line endings by default, but the tests compare exact bytes.
-        repo.git(&["config", "core.autocrlf", "false"]);
+        // These small repositories never need automatic maintenance, so skip its process per commit.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(repo.0.join(".git/config"))
+            .unwrap()
+            .write_all(b"\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n")
+            .unwrap();
         repo
     }
 

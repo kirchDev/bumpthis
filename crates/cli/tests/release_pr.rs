@@ -3240,7 +3240,8 @@ echo again >> '{0}'
 
     #[test]
     fn registry_upload_requires_a_valid_reply_even_when_bytes_arrived() {
-        for mode in ["unknown", "malformed", "crash", "reported"] {
+        let modes = ["unknown", "malformed", "crash", "reported"];
+        in_two_chains(&modes, |&mode| {
             let (repo, path, _) = merged_packages_with(
                 MergeMethod::Squash,
                 &plugin_settings("lib='plugin:index'"),
@@ -3273,7 +3274,7 @@ echo again >> '{0}'
                     .count(),
                 1
             );
-        }
+        });
     }
 
     #[test]
@@ -4835,12 +4836,13 @@ Closes https://github.com/org/repo/issues/5";
 
     #[test]
     fn a_failed_step_keeps_the_release_and_a_rerun_completes_only_the_rest() {
-        for (failure, status, missing) in [
+        let cases = [
             ("issue 7", 403, "#7"),
             ("comment 7", 403, "#7"),
             ("close 7", 503, "#7"),
             ("commits 23", 503, "#23"),
-        ] {
+        ];
+        in_two_chains(&cases, |&(failure, status, missing)| {
             let mut tracker = tracker(
                 "Closes #8",
                 &["fix: filters\n\nCloses #7"],
@@ -4866,7 +4868,7 @@ Closes https://github.com/org/repo/issues/5";
             for issue in [7, 8] {
                 assert_eq!(comments_on(&repo, issue).len(), 1, "{failure}: #{issue}");
             }
-        }
+        });
     }
 
     /// Pull request 23 introduced the commit of `lib`, and 24 the one that all packages share.
@@ -4966,14 +4968,30 @@ Closes https://github.com/org/repo/issues/5";
         }
     }
 
+    /// Runs independent cases in two concurrent chains and keeps the panic of a failed case.
+    fn in_two_chains<T: Sync>(cases: &[T], check: impl Fn(&T) + Sync) {
+        std::thread::scope(|scope| {
+            let check = &check;
+            let chains = [0, 1].map(|chain| {
+                scope.spawn(move || cases.iter().skip(chain).step_by(2).for_each(check))
+            });
+            for chain in chains {
+                if let Err(panic) = chain.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+        });
+    }
+
     #[test]
     fn an_unconfirmed_publishing_account_is_reported_for_every_item() {
-        for (forge, status) in [
+        let cases = [
             ("github", 403),
             ("github", 503),
             ("gitlab", 403),
             ("gitlab", 503),
-        ] {
+        ];
+        in_two_chains(&cases, |&(forge, status)| {
             let mut issues = json!({"7": open_issue(), "8": open_issue()});
             for issue in ["7", "8"] {
                 issues[issue]["reopened"] = Value::Null;
@@ -5007,7 +5025,7 @@ Closes https://github.com/org/repo/issues/5";
             track(&repo, &tracker);
             assert_eq!(run(&[]).1, "", "{forge} {status}");
             assert_eq!(close_requests(&repo), ["7", "8"], "{forge} {status}");
-        }
+        });
     }
 
     #[test]
@@ -5198,11 +5216,10 @@ Closes https://github.com/org/repo/issues/5";
         assert_eq!(close_requests(&repo), ["7"]);
     }
 
+    const NOTIFICATION_CURL: &str = include_str!("fixtures/notification-curl.py");
+
     fn notification_fixtures(repo: &Repo, services: &[(&str, u16)]) {
-        // This fixture can have two concurrent publishers. Each invocation
-        // needs its own interpreter to observe the other publisher's writes.
-        fs::remove_file(repo.0.join("bin/curl.ipc")).unwrap();
-        executable(repo, "curl", include_str!("fixtures/notification-curl.py"));
+        fs::write(repo.0.join("bin/notification-curl"), NOTIFICATION_CURL).unwrap();
         for (service, status) in services {
             fs::write(repo.0.join(format!("{service}-status")), status.to_string()).unwrap();
         }
@@ -5334,6 +5351,10 @@ Closes https://github.com/org/repo/issues/5";
             let (repo, path, _) =
                 merged_packages(MergeMethod::Squash, "notifications = { team = 'slack' }");
             notification_fixtures(&repo, &[("slack", 200)]);
+            // The first publisher waits inside curl for the second one. Give
+            // each call its own interpreter so the worker cannot serialize them.
+            fs::remove_file(repo.0.join("bin/curl.ipc")).unwrap();
+            executable(&repo, "curl", NOTIFICATION_CURL);
             let first_record = if forge == "bitbucket" {
                 // Hold the first tag push response until the other publisher creates the second tag.
                 executable(
@@ -5508,7 +5529,7 @@ fi
 
     #[test]
     fn bitbucket_tags_the_verified_merge_and_announces_after_registry_completion() {
-        for interrupted in [false, true] {
+        in_two_chains(&[false, true], |&interrupted| {
             let (repo, path, pull) = merged_packages(
                 MergeMethod::Squash,
                 "release-comments = true\nnotifications = { team = 'slack' }\npublish = { cli = 'npm', lib = 'npm' }",
@@ -5585,7 +5606,7 @@ fi
             assert!(messages.contains(&format!(
                 "https://bitbucket.org/org/repo/src/{commit}/NEWS.md"
             )));
-        }
+        });
     }
 
     #[test]
@@ -5758,7 +5779,7 @@ fi
 
     #[test]
     fn npm_pack_selects_the_tool_from_the_released_commit_or_the_setting() {
-        for (setting, committed, expected) in [
+        let cases = [
             (
                 "",
                 false,
@@ -5775,7 +5796,8 @@ fi
                 false,
                 "with pnpm (configured by npm-pack)",
             ),
-        ] {
+        ];
+        in_two_chains(&cases, |&(setting, committed, expected)| {
             let settings = format!("{setting}\npublish = {{ lib = 'npm' }}");
             let (repo, path, _) = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
                 if committed {
@@ -5806,7 +5828,7 @@ fi
                 expected.starts_with("with pnpm"),
                 "{expected}"
             );
-        }
+        });
     }
 
     #[test]
@@ -6016,7 +6038,7 @@ fi
 
     #[test]
     fn npm_redirects_only_older_stable_latest_releases_to_maintenance() {
-        for (versions, tag, expected) in [
+        let cases = [
             (json!(["2.0.0-beta.1"]), None, ""),
             (json!(["0.0.9", "2.0.0-rc.1"]), None, ""),
             (
@@ -6026,7 +6048,8 @@ fi
             ),
             (json!(["1.0.0"]), Some("lts"), ""),
             (json!(["1.0.0"]), Some("latest"), "--tag=maintenance"),
-        ] {
+        ];
+        in_two_chains(&cases, |&(ref versions, tag, expected)| {
             let (repo, path, _) =
                 merged_packages_with(MergeMethod::Squash, "publish.lib = 'npm'", |repo| {
                     if let Some(tag) = tag {
@@ -6049,7 +6072,7 @@ fi
                 fs::read_to_string(repo.0.join("publish-tags")).unwrap(),
                 expected
             );
-        }
+        });
     }
 
     #[test]
@@ -6299,6 +6322,51 @@ git config core.hooksPath "$PWD/hooks"
     #[cfg(unix)]
     #[test]
     fn pnpm_packs_a_workspace_with_its_scripts_and_resolved_ranges() {
+        use std::{os::unix::process::CommandExt, process::Stdio, time::Duration};
+
+        // Even offline installs lock pnpm's per-user store. Keep the fixture's
+        // store and config separate from the pnpm running the gate.
+        let home = tempfile::tempdir().unwrap();
+        let checked_output = |stage: &str, cmd: &mut Command| {
+            let budget = Duration::from_secs(30);
+            let child = cmd
+                .env("HOME", home.path())
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap_or_else(|err| panic!("{stage}: {err}"));
+            let group = child.id().to_string();
+            // Drain both pipes while waiting. A pack script can inherit them
+            // and keep them open even after the immediate child exits.
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(child.wait_with_output());
+            });
+            if let Ok(result) = receive.recv_timeout(budget) {
+                return result.unwrap();
+            }
+
+            // Only report process names, never command lines or credentials.
+            if let Ok(ps) = Command::new("ps")
+                .args(["-ax", "-o", "pgid=,pid=,ppid=,comm=,wchan="])
+                .output()
+            {
+                for line in String::from_utf8_lossy(&ps.stdout).lines() {
+                    if line.split_whitespace().next() == Some(group.as_str()) {
+                        eprintln!("{stage} (pgid pid ppid command wait): {line}");
+                    }
+                }
+            }
+            let killed = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{group}")])
+                .status();
+            let reaped = receive
+                .recv_timeout(Duration::from_secs(2))
+                .map(|result| result.map(|output| output.status));
+            panic!("{stage} exceeded {budget:?}, kill: {killed:?}, wait: {reaped:?}");
+        };
         let (repo, path, _) = merged_packages_with(
             MergeMethod::Squash,
             r#"release-commands.before-publication = { argv = ["pnpm", "install", "--frozen-lockfile", "--offline"], env = ["HOME"] }
@@ -6325,28 +6393,33 @@ publish = { cli = "npm", lib = "npm" }"#,
                     let file = repo.0.join(manifest["name"].as_str().unwrap());
                     fs::write(file.join("package.json"), manifest.to_string()).unwrap();
                 }
-                let lock = Command::new("pnpm")
-                    .current_dir(&repo.0)
-                    .args(["install", "--lockfile-only", "--offline"])
-                    .output()
-                    .unwrap();
+                let lock = checked_output(
+                    "pnpm install --lockfile-only --offline",
+                    Command::new("pnpm")
+                        .current_dir(&repo.0)
+                        .env_clear()
+                        .env("PATH", std::env::var_os("PATH").unwrap())
+                        .env("CI", "true")
+                        .args(["install", "--lockfile-only", "--offline"]),
+                );
                 assert!(lock.status.success(), "{lock:?}");
             },
         );
         executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
-        let run = || {
-            publish_command(&repo, &path, "17", &[])
-                .env("GITHUB_TOKEN", "fixture")
-                .env("NODE_AUTH_TOKEN", "stored")
-                .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture-identity")
-                .output()
-                .unwrap()
+        let run = |stage| {
+            checked_output(
+                stage,
+                publish_command(&repo, &path, "17", &[])
+                    .env("GITHUB_TOKEN", "fixture")
+                    .env("NODE_AUTH_TOKEN", "stored")
+                    .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture-identity"),
+            )
         };
         fs::write(repo.0.join("fail-cli"), "").unwrap();
-        assert!(!run().status.success());
+        assert!(!run("publish with failing cli upload").status.success());
         assert_eq!(uploads(&repo), "lib\n");
         fs::remove_file(repo.0.join("fail-cli")).unwrap();
-        let out = run();
+        let out = run("resume publication");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(uploads(&repo), "lib\ncli\n");
 
@@ -6354,17 +6427,18 @@ publish = { cli = "npm", lib = "npm" }"#,
             serde_json::from_slice(&fs::read(repo.0.join("npm-cli")).unwrap()).unwrap();
         assert_eq!(record["dependencies"], json!({"lib":"^0.1.0"}));
         assert_eq!(record["peerDependencies"], json!({"left-pad":"^1.3.0"}));
-        let license = Command::new("tar")
-            .args(["-xzOf", "cli-0.1.0.tgz", "package/dist/LICENSE"])
-            .current_dir(&repo.0)
-            .output()
-            .unwrap();
+        let license = checked_output(
+            "extract packed CLI license",
+            Command::new("tar")
+                .args(["-xzOf", "cli-0.1.0.tgz", "package/dist/LICENSE"])
+                .current_dir(&repo.0),
+        );
         assert_eq!(license.stdout, b"Fixture license\n", "{license:?}");
 
         let mut changed = record;
         changed["dist"]["integrity"] = json!(format!("sha512-{}==", "A".repeat(86)));
         fs::write(repo.0.join("npm-cli"), changed.to_string()).unwrap();
-        let conflict = run();
+        let conflict = run("verify checksum conflict");
         assert!(!conflict.status.success());
         assert!(
             String::from_utf8_lossy(&conflict.stderr).contains("checksum conflicts"),
@@ -6375,7 +6449,8 @@ publish = { cli = "npm", lib = "npm" }"#,
 
     #[test]
     fn npm_uses_the_workspace_scoped_registry_for_token_and_trusted_publication() {
-        for (pnpm, trusted) in [(false, true), (true, true), (true, false), (false, false)] {
+        let cases = [(false, true), (true, true), (true, false), (false, false)];
+        in_two_chains(&cases, |&(pnpm, trusted)| {
             let settings = format!("trusted-publishing = {trusted}\npublish = {{ lib = 'npm' }}");
             let (repo, path, _) = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
                 if pnpm {
@@ -6425,7 +6500,7 @@ publish = { cli = "npm", lib = "npm" }"#,
                     "@example/lib\n"
                 );
             }
-        }
+        });
     }
 
     #[test]
