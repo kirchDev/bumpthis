@@ -24,7 +24,7 @@ pub(super) struct PublicRelease {
 pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
     let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
-    let release = VerifiedRelease::load(
+    let mut release = VerifiedRelease::load(
         client.as_ref(),
         &base,
         args.pr,
@@ -33,6 +33,12 @@ pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
         args.connection.github_release_only,
         Some(plan),
     )?;
+    release.select_packages(client.as_ref(), args.defer_packages, args.packages_only)?;
+    if args.packages_only.is_some() {
+        release.verify_published(client.as_ref())?;
+        release.packages.preview(&release.repo, plan, true);
+        return Ok(());
+    }
     existing(client.as_ref(), &release, plan, Scope::AllSteps)
 }
 

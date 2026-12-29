@@ -5294,6 +5294,32 @@ fi
     }
 
     #[test]
+    fn separate_registry_jobs_verify_the_release_and_only_upload_once() {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "publish = { lib = 'npm' }");
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        let run = |args: &[&str]| publish_with(&repo, &path, "17", args);
+        let npm = ["--packages-only", "npm"];
+        assert!(!run(&npm).status.success());
+        assert!(!repo.0.join("writes").exists());
+        for args in [
+            &["--defer-packages"][..],
+            &["--packages-only", "crates-io"],
+            &["--packages-only", "npm", "--dry-run"],
+        ] {
+            let out = run(args);
+            assert!(out.status.success(), "{out:?}");
+            assert!(!repo.0.join("uploads").exists());
+        }
+        let writes = fs::read(repo.0.join("writes")).unwrap();
+        for _ in 0..2 {
+            let out = run(&npm);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(fs::read_to_string(repo.0.join("uploads")).unwrap(), "lib\n");
+            assert_eq!(fs::read(repo.0.join("writes")).unwrap(), writes);
+        }
+    }
+
+    #[test]
     fn npm_pack_selects_the_tool_from_the_released_commit_or_the_setting() {
         for (setting, committed, expected) in [
             (
