@@ -65,7 +65,16 @@ function pack(directory, manifest) {
       '--pack-destination',
       output
     ],
-    { cwd: output, encoding: 'utf8' }
+    {
+      cwd: output,
+      encoding: 'utf8',
+      // Node can hang when npm exits while it compiles in the background
+      // (nodejs/node#64274). The interpreter never does.
+      env: {
+        ...process.env,
+        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --jitless`.trim()
+      }
+    }
   );
   // npm 11 returns an array, npm 12 keys the result by package name.
   const records = JSON.parse(metadata);

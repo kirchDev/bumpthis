@@ -6349,13 +6349,17 @@ git config core.hooksPath "$PWD/hooks"
             }
 
             // Only report process names, never command lines or credentials.
-            if let Ok(ps) = Command::new("ps")
-                .args(["-ax", "-o", "pgid=,pid=,ppid=,comm=,wchan="])
-                .output()
-            {
+            // Linux lists every thread. A main thread that waits on a futex
+            // like the idle V8 workers fits nodejs/node#64274.
+            let columns = if cfg!(target_os = "linux") {
+                ["-eL", "-o", "pgid=,pid=,lwp=,comm=,wchan="]
+            } else {
+                ["-ax", "-o", "pgid=,pid=,ppid=,comm=,wchan="]
+            };
+            if let Ok(ps) = Command::new("ps").args(columns).output() {
                 for line in String::from_utf8_lossy(&ps.stdout).lines() {
                     if line.split_whitespace().next() == Some(group.as_str()) {
-                        eprintln!("{stage} (pgid pid ppid command wait): {line}");
+                        eprintln!("{stage} (pgid pid thread/ppid command wait): {line}");
                     }
                 }
             }
