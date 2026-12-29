@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Offline npm transport. Each immutable registry entry records the packed bytes."""
 import base64
+import gzip
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -18,6 +20,18 @@ if (root / "inspect-npm").exists() and args[0] not in ("config", "--version"):
     sys.exit(1)
 preview = (root / "preview-source").exists()
 workspace = (root / ".npmrc").exists()
+npm12 = (root / "npm-12").exists()
+
+def pack(record):
+    override = root / "pack-output"
+    if override.exists():
+        print(override.read_text())
+    else:
+        print(json.dumps({record["name"]: record} if npm12 else [record]))
+
+def view(record):
+    print(json.dumps([record] if npm12 else record))
+
 readback = args[0] == "pack" and args[1].endswith(".tgz")
 if readback:
     assert args[2:] == ["--dry-run", "--json", "--ignore-scripts", "--workspaces=false"], args
@@ -25,10 +39,15 @@ if readback:
 elif args[0] == "pack":
     assert args[:-1] == ["pack", ".", "--ignore-scripts", "--workspaces=false", "--json", "--pack-destination"], args
 
-def compressed(blob):
-    return blob.startswith(b"\x1f\x8b")
+if args[:3] == ["config", "get", "tag"]:
+    assert "--workspaces=false" in args and not preview
+    assert not (root / "forbid-tag-read").exists()
+    if not workspace:
+        print("latest")
+        sys.exit(0)
+    assert (Path.cwd() / ".npmrc").exists()
 
-real_readback = readback and compressed(Path(args[1]).read_bytes())
+real_readback = readback and not (root / "pnpm-packs").exists()
 if real_readback or (preview and args[0] == "pack") or ((preview or workspace) and args[0] in ("prefix", "config")):
     if args[0] == "pack" and not readback:
         assert subprocess.check_output(["git", "rev-parse", "HEAD^"], text=True).strip() == (root / "preview-source").read_text()
@@ -58,12 +77,7 @@ if trusted:
         assert os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] == "fixture-identity"
         if (root / "reject-identity").exists():
             sys.exit(1)
-    if args[:2] == ["view", "lib"]:
-        if (root / "unreadable-package").exists():
-            print('{"error":{"code":"E404"}}')
-            sys.exit(1)
-        print('"lib"')
-        sys.exit(0)
+
 def integrity(blob):
     return "sha512-" + base64.b64encode(hashlib.sha512(blob).digest()).decode()
 
@@ -73,7 +87,9 @@ def record_path(name, version):
 
 if readback:
     data = Path(args[1]).read_bytes()
-    print(json.dumps([{**json.loads(data), "filename": Path(args[1]).name, "integrity": integrity(data)}]))
+    with tarfile.open(args[1]) as packed:
+        package = json.load(packed.extractfile("package/package.json"))
+    pack({**package, "filename": Path(args[1]).name, "integrity": integrity(data)})
 elif args[0] == "pack":
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     verified = [json.loads(p.read_text())["merge_commit_sha"] for p in (root / "pull.json", root / "promotion.json") if p.exists()]
@@ -82,32 +98,53 @@ elif args[0] == "pack":
     data = Path("package.json").read_bytes()
     package = json.loads(data)
     filename = package["name"].lstrip("@").replace("/", "-") + "-" + package["version"] + ".tgz"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as packed:
+        entry = tarfile.TarInfo("package/package.json")
+        entry.size = len(data)
+        packed.addfile(entry, io.BytesIO(data))
+    data = gzip.compress(buf.getvalue(), mtime=0)
     (Path(args[args.index("--pack-destination") + 1]) / filename).write_bytes(data)
-    print(json.dumps([{**package, "filename": filename, "integrity": integrity(data)}]))
+    pack({**package, "filename": filename, "integrity": integrity(data)})
 elif args[0] == "view":
     assert trusted or "--registry=https://registry.invalid/" in args
     name, version = args[1].rsplit("@", 1)
+    if version == ">=0.0.0":
+        assert args[args.index("--json") - 4:args.index("--json")] == ["name", "version", "deprecated", "dist-tags.latest"]
+        if (root / "range-output").exists():
+            print((root / "range-output").read_text())
+            sys.exit(0)
+        metadata = root / "npm-package"
+        package = json.loads(metadata.read_text()) if metadata.exists() else {"versions": []}
+        records = [{"name": package["name"], "version": v} for v in package["versions"] if "-" not in v]
+        if not records:
+            print('{"error":{"code":"E404"}}')
+            sys.exit(1)
+        print(json.dumps(records if npm12 or len(records) > 1 else records[0]))
+        sys.exit(0)
     if name.startswith("@example/"):
         assert "--@example:registry=https://registry.invalid/" in args
         assert (Path.cwd() / ".npmrc").exists()
     if version in ("nightly", "snapshot") and (root / ("tag-" + name.replace("/", "-") + "-" + version)).exists():
-        print(json.dumps((root / ("tag-" + name.replace("/", "-") + "-" + version)).read_text()))
+        view((root / ("tag-" + name.replace("/", "-") + "-" + version)).read_text())
         sys.exit(0)
     record = record_path(name, version)
     if not record.exists():
         print('{"error":{"code":"E404"}}')
         sys.exit(1)
-    print(record.read_text())
+    fields = args[args.index("--json") - 3:args.index("--json")]
+    assert fields == ["name", "version", "dist"]
+    data = json.loads(record.read_text())
+    if isinstance(data, dict):
+        data = {field: data[field] for field in fields if field in data}
+    view(data)
 elif args[0] == "publish":
     assert trusted or "--registry=https://registry.invalid/" in args
     archive = next(Path(arg) for arg in args if arg.endswith(".tgz"))
     blob = archive.read_bytes()
-    if compressed(blob):
-        (root / archive.name).write_bytes(blob)
-        with tarfile.open(archive) as packed:
-            pkg = json.load(packed.extractfile("package/package.json"))
-    else:
-        pkg = json.loads(blob)
+    (root / archive.name).write_bytes(blob)
+    with tarfile.open(archive) as packed:
+        pkg = json.load(packed.extractfile("package/package.json"))
     name = pkg["name"]
     if name.startswith("@example/"):
         assert "--@example:registry=https://registry.invalid/" in args
@@ -120,6 +157,9 @@ elif args[0] == "publish":
         assert "--tag=rc" in args
     else:
         assert pkg["version"] == "0.1.0" and "--tag=rc" not in args
+        if (root / "npm-package").exists() or (root / "range-output").exists():
+            tags = [arg for arg in args if arg.startswith("--tag=")]
+            (root / "publish-tags").write_text(" ".join(tags))
     if (root / ("fail-" + name)).exists():
         sys.exit(1)
     with record_path(name, pkg["version"]).open("x") as record:

@@ -52,8 +52,20 @@ check_latest() {
 }
 
 for manifest in bumpthis-{linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x64}.json bumpthis.json; do
-  fields=$(jq -er '.[0] | [.name, .version, .filename, .integrity] | @tsv' "$manifest")
-  IFS=$'\t' read -r name version tarball expected <<< "$fields"
+  name=${manifest%.json}
+  if [[ "$name" != bumpthis ]]; then
+    name="@kirchdev/$name"
+  fi
+  # npm 11 returns one array entry, npm 12 one entry keyed by package name.
+  fields=$(jq -ers --arg name "$name" '
+    select(length == 1) | .[0] | select(length == 1) |
+    if type == "array" then .[0] else .[$name] end |
+    select(.name == $name) | [.version, .filename, .integrity] |
+    select(all(.[]; type == "string" and length > 0)) | @tsv' "$manifest") || {
+    echo "Invalid npm pack metadata for $name" >&2
+    exit 1
+  }
+  IFS=$'\t' read -r version tarball expected <<< "$fields"
   record=$(packument)
   actual=$(integrity <<< "$record")
   if [[ "$actual" == missing ]]; then

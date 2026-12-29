@@ -3,7 +3,9 @@ set -eu
 
 case "$1 $2" in
   'release view') cat "$(dirname "$0")/release.json" 2>/dev/null || echo '{"isDraft":false,"isPrerelease":false}' ;;
-  'api repos/kirchDev/homebrew-tap/contents/Formula/bumpthis.rb?ref=main') cat "$(dirname "$0")/tap.json" ;;
+  'api repos/kirchDev/homebrew-tap/contents/Formula/bumpthis.rb?ref=main')
+    test "$3 $4 $5 $6" = '--hostname github.com -H X-GitHub-Api-Version: 2026-03-10'
+    cat "$(dirname "$0")/tap.json" ;;
   'release download')
     shift 3
     while [ "$#" -gt 0 ]; do

@@ -24,6 +24,9 @@ pub(super) fn lookup(pkg: &Package) -> Result<Option<String>, Diagnostic> {
             if record["crate"] != *name || record["num"] != version {
                 return Err(pkg.error("Unexpected crates.io package identity."));
             }
+            if record["yanked"] == true {
+                eprintln!("warning: {name}@{version} is yanked on crates.io.");
+            }
             record["checksum"]
                 .as_str()
                 .map(|s| Some(s.to_owned()))
@@ -34,6 +37,14 @@ pub(super) fn lookup(pkg: &Package) -> Result<Option<String>, Diagnostic> {
 }
 
 pub(super) fn check_existing_package(pkg: &Package) -> Result<(), Diagnostic> {
+    if matches!(
+        std::env::var("GITHUB_EVENT_NAME").as_deref(),
+        Ok("pull_request_target" | "workflow_run")
+    ) {
+        return Err(pkg.error(
+            "crates.io blocks trusted publishing from pull_request_target and workflow_run.",
+        ));
+    }
     let (_, status) = pkg.registry_get(&format!("https://crates.io/api/v1/crates/{}", pkg.name))?;
     match status.as_str() {
         "200" => (),

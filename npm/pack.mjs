@@ -67,8 +67,22 @@ function pack(directory, manifest) {
     ],
     { cwd: output, encoding: 'utf8' }
   );
-  const [record] = JSON.parse(metadata);
-  if (record.name !== manifest.name || record.version !== version) {
+  // npm 11 returns an array, npm 12 keys the result by package name.
+  const records = JSON.parse(metadata);
+  const record = Array.isArray(records) ? records[0] : records?.[manifest.name];
+  const basename = manifest.name.replace('@', '').replace('/', '-');
+  const filename = `${basename}-${version}.tgz`;
+  const integrity = createHash('sha512')
+    .update(readFileSync(join(output, filename)))
+    .digest('base64');
+  if (
+    !record ||
+    Object.keys(records).length !== 1 ||
+    record.name !== manifest.name ||
+    record.version !== version ||
+    record.filename !== filename ||
+    record.integrity !== `sha512-${integrity}`
+  ) {
     throw new Error(
       `Unexpected npm pack result for ${manifest.name}@${version}`
     );

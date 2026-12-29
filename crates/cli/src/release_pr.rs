@@ -297,6 +297,12 @@ pub(crate) fn reconcile(
             Capability::PullRequestMetadata,
             Capability::TagCreate,
         ][..]
+    } else if direct && client.package_registry().is_some() {
+        &[
+            Capability::ManagedBranch,
+            Capability::PullRequestMetadata,
+            Capability::ReleaseLookup,
+        ][..]
     } else if direct {
         &[
             Capability::ManagedBranch,
@@ -415,6 +421,14 @@ pub(crate) fn reconcile(
         {
             published::require_last_release(hub, &snapshot, &config, &base)?;
         }
+        if pull.is_some()
+            && promote.is_none()
+            && let Some(gitlab) = client.package_registry()
+        {
+            gitlab
+                .require_merge_request_notes(false)
+                .map_err(forge_error)?;
+        }
         let mut commands = match (&pull, promote) {
             (Some(pr), None) => commands::Commands::read(
                 &client.discussion(pr.number).map_err(forge_error)?,
@@ -504,6 +518,19 @@ pub(crate) fn reconcile(
                 signoff,
             )
         };
+        commands
+            .replies
+            .retain(|reply| !edits.is_empty() || (pull.is_some() && reply.starts_with("Ignored")));
+        if !commands.replies.is_empty()
+            && let Some(gitlab) = client.package_registry()
+            && let Err(error) = gitlab.require_merge_request_notes(true)
+        {
+            if let Some(plan) = preview.as_deref_mut() {
+                plan.add(crate::dry_run::State::Blocked, error.to_string());
+            } else {
+                return Err(forge_error(error));
+            }
+        }
         if !edits.is_empty()
             && let Some(command) = &before_commit
         {
@@ -645,9 +672,7 @@ pub(crate) fn reconcile(
                 );
             }
             for reply in &commands.replies {
-                if !edits.is_empty() || (pull.is_some() && reply.starts_with("Ignored")) {
-                    plan.add(State::Planned, format!("Reply: {reply}"));
-                }
+                plan.add(State::Planned, format!("Reply: {reply}"));
             }
             if !edits.is_empty() || pull.is_some() {
                 plan.add(State::NotVerifiable, "Forge write permissions");
@@ -739,9 +764,7 @@ pub(crate) fn reconcile(
         {
             let discussion = client.discussion(number).map_err(forge_error)?;
             for reply in &commands.replies {
-                if state == "open" || reply.starts_with("Ignored") {
-                    discussion.reply(reply).map_err(forge_error)?;
-                }
+                discussion.reply(reply).map_err(forge_error)?;
             }
         }
         if json {

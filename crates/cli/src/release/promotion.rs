@@ -62,7 +62,7 @@ pub(crate) fn plan(
                     repo.commit.as_str(),
                     &publication,
                     &candidate.verification,
-                    true,
+                    super::preview::Inspection::VerifyOnly,
                     plan,
                 )?;
             } else {

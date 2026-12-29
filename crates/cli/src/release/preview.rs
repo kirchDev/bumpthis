@@ -5,7 +5,7 @@ use crate::{
 };
 use bumpthis_config::Verification;
 use bumpthis_core::Diagnostic;
-use bumpthis_forge::{Branch, IntegratedRelease, ReleasePulls};
+use bumpthis_forge::{Branch, IntegratedRelease, PublicationMode, ReleasePulls};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,6 +14,13 @@ pub(super) enum Scope {
     /// All steps for a release commit that the write creates, with an ID unknown until then.
     NewCommit,
     PublicationRequirements,
+}
+
+pub(super) enum Inspection<'a> {
+    Preview,
+    VerifyOnly,
+    /// Inspect the private input snapshot and retain the operation for reconciliation.
+    GitLabWrite(&'a mut PublicationMode),
 }
 
 pub(super) struct PublicRelease {
@@ -85,7 +92,11 @@ pub(super) fn existing(
             target,
             item,
             &release.verification,
-            resend,
+            if resend {
+                Inspection::VerifyOnly
+            } else {
+                Inspection::Preview
+            },
             plan,
         );
         match outcome {
@@ -176,9 +187,10 @@ pub(super) fn publication(
     target: &str,
     item: &Publication,
     policy: &Verification,
-    verify_only: bool,
+    inspection: Inspection<'_>,
     plan: &mut Plan,
 ) -> Result<Option<PublicRelease>, Diagnostic> {
+    let verify_only = matches!(inspection, Inspection::VerifyOnly);
     let tag = item.tag.as_str();
     let state = |exists: bool| {
         if !exists && verify_only {
@@ -194,7 +206,11 @@ pub(super) fn publication(
         if verify_only {
             return Ok(None);
         }
-        let dir = PathBuf::from(verification::setting("BUMPTHIS_ARTIFACT_DIR")?);
+        let dir = if matches!(inspection, Inspection::GitLabWrite(_)) {
+            verification::input_dir(repo)
+        } else {
+            PathBuf::from(verification::setting("BUMPTHIS_ARTIFACT_DIR")?)
+        };
         verification::regular_input(&dir, name).map(Some)
     };
     let readback = repo.path().join(".git/bumpthis-preview-attachment");
@@ -252,9 +268,8 @@ pub(super) fn publication(
             missing_link: false,
         }));
     }
-    if policy.sign_tags {
-        inspect_tag(plan);
-    }
+    let signed_push = policy.sign_tags && inspect_tag(plan);
+    let mut upload = false;
     if let Some(registry) = registry {
         for name in &item.attachments {
             let action = format!("Stage generic package attachment {name} for {tag}");
@@ -263,14 +278,15 @@ pub(super) fn publication(
                     .inspect_attachment(&item.tag, name, local.as_deref(), &readback)
                     .map_err(forge_error)
             }) {
-                Ok(exists) => plan.add(state(exists), action),
+                Ok(exists) => {
+                    upload |= !exists;
+                    plan.add(state(exists), action);
+                }
                 Err(err) => plan.add(State::Blocked, format!("{action}: {}", err.message)),
             }
         }
     }
-    if !policy.sign_tags {
-        inspect_tag(plan);
-    }
+    let create_tag = !policy.sign_tags && inspect_tag(plan);
     let prerelease = item.section.version.candidate_base().is_some();
     let artifacts = policy.artifacts.get(&item.name);
     if !item.draft && artifacts.is_none() && (item.attachments.is_empty() || registry.is_some()) {
@@ -285,6 +301,34 @@ pub(super) fn publication(
             ));
         }
         plan.add(state(record.is_some()), action);
+        if !verify_only && let Some(gitlab) = client.package_registry() {
+            let move_alias = if let Some(alias) = &item.major_tag {
+                repo.tag_object(alias).map_err(forge_error)?.as_deref()
+                    != Some(repo.commit.as_str())
+            } else {
+                false
+            };
+            let mode = if record.is_some() {
+                PublicationMode::VerifyOnly
+            } else if create_tag {
+                PublicationMode::Publish
+            } else {
+                PublicationMode::PublishTagged
+            };
+            if record.is_some() && (signed_push || create_tag) {
+                return Err(super::invalid("Published GitLab release tag is missing"));
+            }
+            gitlab
+                .require_release_writes(mode, signed_push || move_alias, upload)
+                .map_err(forge_error)?;
+            if let Inspection::GitLabWrite(action) = inspection {
+                *action = if signed_push {
+                    PublicationMode::Publish
+                } else {
+                    mode
+                };
+            }
+        }
         return Ok(Some(PublicRelease {
             pending: record.is_none(),
             missing_link: record

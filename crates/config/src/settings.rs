@@ -194,7 +194,7 @@ pub struct Config {
     pub linked_groups: BTreeMap<String, Vec<String>>,
     /// Components that take the next version of one shared line when they release.
     pub version_families: BTreeMap<String, Vec<String>>,
-    /// The component whose releases carry GitHub's "Latest" label.
+    /// The component whose highest stable release gets the "Latest" label on GitHub and Gitea 29 or later.
     pub latest_release: Option<String>,
     /// Internal component names required by each dependent.
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
@@ -457,7 +457,7 @@ pub(crate) struct Settings {
         "allOf" = [{"additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true}}]
     )))]
     version_families: BTreeMap<String, Vec<String>>,
-    /// Component whose GitHub releases receive the Latest label.
+    /// Component whose highest stable release gets the Latest label on GitHub and Gitea 29 or later.
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_release: Option<String>,
     /// Include commits that change no files in release calculations.

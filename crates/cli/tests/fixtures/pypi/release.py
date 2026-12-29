@@ -25,15 +25,22 @@ with tempfile.TemporaryDirectory() as tmp:
     index.mkdir()
     modules = Path(__file__).resolve().parent
     looked_up = []
+    yanked = set()
 
     class Index(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             looked_up.append(self.path)
             files = [{"filename": p.name, "digests": {"sha256": hashlib.sha256(p.read_bytes()).hexdigest()}}
                      for p in index.iterdir() if p.name.startswith(f"example-{self.path.split('/')[3]}")]
+            reply = {"urls": files}
+            if yanked and files:
+                for file in files:
+                    file["yanked"] = file["filename"] in yanked
+                    file["yanked_reason"] = "index message" if file["yanked"] else None
+                reply["info"] = {"yanked": all(f["yanked"] for f in files)}
             self.send_response(200 if files else 404)
             self.end_headers()
-            self.wfile.write(json.dumps({"urls": files}).encode())
+            self.wfile.write(json.dumps(reply).encode())
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Index)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -70,11 +77,27 @@ env = ["BUMPTHIS_PYPI_INDEX", "PYTHONPATH", "FAKE_INDEX", "SYSTEMROOT", "TMPDIR"
     assert preview().returncode == 0
     assert sdist.is_file()
     assert preview().returncode == 0
-    sdist.unlink()
+    attempts = index / "attempts"
+    uploaded = attempts.read_text()
+    # PyPI yanks whole releases. Other indexes can mark just one distribution.
+    yanked.update([wheel.name, sdist.name])
+    for _ in range(2):
+        retry = preview()
+        assert retry.returncode == 0, retry.stderr
+        assert attempts.read_text() == uploaded
+    yanked.remove(sdist.name)
+    mixed = preview()
+    assert mixed.returncode == 0, mixed.stderr
+    assert attempts.read_text() == uploaded
     wheel.write_bytes(b"conflict")
+    mixed_conflict = preview()
+    assert mixed_conflict.returncode and "checksum conflicts" in mixed_conflict.stderr, mixed_conflict.stderr
+    assert attempts.read_text() == uploaded
+    sdist.unlink()
     conflict = preview()
     assert conflict.returncode and "checksum conflicts" in conflict.stderr, conflict.stderr
     assert not sdist.exists()
+    assert attempts.read_text() == uploaded
     bare = Path(tmp) / "remote"
     run(root, "git", "init", "--bare", str(bare), check=True)
     run(root, "git", "remote", "add", "origin", str(bare), check=True)

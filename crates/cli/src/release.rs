@@ -645,10 +645,12 @@ impl VerifiedRelease {
         use Capability::{PullRequestMetadata, ReleaseCreate, ReleaseLookup};
         let required: &[_] = if client.bitbucket_cloud().is_some() {
             &[PullRequestMetadata, Capability::TagCreate]
-        } else if resend.is_empty() {
-            &[PullRequestMetadata, ReleaseLookup, ReleaseCreate]
-        } else {
+        } else if !resend.is_empty() || client.package_registry().is_some() {
+            // GitLab checks writes after inspecting the actual publication. Registry-only
+            // jobs and resends stop at verification and need no forge write permissions.
             &[PullRequestMetadata, ReleaseLookup]
+        } else {
+            &[PullRequestMetadata, ReleaseLookup, ReleaseCreate]
         };
         crate::dry_run::Plan::capabilities(client, required, preview.as_deref_mut())?;
         let pull = client.merged_pull(number, base).map_err(forge_error)?;
@@ -804,8 +806,31 @@ impl VerifiedRelease {
                 .require(&[Capability::DraftAssets])
                 .map_err(forge_error)?;
         }
+        let mut modes = vec![mode; self.releases.len()];
         if mode == PublicationMode::Publish {
             verification::snapshot_inputs(&self.repo, &self.releases, &self.verification)?;
+            if client.package_registry().is_some() {
+                // Check the entire batch against the exact files that will be uploaded.
+                let mut plan = crate::dry_run::Plan::default();
+                for (item, mode) in self.releases.iter().zip(&mut modes) {
+                    preview::publication(
+                        client,
+                        &self.repo,
+                        self.repo.commit.as_str(),
+                        item,
+                        &self.verification,
+                        preview::Inspection::GitLabWrite(mode),
+                        &mut plan,
+                    )?;
+                }
+                if let Some(reason) = plan.blocker() {
+                    return Err(Diagnostic::new(
+                        "release.preflight",
+                        reason,
+                        "Resolve the publication blocker and retry the release.",
+                    ));
+                }
+            }
         }
         // Each publisher visits the tags in the same order. Only the creator of the
         // last tag missing from its initial snapshot can complete the batch.
@@ -820,9 +845,14 @@ impl VerifiedRelease {
             Default::default()
         };
         let mut records = Vec::new();
-        for publication in &self.releases {
-            let record =
-                verification::reconcile(client, &self.repo, publication, &self.verification, mode)?;
+        for (publication, action) in self.releases.iter().zip(modes) {
+            let record = verification::reconcile(
+                client,
+                &self.repo,
+                publication,
+                &self.verification,
+                action,
+            )?;
             if mode == PublicationMode::Publish
                 && let Some(alias) = &publication.major_tag
             {
