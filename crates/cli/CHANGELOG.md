@@ -1,3 +1,18 @@
+# 0.14.0 (2026-12-29)
+
+## Features
+
+- support current forge, registry and MCP APIs (#349, [bcca661](https://github.com/kirchdev/bumpthis/commit/bcca6616587a2ebdf9047d87450f9813c3773332))
+- **cli:** fast-forward integration branches after stable releases (#351, [a2484d1](https://github.com/kirchdev/bumpthis/commit/a2484d179752f176a68fdac848a9640e9e51076a))
+
+## Bug fixes
+
+- **cli:** avoid Node exit hangs in npm commands (#357, [0c8e29f](https://github.com/kirchdev/bumpthis/commit/0c8e29f172d7154c8c5240cd107557cc30056a6a))
+
+## Performance
+
+- **ci:** balance release tests and reuse the forge worker (#354, [bd59e50](https://github.com/kirchdev/bumpthis/commit/bd59e50be75525dbae42e72974483b4d94ec5fc9))
+
 # 0.13.1 (2026-12-29)
 
 ## Bug fixes
