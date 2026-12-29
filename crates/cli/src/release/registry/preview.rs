@@ -1,4 +1,4 @@
-use super::{Diagnostic, Package, Path};
+use super::{Diagnostic, Package, Path, npm};
 use std::process::Command;
 
 pub(super) fn check_dist_tag(
@@ -10,14 +10,15 @@ pub(super) fn check_dist_tag(
     let record: serde_json::Value = serde_json::from_slice(&response.stdout)
         .map_err(|_| pkg.error("Cannot read the npm preview dist-tag."))?;
     if !response.status.success() {
-        return if record.pointer("/error/code").and_then(|v| v.as_str()) == Some("E404") {
+        return if npm::view_error(&record) == Some("E404") {
             Ok(())
         } else {
             Err(pkg.error("Cannot verify the npm preview dist-tag."))
         };
     }
-    let previous = record
-        .as_str()
+    let previous = npm::view_record(record)
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
         .and_then(bumpthis_core::ReleaseVersion::parse_preview)
         .filter(|v| v.preview_channel() == Some(channel))
         .ok_or_else(|| pkg.error("Unexpected version on the npm preview dist-tag."))?;

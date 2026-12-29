@@ -332,6 +332,34 @@ fn command_permissions_use_the_commenter_effective_repository_access() {
 }
 
 #[test]
+fn permission_lookup_explains_bitbucket_restrictions_without_echoing_the_response() {
+    use crate::ReleasePulls;
+    let url = "https://api.bitbucket.org/2.0/workspaces/team/permissions/repositories/repo?q=user.uuid%3D%22%7Babc%7D%22";
+    for status in [403, 503] {
+        let client = server(vec![get(
+            url,
+            status,
+            json!({"error":{"message":"private"}}),
+        )]);
+        let error = client
+            .discussion(7)
+            .unwrap()
+            .can_write("{abc}")
+            .unwrap_err();
+        if status == 403 {
+            let message = error.to_string();
+            assert!(message.contains("403") && message.contains("repository admin"));
+            assert!(message.contains("access tokens cannot query permissions"));
+            for secret in ["private", "test-token", "{abc}", url] {
+                assert!(!message.contains(secret));
+            }
+        } else {
+            assert!(matches!(error, Error::Http(503)));
+        }
+    }
+}
+
+#[test]
 fn merged_pull_requires_the_integration_commit_from_the_same_project() {
     use crate::ReleasePulls;
 

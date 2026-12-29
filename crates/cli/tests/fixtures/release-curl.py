@@ -10,7 +10,31 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit, parse_qs
 
 root = Path(__file__).resolve().parent.parent
+headers = [sys.argv[i + 1] for i, arg in enumerate(sys.argv) if arg == "--header"]
+versions = [h for h in headers if h.lower().startswith("x-github-api-version:")]
+if "--url" not in sys.argv:
+    # The signed storage URL travels only on stdin, without forge credentials.
+    (root / "followed-redirect").touch()
+    config = sys.stdin.read().strip()
+    assert config.startswith("url = ") and "Authorization" not in config and not headers
+    assert "--location" in sys.argv and sys.argv[sys.argv.index("--proto-redir") + 1] == "=https"
+    location = urlsplit(json.loads(config.removeprefix("url = ")))
+    assert location.scheme == "https" and location.netloc == "storage.invalid" and location.query == "signed=fixture"
+    assert all("signed=fixture" not in arg for arg in sys.argv)
+    asset_id = int(location.path.removeprefix("/"))
+    assets = sorted((root / f"assets-{asset_id // 1000}").iterdir())
+    Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(assets[asset_id % 1000].read_bytes())
+    print("200", end="")
+    sys.exit(0)
 url = sys.argv[sys.argv.index("--url") + 1]
+rest = url.startswith(("https://api.github.com/repos/", "https://uploads.github.com/repos/"))
+assert versions == (["X-GitHub-Api-Version: 2026-03-10"] if rest else [])
+if rest:
+    assert "--location" not in sys.argv
+    binary = "--output" in sys.argv and "--data-binary" not in sys.argv
+    assert ("Accept: application/octet-stream" if binary else "Accept: application/vnd.github+json") in headers
+else:
+    assert "Accept: application/vnd.github+json" not in headers
 if url == "https://actions.invalid/token?job=1&audience=crates.io":
     assert 'Authorization: Bearer fixture-identity' in sys.stdin.read()
     print('{"value":"fixture-jwt"}')
@@ -31,6 +55,15 @@ if url == "https://crates.io/api/v1/trusted_publishing/tokens":
             print("revoke", file=log)
             print("\n503", end="")
     sys.exit(0)
+if url == "https://registry.npmjs.org/lib":
+    assert not headers
+    if (root / "unreadable-package").exists():
+        print('{}', end="\n404")
+    else:
+        metadata = root / "npm-package"
+        package = json.loads(metadata.read_text()) if metadata.exists() else {"name": "lib", "versions": ["0.0.0"]}
+        print(json.dumps({"name": package["name"], "versions": {v: {} for v in package["versions"]}}), end="\n200")
+    sys.exit(0)
 if url == "https://registry.npmjs.org/@example%2Flib":
     print('{"name":"@example/lib","versions":{"0.0.1":{}}}', end="\n200")
     sys.exit(0)
@@ -48,6 +81,8 @@ if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("htt
 
 method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
+if url.startswith("https://gitlab.com/") and method != "GET":
+    (root / "gitlab-write").touch()
 if url.startswith("https://api.bitbucket.org/"):
     if "/downloads" in url:
         if method == "POST":
@@ -105,8 +140,9 @@ if url.startswith("https://api.bitbucket.org/"):
     }
     print(json.dumps({"values":[cloud_pr]} if associated else cloud_pr), end="\n200")
     sys.exit(0)
-gitea = url.startswith("https://codeberg.org/")
-gitea_download = "https://codeberg.org/org/repo/releases/download/lib@0.1.0/"
+gitea_host = urlsplit(url).netloc
+gitea = gitea_host in ("codeberg.org", "gitea.test")
+gitea_download = f"https://{gitea_host}/org/repo/releases/download/lib@0.1.0/"
 if gitea and "--form" in sys.argv:
     attachment = sys.argv[sys.argv.index("--form") + 1]
     src = Path(attachment.removeprefix('attachment=@"').removesuffix('"'))
@@ -116,8 +152,14 @@ if gitea and "--form" in sys.argv:
         assert not (root / "gitea-11").exists()
         (root / "gitea-11").write_bytes(b"winning build")
     assert not (root / f"gitea-{created}").exists()
-    (root / f"gitea-{created}").write_bytes(src.read_bytes())
-    print(json.dumps({"id": created, "name": name}), end="")
+    data = src.read_bytes()
+    (root / f"gitea-{created}").write_bytes(data)
+    asset = {"id": created, "name": name}
+    if gitea_host == "gitea.test":
+        import hashlib
+        asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+        (root / f"gitea-{created}.digest").write_text(asset["digest"])
+    print(json.dumps(asset), end="")
     print("201", end="")
     sys.exit(0)
 if gitea and "--output" in sys.argv:
@@ -145,6 +187,7 @@ if "--output" in sys.argv:
         sys.exit(0)
     if method == "POST":
         assert parts.hostname == "uploads.github.com"
+        assert "Content-Type: application/octet-stream" in headers
         release_id = parts.path.split("/")[-2]
         name = parse_qs(parts.query)["name"][0]
         dest = root / ("assets-" + release_id) / name
@@ -163,6 +206,11 @@ if "--output" in sys.argv:
     else:
         assert parts.hostname == "api.github.com"
         asset_id = int(parts.path.split("/")[-1])
+        if (root / "redirect-assets").exists():
+            assert "%{redirect_url}" in sys.argv[sys.argv.index("--write-out") + 1]
+            scheme = (root / "redirect-assets").read_text()
+            print(f"{scheme}://storage.invalid/{asset_id}?signed=fixture302", end="")
+            sys.exit(0)
         assets = sorted((root / ("assets-" + str(asset_id // 1000))).iterdir())
         Path(sys.argv[sys.argv.index("--output") + 1]).write_bytes(assets[asset_id % 1000].read_bytes())
         print("200", end="")
@@ -202,12 +250,27 @@ def respond(value, status=200):
     sys.exit(0)
 
 if gitea:
-    path = unquote(url.removeprefix("https://codeberg.org/api/v1/repos/org/repo"))
+    base = f"https://{gitea_host}/api/v1"
+    path = unquote(url.removeprefix(f"{base}/repos/org/repo"))
     if not path:
-        respond({"clone_url": "https://codeberg.org/org/repo.git", "archived": False,
-                 "mirror": False, "permissions": {"push": True}, "has_pull_requests": True, "has_releases": True})
-    if url == "https://codeberg.org/api/v1/user":
+        assert method == "GET"
+        project = {"clone_url": f"https://{gitea_host}/org/repo.git", "archived": False,
+                   "mirror": False, "permissions": {"push": True}, "has_pull_requests": True, "has_releases": True}
+        if gitea_host == "gitea.test":
+            project["immutable_releases"] = True
+        respond(project)
+    if url == f"{base}/user":
         respond({"login": "fixture"})
+    if url == f"{base}/version":
+        assert method == "GET" and gitea_host == "gitea.test"
+        with (root / "version-requests").open("a") as log:
+            print("GET", file=log)
+        respond({"version": "29.0.0"})
+    if payload.get("draft") or gitea_host == "codeberg.org":
+        assert "make_latest" not in payload
+    if gitea_host == "gitea.test" and path.startswith("/releases") and method in ("POST", "PATCH"):
+        assert "immutable" not in payload
+        payload["immutable"] = not payload.get("draft", False)
     if path == "/tags" and method == "POST":
         git("update-ref", "refs/tags/" + payload["tag_name"], payload["target"], "0" * 40)
         respond({}, 201)
@@ -225,20 +288,46 @@ if gitea:
             (root / "gitea-22").unlink()
             respond({}, 204)
         assert path.endswith("/assets")  # both providers return the entire list
-        respond([{"id": i, "name": name, "browser_download_url": gitea_download + name}
-                 for i, name in [(7, "manual.txt"), (22, "tool.bin"), (11, "tool.bin")]
-                 if (root / f"gitea-{i}").exists()])
+        assets = []
+        for i, name in [(7, "manual.txt"), (22, "tool.bin"), (11, "tool.bin")]:
+            if (root / f"gitea-{i}").exists():
+                asset = {"id": i, "name": name, "browser_download_url": gitea_download + name}
+                digest = root / f"gitea-{i}.digest"
+                if digest.exists():
+                    asset["digest"] = digest.read_text()
+                assets.append(asset)
+        respond(assets)
 
 if url.startswith("https://gitlab.com/"):
     path = unquote(url.removeprefix("https://gitlab.com/api/v4/projects/org%2Frepo"))
     if url.endswith("/personal_access_tokens/self"):
+        permissions = root / "gitlab-permissions.json"
+        if permissions.exists():
+            respond({"active": True, "granular": True, "scopes": ["granular"], "granular_scopes": [
+                {"access": "user", "permissions": ["read_personal_access_token"]},
+                {"access": "selected_memberships", "project_id": 1, "permissions": json.loads(permissions.read_text())}
+            ]})
         respond({"active": True, "scopes": ["api"]})
     if not path:
         if (root / "read-commits").exists():
             tracked("project after commits", {"id": 1, "http_url_to_repo": "https://gitlab.com/org/repo.git"})
+        registry = {"package_registry_access_level": "disabled"} if (root / "registry-disabled").exists() else {}
         respond({"id": 1, "archived": False, "permissions": {"project_access": {"access_level": 30}},
                  "repository_access_level": "enabled", "merge_requests_access_level": "enabled",
-                 "http_url_to_repo": "https://gitlab.com/org/repo.git"})
+                 "http_url_to_repo": "https://gitlab.com/org/repo.git", **registry})
+    managed = root / "gitlab-mr.json"
+    if path == "/merge_requests" and method == "POST":
+        managed.write_text(json.dumps({"iid": 27, "state": "opened", "labels": [],
+                                      "source_project_id": 1, "target_project_id": 1, **payload}))
+    if managed.exists() and path.startswith("/merge_requests"):
+        mr = json.loads(managed.read_text())
+        mr["sha"] = git("rev-parse", mr["source_branch"])
+        if path.startswith("/merge_requests/27/notes"):
+            notes = root / "gitlab-notes.json"
+            respond(json.loads(notes.read_text()) if notes.exists() else [])
+        respond([mr] if path.startswith("/merge_requests?") else mr)
+    if path == "/members/all/5":
+        respond({"access_level": 30, "state": "active"})
     if path.startswith("/merge_requests?") and method == "GET":
         respond([])
     if tracker is not None:
@@ -248,7 +337,8 @@ if url.startswith("https://gitlab.com/"):
         if path.startswith("/repository/commits/"):
             if "project after commits" in tracker["fail"]:
                 (root / "read-commits").touch()
-            respond([{"iid": int(n), "state": "merged", "source_project_id": 1, "target_project_id": 1,
+            tracked("commit associations", [
+                     {"iid": int(n), "state": "merged", "source_project_id": 1, "target_project_id": 1,
                       "source_branch": pull.get("head", "topic"), "target_branch": pull["base"],
                       "description": pull["body"], "merged_at": pull["merged_at"]}
                      for n, pull in tracker["pulls"].items()])
@@ -272,9 +362,10 @@ if url.startswith("https://gitlab.com/"):
             respond({"iid": int(number), "project_id": 1, "state": issue["state"].replace("open", "opened")})
     if path == "/merge_requests/17":
         pr = json.loads((root / "pull.json").read_text())
+        merge = {} if pr["head"]["sha"] == pr["merge_commit_sha"] else {"merge_commit_sha": pr["merge_commit_sha"]}
         respond({"iid": 17, "source_project_id": 1, "target_project_id": 1,
                  "source_branch": pr["head"]["ref"], "target_branch": "main", "state": "merged",
-                 "sha": pr["head"]["sha"], "merge_commit_sha": pr["merge_commit_sha"],
+                 "sha": pr["head"]["sha"], **merge,
                  "title": pr["title"], "description": pr["body"]})
     if path == "/repository/tags" and method == "POST":
         git("update-ref", "refs/tags/" + payload["tag_name"], payload["ref"], "0" * 40)
@@ -283,7 +374,7 @@ if url.startswith("https://gitlab.com/"):
         tag = path.split("/")[-1]
         if not git("tag", "--list", tag):
             respond({}, 404)
-        respond({"name": tag, "commit": {"id": git("rev-parse", tag)}})
+        respond({"name": tag, "commit": {"id": git("rev-parse", tag + "^{commit}")}})
     if path.startswith("/releases/"):
         record = root / ("release-" + path.split("/")[-1])
         if (root / "racing-gitlab-release").exists():
@@ -300,11 +391,23 @@ if url.startswith("https://gitlab.com/"):
         for link in payload.get("assets", {}).get("links", []):
             digest, _, name = urlsplit(link["url"]).path.split("/")[-3:]
             assert name == link["name"] and (root / digest / name).is_file()
-        payload["commit"] = {"id": git("rev-parse", payload["tag_name"])}
+        payload["commit"] = {"id": git("rev-parse", payload["tag_name"] + "^{commit}")}
         payload["_links"] = {"self": f"https://gitlab.com/org/repo/-/releases/{payload['tag_name']}"}
         record.write_text(json.dumps(payload))
         respond(payload, 201)
     respond({}, 500)
+
+if url == "https://api.github.com/graphql" and "mergeCommit" in payload["query"]:
+    assert method == "POST" and "mergeCommit { oid }" in payload["query"]
+    number = payload["variables"]["number"]
+    assert payload["variables"] == {"owner": "org", "repo": "repo", "number": number}
+    pull = json.loads((root / ("promotion.json" if number == 18 else "pull.json")).read_text())
+    if pull["number"] != number:
+        history = json.loads((root / "pull-associations").read_text())
+        pull = next(p for rows in history.values() for p in rows if p["number"] == number)
+    respond({"data": {"repository": {"pullRequest": {
+        "number": pull["number"], "merged": bool(pull.get("merged_at")),
+        "mergeCommit": {"oid": pull.get("merge_commit_sha")}}}}})
 
 if method == "POST":
     with (root / "writes").open("a") as log:
@@ -373,7 +476,14 @@ if (root / "mock-comments").exists():
         respond(comments)
 associations = root / "pull-associations"
 if associations.exists() and path.startswith("/commits/") and "/pulls?" in path:
-    respond(json.loads(associations.read_text()).get(path.split("/")[2], []))
+    pulls = json.loads(associations.read_text()).get(path.split("/")[2], [])
+    query = parse_qs(urlsplit(url).query)
+    assert query["per_page"] == ["100"]
+    page = int(query.get("page", ["1"])[0])
+    pulls = pulls[(page - 1) * 100:page * 100]
+    for pull in pulls:
+        pull.pop("merge_commit_sha", None)
+    respond(pulls)
 if path.startswith("/issues/") and "/comments?" in path:
     respond([])
 if path.startswith("/issues/") and path.removeprefix("/issues/").isdigit():
@@ -444,10 +554,11 @@ if path.startswith("/pulls?") or path == "/pulls" or (path.startswith("/pulls/")
     pr.update(number=18, state="open", merged_at=None, body=managed_body)
     pr["head"]["sha"] = git("rev-parse", "bumpthis/release/main")
     respond([pr] if method == "GET" else pr)
-if path == "/pulls/18":
-    respond(json.loads((root / "promotion.json").read_text()))
-if path == "/pulls/17":
-    respond(json.loads((root / "pull.json").read_text()))
+if path in ("/pulls/17", "/pulls/18"):
+    pr = json.loads((root / ("pull.json" if path == "/pulls/17" else "promotion.json")).read_text())
+    if not gitea:
+        pr.pop("merge_commit_sha", None)
+    respond(pr)
 if path.startswith("/git/ref/tags/"):
     ref = "refs/tags/" + path.removeprefix("/git/ref/tags/")
     if subprocess.run(["git", "-C", root, "show-ref", "--verify", "--quiet", ref]).returncode:

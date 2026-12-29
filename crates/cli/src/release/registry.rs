@@ -444,7 +444,7 @@ impl Package {
 }
 
 impl Packages {
-    pub(super) fn select(&mut self, target: Option<Target>) -> Result<(), Diagnostic> {
+    fn require_builtin_registries(&self) -> Result<(), Diagnostic> {
         if self
             .ordered
             .iter()
@@ -454,6 +454,11 @@ impl Packages {
                 "Separate package jobs require built-in registries.",
             ));
         }
+        Ok(())
+    }
+
+    pub(super) fn select(&mut self, target: Option<Target>) -> Result<(), Diagnostic> {
+        self.require_builtin_registries()?;
         self.ordered.retain(|pkg| {
             matches!(
                 (target, &pkg.registry),
@@ -461,6 +466,18 @@ impl Packages {
                     | (Some(Target::Npm), Destination::Npm(_))
             )
         });
+        Ok(())
+    }
+
+    /// The registry jobs already checked the bytes. The final job only reads
+    /// the published versions and never packs or uploads with the forge token.
+    pub(super) fn verify_published(&self, repo: &IntegratedRelease) -> Result<(), Diagnostic> {
+        self.require_builtin_registries()?;
+        for package in &self.ordered {
+            if !package.is_published(repo)? {
+                return Err(package.error("Package version is not published."));
+            }
+        }
         Ok(())
     }
 

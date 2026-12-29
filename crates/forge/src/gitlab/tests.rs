@@ -180,12 +180,127 @@ fn writable() -> Vec<Exchange> {
 fn rejects_insufficient_token_scopes_before_the_first_write() {
     for reply in [
         get("token", 200, json!({"active":true,"scopes":["read_api"]})),
+        get("token", 200, json!({"active":false,"scopes":["api"]})),
+        get(
+            "token",
+            200,
+            json!({"active":true,"scopes":["granular"],"granular":true}),
+        ),
         get("token", 403, json!({})),
     ] {
         assert!(
             server(vec![get("", 200, project()), reply])
                 .apply(&[managed_mr()])
                 .is_err()
+        );
+    }
+}
+
+fn granular(permissions: &[&str]) -> Value {
+    json!({"active":true,"granular":true,"scopes":["granular"],"granular_scopes":[
+        {"access":"user","permissions":["read_personal_access_token"]},
+        {"access":"selected_memberships","project_id":23,"group_id":null,"permissions":permissions}
+    ]})
+}
+
+fn with_token(info: Value) -> GitLab {
+    server(vec![get("", 200, project()), get("token", 200, info)])
+}
+
+#[test]
+fn fine_grained_preparation_and_publication_have_independent_permissions() {
+    use Capability::*;
+    for (required, excluded, permissions) in [
+        (
+            [PullRequestMetadata, ManagedBranch, ManagedPullRequest],
+            ReleaseCreate,
+            &[
+                "read_project",
+                "download_code",
+                "push_code",
+                "read_merge_request",
+                "create_merge_request",
+                "update_merge_request",
+            ][..],
+        ),
+        (
+            [PullRequestMetadata, ReleaseLookup, ReleaseCreate],
+            ManagedBranch,
+            &[
+                "read_project",
+                "download_code",
+                "read_merge_request",
+                "read_repository_tag",
+                "create_repository_tag",
+                "read_release",
+                "create_release",
+            ][..],
+        ),
+    ] {
+        let token = granular(permissions);
+        with_token(token.clone()).require(&required).unwrap();
+        let available = with_token(token).capabilities().unwrap();
+        assert!(required.iter().all(|cap| available.contains(cap)));
+        assert!(!available.contains(&excluded));
+        for missing in 0..permissions.len() {
+            let mut partial = permissions.to_vec();
+            let removed = partial.remove(missing);
+            assert!(
+                with_token(granular(&partial)).require(&required).is_err(),
+                "{removed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fine_grained_push_requires_an_active_grant_covering_this_project() {
+    let mut token = granular(&["read_project", "download_code"]);
+    let grants = token["granular_scopes"].as_array_mut().unwrap();
+    grants.push(json!({"access":"all_memberships","permissions":["push_code"]}));
+    let branch = &[Capability::ManagedBranch];
+    with_token(token.clone()).require(branch).unwrap();
+    let mut inactive = token.clone();
+    inactive["active"] = json!(false);
+    assert!(with_token(inactive).require(branch).is_err());
+    token["scopes"] = json!(["api"]);
+    for boundary in [
+        json!({"access":"selected_memberships","project_id":24}),
+        json!({"access":"selected_memberships","group_id":23}),
+        json!({"access":"selected_memberships","project_id":23,"group_id":23}),
+        json!({"access":"personal_projects"}),
+        json!({"access":"user"}),
+        json!({"access":"all_memberships","project_id":23}),
+    ] {
+        token["granular_scopes"][2] = boundary;
+        token["granular_scopes"][2]["permissions"] = json!(["push_code"]);
+        let error = with_token(token.clone()).require(branch).unwrap_err();
+        assert!(error.to_string().contains("fine-grained permissions"));
+    }
+}
+
+#[test]
+fn fine_grained_batch_checks_rest_branch_permissions_before_any_write() {
+    let branch = Change::Branch {
+        name: Branch::new("rel/main").unwrap(),
+        target: ObjectId::new(SHA).unwrap(),
+    };
+    let changes = [managed_mr(), branch];
+    let permissions = [
+        "read_project",
+        "read_merge_request",
+        "create_merge_request",
+        "update_merge_request",
+        "read_branch",
+        "create_branch",
+        "push_code",
+    ];
+    for missing in 0..permissions.len() {
+        let mut partial = permissions.to_vec();
+        let removed = partial.remove(missing);
+        assert!(
+            with_token(granular(&partial)).apply(&changes).is_err(),
+            "{removed}"
         );
     }
 }
@@ -200,6 +315,18 @@ fn manages_only_an_open_merge_request_with_the_same_project_and_branches() {
             existing["source_project_id"] = json!(99);
         }
         let mut steps = writable();
+        if mode == "new" {
+            steps[1] = get(
+                "token",
+                200,
+                granular(&[
+                    "read_project",
+                    "read_merge_request",
+                    "create_merge_request",
+                    "update_merge_request",
+                ]),
+            );
+        }
         let list = match mode {
             "new" => json!([]),
             "ambiguous" => json!([existing, existing]),
@@ -418,11 +545,15 @@ fn stops_publication_if_it_cannot_confirm_the_created_tag() {
 #[test]
 fn reads_the_integrated_gitlab_revision_from_the_same_project_merge_request() {
     use crate::ReleasePulls;
-    for (state, merged, merge, squash, expected) in [
+    const SQUASH: &str = "2222222222222222222222222222222222222222";
+    for (state, merge, squash, legacy, expected) in [
         ("merged", None, None, None, Some(SHA)),
-        ("merged", Some(OTHER), Some(SHA), Some(SHA), Some(OTHER)),
-        ("merged", None, Some(OTHER), Some(SHA), Some(OTHER)),
+        ("merged", Some(OTHER), None, None, Some(OTHER)),
+        ("merged", None, Some(SQUASH), None, Some(SQUASH)),
+        ("merged", Some(OTHER), Some(SQUASH), Some(SHA), Some(OTHER)),
+        ("merged", None, Some(SQUASH), Some(OTHER), Some(SQUASH)),
         ("merged", None, None, Some(OTHER), Some(OTHER)),
+        ("merged", Some("invalid"), Some(SQUASH), Some(OTHER), None),
         ("closed", None, None, None, None),
     ] {
         let mut record = mr();
@@ -430,7 +561,9 @@ fn reads_the_integrated_gitlab_revision_from_the_same_project_merge_request() {
         record["description"] = json!("Managed by bumpthis for main.");
         record["source_branch"] = json!("bumpthis/release/main");
         record["state"] = json!(state);
-        record["merged_commit_sha"] = json!(merged);
+        if let Some(legacy) = legacy {
+            record["merged_commit_sha"] = json!(legacy);
+        }
         record["merge_commit_sha"] = json!(merge);
         record["squash_commit_sha"] = json!(squash);
         let lab = server(vec![
@@ -438,7 +571,12 @@ fn reads_the_integrated_gitlab_revision_from_the_same_project_merge_request() {
             get("", 200, project()),
         ]);
         let verified = lab.merged_pull(17, &Branch::new("main").unwrap()).ok();
-        assert_eq!(verified.as_ref().map(|pr| pr.integrated.as_str()), expected);
+        assert_eq!(
+            verified
+                .as_ref()
+                .map(|pr| (pr.head.as_str(), pr.integrated.as_str())),
+            expected.map(|integrated| (SHA, integrated))
+        );
     }
 }
 

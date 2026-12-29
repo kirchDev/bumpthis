@@ -63,6 +63,14 @@ impl Client {
         reply
     }
 
+    fn modern(&mut self, method: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{}
+        });
+        self.request(method, params)
+    }
+
     fn next(&mut self, arguments: Value) -> Value {
         self.request(
             "tools/call",
@@ -134,14 +142,108 @@ fn preview_changelog_matches_cli_for_pending_and_quiet_repositories() {
 #[test]
 fn handshake_negotiates_tools_and_eof_stops_the_server() {
     let repo = Repo::new();
-    for (requested, expected) in [("2025-06-18", "2025-06-18"), ("future", "2025-11-25")] {
+    for (requested, expected) in [
+        ("2025-06-18", "2025-06-18"),
+        ("2025-11-25", "2025-11-25"),
+        ("2026-07-28", "2025-11-25"),
+        ("future", "2025-11-25"),
+    ] {
         let mut client = Client::launch(&repo);
         let info = client.initialize(requested);
         assert_eq!(info["protocolVersion"], expected);
         assert_eq!(info["serverInfo"]["name"], "bumpthis");
-        assert!(info["capabilities"]["tools"].is_object());
+        assert_eq!(info["capabilities"], json!({"tools":{}}));
+        assert!(info.get("resultType").is_none());
+        assert_eq!(client.request("ping", json!({}))["result"], json!({}));
         client.disconnect();
     }
+}
+
+#[test]
+fn modern_discovery_and_tool_diagnostics_share_the_same_stdio_stream() {
+    let repo = Repo::new();
+    let mut client = Client::launch(&repo);
+    let discovery = client.modern("server/discover", json!({}));
+    let info = &discovery["result"];
+    assert_eq!(info["capabilities"], json!({"tools":{}}));
+    assert_eq!(
+        info["supportedVersions"],
+        json!(["2026-07-28", "2025-11-25", "2025-06-18"])
+    );
+    client.send(
+        json!({"jsonrpc":"2.0", "method":"notifications/cancelled", "params":{"requestId":1}}),
+    );
+    assert_eq!(client.modern("ping", json!({}))["error"]["code"], -32601);
+    let listed = client.modern("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 7);
+    assert!(
+        tools
+            .iter()
+            .all(|tool| tool["annotations"]["readOnlyHint"] == true)
+    );
+    assert_eq!(listed["result"]["_meta"], info["_meta"]);
+
+    let invalid = client.modern(
+        "tools/call",
+        json!({"name":"next_version","arguments":{"path":false}}),
+    );
+    let result = &invalid["result"];
+    assert_eq!(result["_meta"], info["_meta"]);
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["isError"], true);
+    let document = &result["structuredContent"];
+    assert_eq!(document["error"]["code"], "mcp.invalid_arguments");
+    assert_eq!(
+        result["content"],
+        json!([{"type":"text","text":document.to_string()}])
+    );
+    client.disconnect();
+}
+
+#[test]
+fn modern_calls_work_without_discovery_and_preserve_cli_success_and_failure_documents() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.2.3"]);
+    repo.commit("fix: restore search");
+    let refs = repo.git(&["show-ref"]);
+    let mut client = Client::launch(&repo);
+    for (arguments, args, failed) in [
+        (json!({}), vec!["--json"], false),
+        (
+            json!({"path":"missing"}),
+            vec!["--path", "missing", "--json"],
+            true,
+        ),
+    ] {
+        let reply = client.modern(
+            "tools/call",
+            json!({
+                "name":"next_version", "arguments":arguments
+            }),
+        );
+        let result = &reply["result"];
+        assert_eq!(result["resultType"], "complete", "{reply}");
+        assert_eq!(
+            result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+            "bumpthis"
+        );
+        assert!(result.get("cacheScope").is_none());
+        assert!(result.get("ttlMs").is_none());
+        assert_eq!(result["isError"], failed);
+        let cli = repo.run("next", &args);
+        assert_eq!(cli.status.success(), !failed);
+        let expected = serde_json::from_slice::<Value>(&cli.stdout).unwrap();
+        assert_eq!(result["structuredContent"], expected);
+        assert_eq!(
+            result["content"],
+            json!([{"type":"text","text":expected.to_string()}])
+        );
+    }
+    assert_eq!(repo.git(&["show-ref"]), refs);
+    assert!(repo.git(&["status", "--porcelain"]).is_empty());
+    client.disconnect();
 }
 
 #[test]
@@ -442,7 +544,7 @@ fn malformed_messages_are_protocol_errors_and_leave_the_session_usable() {
     let mut client = Client::launch(&repo);
     writeln!(client.child.stdin.as_mut().unwrap(), "{{").unwrap();
     let parse_error = client.reply();
-    assert_eq!(parse_error["id"], Value::Null);
+    assert!(parse_error.get("id").is_none());
     assert_eq!(parse_error["error"]["code"], -32700);
     for (method, params, code) in [
         (
@@ -450,7 +552,7 @@ fn malformed_messages_are_protocol_errors_and_leave_the_session_usable() {
             json!({"protocolVersion":"2025-11-25"}),
             -32602,
         ),
-        ("tools/list", json!({}), -32600),
+        ("tools/list", json!({}), -32602),
     ] {
         assert_eq!(client.request(method, params)["error"]["code"], code);
     }

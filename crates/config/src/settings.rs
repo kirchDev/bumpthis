@@ -172,6 +172,7 @@ pub struct Config {
     pub prerelease_labels: BTreeMap<String, String>,
     pub changelog: ChangelogOptions,
     pub integration_branches: Vec<String>,
+    pub fast_forward_integration_branches: bool,
     pub attachments: BTreeMap<String, Vec<String>>,
     pub verification: Verification,
     pub release_comments: bool,
@@ -194,7 +195,7 @@ pub struct Config {
     pub linked_groups: BTreeMap<String, Vec<String>>,
     /// Components that take the next version of one shared line when they release.
     pub version_families: BTreeMap<String, Vec<String>>,
-    /// The component whose releases carry GitHub's "Latest" label.
+    /// The component whose highest stable release gets the "Latest" label on GitHub and Gitea 29 or later.
     pub latest_release: Option<String>,
     /// Internal component names required by each dependent.
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
@@ -227,6 +228,7 @@ impl Default for Config {
                 .collect(),
             changelog: ChangelogOptions::default(),
             integration_branches: Vec::new(),
+            fast_forward_integration_branches: false,
             draft: false,
             major_tag: false,
             signoff: None,
@@ -443,6 +445,9 @@ pub(crate) struct Settings {
     /// Head branches whose promotion merges keep individual commit entries in release notes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     integration_branches: Vec<String>,
+    /// Fast-forward existing integration branches after a complete stable release.
+    #[serde(skip_serializing_if = "is_default")]
+    fast_forward_integration_branches: bool,
     /// Groups of components that always release together.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(test, schemars(extend(
@@ -457,7 +462,7 @@ pub(crate) struct Settings {
         "allOf" = [{"additionalProperties": {"type": "array", "minItems": 1, "uniqueItems": true}}]
     )))]
     version_families: BTreeMap<String, Vec<String>>,
-    /// Component whose GitHub releases receive the Latest label.
+    /// Component whose highest stable release gets the Latest label on GitHub and Gitea 29 or later.
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_release: Option<String>,
     /// Include commits that change no files in release calculations.
@@ -685,6 +690,7 @@ impl Settings {
             version_targets: config.version_targets.clone(),
             changelog: config.changelog.clone(),
             integration_branches: config.integration_branches.clone(),
+            fast_forward_integration_branches: config.fast_forward_integration_branches,
             api_minimum: config.api_minimum,
             version_scheme: config.version_scheme,
             calver_pattern: config.calver_pattern.map(|pattern| pattern.to_string()),
@@ -803,6 +809,7 @@ impl Settings {
             initial_version: self.version_scheme.implementation().default_initial(),
             changelog: self.changelog,
             integration_branches: self.integration_branches,
+            fast_forward_integration_branches: self.fast_forward_integration_branches,
             attachments: self.attachments,
             verification: self.verification,
             notifications: self.notifications,

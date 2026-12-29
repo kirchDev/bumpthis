@@ -1,4 +1,4 @@
-use crate::{Error, drafts::Provider, http::Rest};
+use crate::{Error, drafts::Provider, github, http::Rest};
 use serde_json::json;
 use std::{
     io::Write,
@@ -19,13 +19,8 @@ impl From<Provider> for Format<'_> {
         }
     }
 }
-pub(super) fn file(
-    api: &Rest,
-    provider: Format<'_>,
-    url: &str,
-    path: &Path,
-    upload: bool,
-) -> Result<Vec<u8>, Error> {
+
+fn curl() -> Command {
     let mut cmd = Command::new("curl");
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -39,11 +34,31 @@ pub(super) fn file(
             "300",
             "--config",
             "-",
-            "--url",
-            url,
-            "--write-out",
-            "%{http_code}",
         ]);
+    cmd
+}
+
+pub(super) fn file(
+    api: &Rest,
+    provider: Format<'_>,
+    url: &str,
+    path: &Path,
+    upload: bool,
+) -> Result<Vec<u8>, Error> {
+    let mut cmd = curl();
+    let github_download = matches!(provider, Format::GitHub) && !upload;
+    let trailer = if github_download {
+        "%{redirect_url}%{http_code}"
+    } else {
+        "%{http_code}"
+    };
+    cmd.args(["--url", url, "--write-out", trailer]);
+    if matches!(provider, Format::GitHub) {
+        cmd.args(["--header", github::rest_version(&api.token.host)]);
+        if upload {
+            cmd.args(["--header", github::REST_ACCEPT]);
+        }
+    }
     let config = match provider {
         Format::GitLab => format!("user = {}\n", json!(format!("oauth2:{}", api.token.secret))),
         Format::Bitbucket(_) | Format::GitHub | Format::Gitea => {
@@ -93,19 +108,47 @@ pub(super) fn file(
             }
         }
     } else {
-        // curl strips Authorization on cross-origin redirects.
+        // curl strips Authorization on cross-origin redirects, but forwards custom headers.
+        if !github_download {
+            cmd.args(["--location", "--proto-redir", "=https"]);
+        }
         cmd.args([
             "--request",
             "GET",
-            "--location",
-            "--proto-redir",
-            "=https",
             "--header",
             "Accept: application/octet-stream",
             "--output",
         ])
         .arg(path);
     }
+    let (mut status, mut body) = run(cmd, &config)?;
+    if github_download && status == 302 {
+        // A signed storage URL is itself a credential. Keep it on stdin and
+        // start a clean transfer without the GitHub headers or bearer token.
+        let location = std::str::from_utf8(&body).map_err(|_| Error::InvalidResponse)?;
+        if !location.starts_with("https://") || location.contains(char::is_control) {
+            return Err(Error::InvalidResponse);
+        }
+        let mut download = curl();
+        download
+            .args([
+                "--location",
+                "--proto-redir",
+                "=https",
+                "--write-out",
+                "%{http_code}",
+                "--output",
+            ])
+            .arg(path);
+        (status, body) = run(download, &format!("url = {}\n", json!(location)))?;
+    }
+    if !(200..300).contains(&status) {
+        return Err(Error::Http(status));
+    }
+    Ok(body)
+}
+
+fn run(mut cmd: Command, config: &str) -> Result<(u16, Vec<u8>), Error> {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -117,18 +160,15 @@ pub(super) fn file(
     if sent.is_err() || !output.status.success() {
         return Err(Error::Transport);
     }
-    // Only multipart uploads return attachment metadata on stdout, before the status.
+    // Attachment metadata or a redirect URL can precede the three-digit status.
     let mut body = output.stdout;
     let end = body.len().checked_sub(3).ok_or(Error::Transport)?;
     let status: u16 = std::str::from_utf8(&body[end..])
         .ok()
         .and_then(|s| s.parse().ok())
         .ok_or(Error::Transport)?;
-    if !(200..300).contains(&status) {
-        return Err(Error::Http(status));
-    }
     body.truncate(end);
-    Ok(body)
+    Ok((status, body))
 }
 
 /// A lost upload response is recoverable when the subsequent read finds the file.

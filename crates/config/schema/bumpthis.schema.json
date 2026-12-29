@@ -917,6 +917,10 @@
       "description": "Create draft releases.",
       "type": "boolean"
     },
+    "fast-forward-integration-branches": {
+      "description": "Fast-forward existing integration branches after a complete stable release.",
+      "type": "boolean"
+    },
     "feature-as-patch-before-one": {
       "default": null,
       "description": "Use a patch bump for nonbreaking features below version 1.0.0.",
@@ -944,7 +948,7 @@
       "type": "array"
     },
     "latest-release": {
-      "description": "Component whose GitHub releases receive the Latest label.",
+      "description": "Component whose highest stable release gets the Latest label on GitHub and Gitea 29 or later.",
       "type": ["string", "null"]
     },
     "linked-groups": {

@@ -73,7 +73,7 @@ fn enrich(hub: &GitHub, prediction: &mut Prediction, release_notes: bool) {
                 &mut pulls,
             );
         }
-        apply_note_associations(prediction, &pulls);
+        apply_note_associations(hub, prediction, &pulls, &mut HashMap::new());
         if credit && let Some(notes) = &prediction.note_pulls {
             for commit in &mut prediction.state.commits {
                 if associations.contains_key(&commit.id)
@@ -100,6 +100,7 @@ pub(super) fn enrich_managed<'a>(
     predictions: impl IntoIterator<Item = &'a mut Prediction>,
 ) {
     let mut pulls = HashMap::new();
+    let mut merges = HashMap::new();
     let mut lookup_available = true;
     for prediction in predictions {
         if prediction.integration_branches.is_empty()
@@ -120,7 +121,7 @@ pub(super) fn enrich_managed<'a>(
                 &mut pulls,
             );
         }
-        apply_note_associations(prediction, &pulls);
+        apply_note_associations(hub, prediction, &pulls, &mut merges);
         if lookup_available && let Some(notes) = &prediction.note_pulls {
             let promoted = prediction.state.commits.iter().filter_map(|commit| {
                 let (number, _) = notes.entry(&commit.id)?;
@@ -129,7 +130,7 @@ pub(super) fn enrich_managed<'a>(
                     .then_some(commit.id.as_str())
             });
             lookup_available = collect_pulls(hub, promoted, &mut pulls);
-            apply_note_associations(prediction, &pulls);
+            apply_note_associations(hub, prediction, &pulls, &mut merges);
         }
     }
 }
@@ -156,18 +157,45 @@ fn collect_pulls<'a>(
     true
 }
 
-fn apply_note_associations(prediction: &mut Prediction, pulls: &HashMap<String, Vec<CommitPull>>) {
+fn apply_note_associations(
+    hub: &GitHub,
+    prediction: &mut Prediction,
+    pulls: &HashMap<String, Vec<CommitPull>>,
+    merges: &mut HashMap<u64, Option<ObjectId>>,
+) {
     let offline = &prediction.state.pull_requests;
+    // REST associations also list the commits inside a promotion. Only look
+    // up its merge OID once, even when it contains many other pull requests.
+    for pull in offline
+        .merge_commits()
+        .filter_map(|id| pulls.get(id))
+        .flatten()
+    {
+        if pull.merge_commit_sha.is_none()
+            && pull
+                .head_ref
+                .as_ref()
+                .is_some_and(|head| prediction.integration_branches.contains(head))
+        {
+            merges
+                .entry(pull.number)
+                .or_insert_with(|| hub.merge_commit(pull.number).ok());
+        }
+    }
     let heads = pulls
         .iter()
         .flat_map(|(id, found)| found.iter().map(move |pull| (id, pull)))
         .filter_map(|(id, pull)| {
-            let merge = pull.merge_commit_sha.as_deref().or_else(|| {
-                offline
-                    .entry(id)
-                    .is_some_and(|(number, _)| number == pull.number)
-                    .then_some(id.as_str())
-            })?;
+            let merge = pull
+                .merge_commit_sha
+                .as_deref()
+                .or_else(|| merges.get(&pull.number)?.as_ref().map(ObjectId::as_str))
+                .or_else(|| {
+                    offline
+                        .entry(id)
+                        .is_some_and(|(number, _)| number == pull.number)
+                        .then_some(id.as_str())
+                })?;
             Some((merge, pull.number, pull.head_ref.as_deref()?))
         });
     prediction.note_pulls = offline.for_release_notes(&prediction.integration_branches, heads);

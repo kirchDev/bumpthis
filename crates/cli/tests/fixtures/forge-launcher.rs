@@ -13,7 +13,13 @@ fn git(script: &Path) -> Command {
         .to_str()
         .unwrap()
         .replace(std::path::MAIN_SEPARATOR, "/");
-    for host in ["github.com", "bitbucket.org", "gitlab.com", "codeberg.org"] {
+    for host in [
+        "github.com",
+        "bitbucket.org",
+        "gitlab.com",
+        "codeberg.org",
+        "gitea.test",
+    ] {
         cmd.arg("-c").arg(format!(
             "url.{remote}.insteadOf=https://{host}/org/repo.git"
         ));
@@ -27,20 +33,35 @@ fn git(script: &Path) -> Command {
             .unwrap();
         writeln!(log, "fetch").unwrap();
     }
+    let run = |args: &[&str]| {
+        assert!(
+            Command::new(real_git)
+                .current_dir(root)
+                .env("PATH", &path)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    if args.iter().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == "refs/heads/dev" || arg.ends_with(":refs/heads/dev")
+    }) {
+        let operation = if args.iter().any(|arg| arg == "push") {
+            if let Ok(tip) = fs::read_to_string(root.join("race-dev")) {
+                fs::remove_file(root.join("race-dev")).unwrap();
+                run(&["update-ref", "refs/heads/dev", &tip]);
+            }
+            "push"
+        } else {
+            "read"
+        };
+        fs::write(root.join(format!("dev-{operation}")), "").unwrap();
+    }
     let racing = root.join("racing-head");
     if args.iter().any(|arg| arg == "push") && racing.is_file() {
         let head = fs::read_to_string(&racing).unwrap();
-        let run = |args: &[&str]| {
-            assert!(
-                Command::new(real_git)
-                    .current_dir(root)
-                    .env("PATH", &path)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        };
         run(&["update-ref", "refs/heads/bumpthis/release/main", &head]);
         fs::rename(racing, root.join("raced")).unwrap();
         run(&[
@@ -91,17 +112,18 @@ fn forward_request(address: &str) {
         .unwrap();
     pipe.write_all(&request).unwrap();
     #[cfg(unix)]
-    {
+    let mut pipe = {
         let mut size = [0; 4];
         pipe.read_exact(&mut size).unwrap();
-        io::copy(
-            &mut pipe.take(u32::from_be_bytes(size).into()),
-            &mut io::stdout(),
-        )
-        .unwrap();
-    }
-    #[cfg(windows)]
+        pipe.take(u32::from_be_bytes(size).into())
+    };
+    // Each response starts with the exit status of this curl invocation.
+    let mut status = [0];
+    pipe.read_exact(&mut status).unwrap();
     io::copy(&mut pipe, &mut io::stdout()).unwrap();
+    if status[0] != 0 {
+        std::process::exit(status[0].into());
+    }
 }
 
 fn main() {

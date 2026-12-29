@@ -71,11 +71,15 @@ fn previews_each_component_and_commit_without_writing_on_cancel() {
 }
 
 fn merged() -> (Repo, std::ffi::OsString, serde_json::Value) {
+    merged_with("[publish]\nwidget = 'npm'")
+}
+
+fn merged_with(settings: &str) -> (Repo, std::ffi::OsString, serde_json::Value) {
     let repo = pending();
     let path = forge::mock_forge(&repo);
     fs::write(
         repo.0.join("bumpthis.toml"),
-        "[publish]\nwidget = 'npm'\n[components.widget]\n",
+        format!("{settings}\n[components.widget]\n"),
     )
     .unwrap();
     repo.git(&["add", "bumpthis.toml"]);
@@ -99,6 +103,30 @@ fn merged() -> (Repo, std::ffi::OsString, serde_json::Value) {
     forge::release_api(&repo);
     fs::write(repo.0.join("pull.json"), pull.to_string()).unwrap();
     (repo, path, pull)
+}
+
+#[test]
+fn interactive_publication_updates_integration_branches_only_after_the_complete_release() {
+    for packages in ["[publish]\nwidget = 'npm'", ""] {
+        let settings = format!(
+            "fast-forward-integration-branches = true\nintegration-branches = ['dev']\nclose-released-issues = false\n{packages}"
+        );
+        let (repo, path, pull) = merged_with(&settings);
+        let before = repo.git(&["rev-parse", "main^1"]);
+        repo.git(&["branch", "dev", &before]);
+        let cancel = tui(&repo, &path, &["--pr", "17"], b"no\n");
+        assert!(cancel.status.success(), "{cancel:?}");
+        assert_eq!(repo.git(&["rev-parse", "dev"]), before);
+        let out = tui(&repo, &path, &["--pr", "17"], b"yes\n");
+        assert!(out.status.success(), "{out:?}");
+        let after = repo.git(&["rev-parse", "dev"]);
+        if packages.is_empty() {
+            assert_eq!(after, pull["merge_commit_sha"]);
+        } else {
+            assert_eq!(after, before);
+            assert!(!repo.0.join("dev-read").exists());
+        }
+    }
 }
 
 #[test]

@@ -84,6 +84,15 @@ impl Rest {
         project: &str,
         base: &Branch,
     ) -> Result<crate::MergedPull, Error> {
+        let (pr, integrated) = self.local_pull(number, project)?;
+        crate::MergedPull::verified(pr, number, base, integrated)
+    }
+
+    pub(super) fn local_pull(
+        &self,
+        number: u64,
+        project: &str,
+    ) -> Result<(PullRequest, Option<String>), Error> {
         let mut pr: PullResponse = self.request("GET", &format!("/pulls/{number}"), None)?;
         for repo in [&pr.head.repo, &pr.base.repo] {
             if !repo
@@ -96,7 +105,7 @@ impl Rest {
             }
         }
         let integrated = pr.merge_commit_sha.take();
-        crate::MergedPull::verified(pr.metadata()?, number, base, integrated)
+        Ok((pr.metadata()?, integrated))
     }
 
     pub(super) fn create_pull(

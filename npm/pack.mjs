@@ -65,10 +65,33 @@ function pack(directory, manifest) {
       '--pack-destination',
       output
     ],
-    { cwd: output, encoding: 'utf8' }
+    {
+      cwd: output,
+      encoding: 'utf8',
+      // Node can hang when npm exits while it compiles in the background
+      // (nodejs/node#64274). The interpreter never does.
+      env: {
+        ...process.env,
+        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --jitless`.trim()
+      }
+    }
   );
-  const [record] = JSON.parse(metadata);
-  if (record.name !== manifest.name || record.version !== version) {
+  // npm 11 returns an array, npm 12 keys the result by package name.
+  const records = JSON.parse(metadata);
+  const record = Array.isArray(records) ? records[0] : records?.[manifest.name];
+  const basename = manifest.name.replace('@', '').replace('/', '-');
+  const filename = `${basename}-${version}.tgz`;
+  const integrity = createHash('sha512')
+    .update(readFileSync(join(output, filename)))
+    .digest('base64');
+  if (
+    !record ||
+    Object.keys(records).length !== 1 ||
+    record.name !== manifest.name ||
+    record.version !== version ||
+    record.filename !== filename ||
+    record.integrity !== `sha512-${integrity}`
+  ) {
     throw new Error(
       `Unexpected npm pack result for ${manifest.name}@${version}`
     );

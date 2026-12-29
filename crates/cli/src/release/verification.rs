@@ -28,7 +28,7 @@ pub(super) fn setting(name: &str) -> Result<String, Diagnostic> {
         .ok_or_else(|| error(format!("Set {name} for release verification.")))
 }
 
-fn input_dir(repo: &IntegratedRelease) -> PathBuf {
+pub(super) fn input_dir(repo: &IntegratedRelease) -> PathBuf {
     repo.path().join(".git/bumpthis-inputs")
 }
 
@@ -143,7 +143,7 @@ pub(super) fn reconcile(
     };
     if key.is_some() {
         let create = mode == PublicationMode::Publish;
-        if create {
+        if create && client.package_registry().is_none() {
             client
                 .require(&[Capability::ReleaseCreate])
                 .map_err(forge_error)?;

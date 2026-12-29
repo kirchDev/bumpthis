@@ -3,15 +3,18 @@
 //! Online callers select a repository from Git (optionally naming a remote) or
 //! supply a host and project with [`Repository::new`]. Bind the environment
 //! credential to a trusted host independently of that selection. The GitHub
-//! adapter uses `curl` on PATH, reads `GITHUB_TOKEN` before `GH_TOKEN`, and
-//! defaults to `https://api.github.com` or the enterprise host's `/api/v3`.
+//! adapter uses `curl` on PATH and reads `GITHUB_TOKEN` before `GH_TOKEN`.
+//! GitHub.com and GHE.com use `https://api.<host>` and REST `2026-03-10`.
+//! Enterprise Server defaults to `https://<host>/api/v3` and REST `2022-11-28`.
+//! Allow GraphQL reads to resolve the integrated commit of a merged pull request.
 //!
 //! For GitLab, call [`GitLab::new`] with [`GitLabToken::from_env`], which reads
 //! `GITLAB_TOKEN`. The default base is `https://<host>/api/v4`. For an instance
 //! mounted at a prefix, pass its complete API base (e.g. `https://forge.example/gitlab/api/v4`)
 //! and the project path relative to the instance (e.g. `team/subgroup/repo`).
-//! Writes check the project features, membership and active access token's
-//! `api` scope. Advancing a branch uses a non-forced Git push over HTTPS.
+//! Writes check project features, membership and an active token with `api` scope
+//! or the fine-grained permissions for the requested operations. Advancing a
+//! branch uses a non-forced Git push over HTTPS.
 //!
 //! For Bitbucket Cloud, use [`BitbucketCloud::new`] with [`BitbucketToken::from_env`].
 //! Set `BITBUCKET_TOKEN` to a bearer access token with repository and pull request
@@ -72,8 +75,8 @@ mod http;
 mod managed;
 mod push;
 pub use managed::{
-    GitRemote, Instructions, IntegratedRelease, PendingDirect, PreviewCheckout, ReleaseEdits,
-    ReleaseSnapshot,
+    GitRemote, Instructions, IntegratedRelease, IntegrationUpdate, PendingDirect, PreviewCheckout,
+    ReleaseEdits, ReleaseSnapshot,
 };
 mod publication;
 pub use publication::{

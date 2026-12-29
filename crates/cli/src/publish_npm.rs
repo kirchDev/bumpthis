@@ -1,12 +1,11 @@
 //! Publish one prepared package without a managed release or a Git checkout.
-use crate::release::registry::npm::trusted_command;
+use crate::release::registry::npm::{archive_manifest, parse_manifest, trusted_command};
 use bumpthis_core::{Diagnostic, StableVersion};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 const REGISTRY: &str = "https://registry.npmjs.org/";
@@ -64,8 +63,8 @@ struct Manifest {
     config: serde_json::Map<String, Value>,
 }
 
-fn manifest(bytes: &[u8]) -> Result<Manifest, Diagnostic> {
-    let package: Manifest = serde_json::from_slice(bytes)
+fn manifest(data: Value) -> Result<Manifest, Diagnostic> {
+    let package: Manifest = serde_json::from_value(data)
         .map_err(|_| invalid("Expected package.json with a name and version."))?;
     if package.private {
         return Err(invalid("Cannot publish a private package."));
@@ -127,7 +126,7 @@ fn stage(path: &Path, dir: &Path) -> Result<Manifest, Diagnostic> {
             .map_err(|_| invalid("Cannot resolve package directory."))?;
         let source = fs::read(path.join("package.json"))
             .map_err(|_| invalid("Expected package.json in the package directory."))?;
-        let package = manifest(&source)?;
+        let package = manifest(parse_manifest(&source).map_err(invalid)?)?;
         let result = trusted_command("pack", dir)
             .arg(path)
             .args(["--offline", "--ignore-scripts", "--workspaces=false"])
@@ -148,40 +147,7 @@ fn stage(path: &Path, dir: &Path) -> Result<Manifest, Diagnostic> {
         return Err(invalid("Expected a local .tgz file or package directory."));
     }
 
-    // Inspect the same bytes npm will upload, without extracting files into the checkout.
-    let tar = |args: &[&str]| {
-        let result = Command::new("tar")
-            .current_dir(dir)
-            .env_remove("TAR_OPTIONS")
-            .args(args)
-            .output()
-            .map_err(|e| invalid(format!("Cannot run tar: {e}")))?;
-        if !result.status.success() {
-            return Err(invalid("Cannot read the npm archive."));
-        }
-        Ok(result.stdout)
-    };
-    // npm strips the top directory. A second root could replace the inspected manifest.
-    let listing = tar(&["-tzf", "package.tgz"])?;
-    let entries = String::from_utf8_lossy(&listing);
-    if entries.lines().any(|entry| {
-        !entry.starts_with("package/")
-            || entry.contains('\\')
-            || entry
-                .trim_end_matches('/')
-                .split('/')
-                .any(|part| matches!(part, "" | "." | ".."))
-    }) || entries
-        .lines()
-        .filter(|entry| entry.eq_ignore_ascii_case("package/package.json"))
-        .count()
-        != 1
-    {
-        return Err(invalid(
-            "Expected one package/package.json under a single package/ root.",
-        ));
-    }
-    manifest(&tar(&["-xOzf", "package.tgz", "package/package.json"])?)
+    manifest(archive_manifest(dir, "package.tgz").map_err(invalid)?)
 }
 
 fn publish_failure(result: &std::process::Output) -> Diagnostic {
@@ -197,9 +163,11 @@ fn publish_failure(result: &std::process::Output) -> Diagnostic {
     let status = result.status;
     let hint = match code {
         "E401" | "ENEEDAUTH" => {
-            "Check the package's trusted publisher workflow, environment and id-token: write permission."
+            "Check the trusted publisher workflow, environment and id-token: write permission. Enable npm publish under Allowed actions."
         }
-        "E403" => "Check package publish permissions and whether this version already exists.",
+        "E403" => {
+            "Check package publish permissions and whether this version already exists. Enable npm publish under Allowed actions for the trusted publisher."
+        }
         "E404" => "Check the package name, scope and registry access.",
         "EPUBLISHCONFLICT" | "E409" => {
             "Check whether this version is already published before choosing a new version."

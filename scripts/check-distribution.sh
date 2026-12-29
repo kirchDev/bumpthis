@@ -36,10 +36,13 @@ test "$("$binary" --version)" = "bumpthis $version"
 # stand in for the native release builds, which run on their own runners.
 mkdir "$scratch/assets" "$scratch/windows" "$scratch/local"
 cp "$binary" "$scratch/windows/bumpthis.exe"
+# All four Unix fixtures contain the same binary. Compress it once and keep
+# independent copies so each target still has its own file and checksum.
+tar -cf - -C "$(dirname "$binary")" bumpthis | gzip -1 > "$scratch/unix.tar.gz"
 for target in {x86_64,aarch64}-unknown-linux-musl {x86_64,aarch64}-apple-darwin; do
-  tar -czf "$scratch/assets/bumpthis-$target.tar.gz" -C "$(dirname "$binary")" bumpthis
+  cp "$scratch/unix.tar.gz" "$scratch/assets/bumpthis-$target.tar.gz"
 done
-tar -czf "$scratch/assets/bumpthis-x86_64-pc-windows-msvc.tar.gz" -C "$scratch/windows" bumpthis.exe
+tar -cf - -C "$scratch/windows" bumpthis.exe | gzip -1 > "$scratch/assets/bumpthis-x86_64-pc-windows-msvc.tar.gz"
 (cd "$scratch/assets" && shasum -a 256 bumpthis-*.tar.gz > SHA256SUMS)
 
 node npm/pack.mjs "$version" "$scratch/assets" "$scratch/npm"
@@ -51,6 +54,8 @@ tar -xOzf "$launcher" package/package.json | jq -e --arg version "$version" '
     ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64") as $platform
     ({}; .["@kirchdev/bumpthis-" + $platform] = $version))' >/dev/null
 export npm_config_cache="$scratch/npm-cache"
+# Keep npm from hanging on exit (nodejs/node#64274).
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--jitless"
 npm install --global --prefix "$scratch/global" --offline --ignore-scripts "$launcher" "$native"
 test "$("$scratch/global/bin/bumpthis" --version)" = "bumpthis $version"
 (

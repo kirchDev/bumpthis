@@ -2,7 +2,7 @@
 use crate::release::VerifiedRelease;
 use crate::release_pr::{self, Connection, PlanArgs, forge_error, plan::Plan};
 use bumpthis_core::Diagnostic;
-use bumpthis_forge::{Branch, PullRequest, ReleaseSnapshot};
+use bumpthis_forge::{PullRequest, ReleaseSnapshot};
 use std::io::{self, Write};
 
 #[derive(clap::Args)]
@@ -131,16 +131,15 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
 }
 
 fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> {
-    let base = Branch::new(&connection.target).map_err(forge_error)?;
     let client = connection.client().map_err(forge_error)?;
     let read = || {
         VerifiedRelease::load(
             client.as_ref(),
-            &base,
+            connection,
             number,
             None,
             Vec::new(),
-            connection.github_release_only,
+            false,
             None,
         )
     };
@@ -175,8 +174,7 @@ fn review_merge(connection: &Connection, number: u64) -> Result<(), Diagnostic> 
             let (notifications, urls) = current.publish_forge(client.as_ref())?;
             notifications.print(true);
             if cloud || !current.has_packages() {
-                current.run_after_publication(urls.len())?;
-                current.comment(client.as_ref(), &urls);
+                current.finish_publication(client.as_ref(), &urls)?;
             }
             let tags: Vec<_> = current.tags().map(|tag| tag.as_str()).collect();
             println!(
