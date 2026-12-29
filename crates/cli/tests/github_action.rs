@@ -692,21 +692,24 @@ fn crate_publication_is_opt_in_and_isolated_from_the_release_app() {
     repo.commit("feat: second");
     repo.git(&["tag", "-a", "v2", "-m", "release"]);
     let head = repo.git(&["rev-parse", "HEAD"]);
-    let check = |tag: &str| {
+    let check = |tag: &str, pushed: &str| {
         Command::new("bash")
             .current_dir(&repo.0)
             .args(["-c", verify["run"].as_str().unwrap()])
             .env("TAG", tag)
-            .env("GITHUB_SHA", head.trim())
+            .env("GITHUB_SHA", pushed.trim())
             .output()
             .unwrap()
             .status
             .success()
     };
-    assert!(check("v2"));
-    assert!(!check("old"));
-    assert!(!check("missing"));
-    assert!(!check("v2^{}"));
+    assert!(check("v2", &head));
+    assert!(!check("old", &head));
+    assert!(!check("missing", &head));
+    assert!(!check("v2^{}", &head));
+    // Even a matching tag and push must not authorize a different checkout.
+    let previous = repo.git(&["rev-parse", "old"]);
+    assert!(!check("old", &previous));
     assert_eq!(job["environment"].as_str(), Some("crates-io"));
     assert_eq!(job["permissions"]["id-token"].as_str(), Some("write"));
     assert_eq!(job["permissions"]["contents"].as_str(), Some("read"));
