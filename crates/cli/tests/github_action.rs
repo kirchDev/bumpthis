@@ -214,7 +214,8 @@ touch "$3.sent"
         r#"#!/bin/bash
 name=${!#}
 name=${name##*/}
-if [[ -f $name.tgz.sent ]]; then
+name=${name//%2f//}
+if [[ -f ${name##*/}.tgz.sent ]]; then
   cat <<JSON
 {"name":"$name","versions":{"1.0.0":{"dist":{"integrity":"${CHECKSUM-ok}"}}},"dist-tags":{"latest":"1.0.0"}}
 JSON
@@ -233,12 +234,22 @@ fi
         "",
     ] {
         let name = format!("bumpthis{suffix}");
-        let manifest = serde_json::json!([{
-            "name": name,
+        let package = if suffix.is_empty() {
+            name.clone()
+        } else {
+            format!("@kirchdev/{name}")
+        };
+        let record = serde_json::json!({
+            "name": package,
             "version": "1.0.0",
             "filename": format!("{name}.tgz"),
             "integrity": "ok",
-        }]);
+        });
+        let manifest = if suffix.is_empty() {
+            serde_json::json!([record])
+        } else {
+            serde_json::json!({(package): record})
+        };
         fs::write(packages.join(format!("{name}.json")), manifest.to_string()).unwrap();
         expected.push_str(&format!(
             "publish npm ./{name}.tgz --tag latest --provenance --write\n"
@@ -250,6 +261,20 @@ fi
         .arg(&packages)
         .env("GITHUB_WORKSPACE", &repo.0)
         .env("PATH", format!("{}:/usr/bin:/bin", repo.0.display()));
+    let first = packages.join("bumpthis-linux-x64.json");
+    let good = fs::read(&first).unwrap();
+    let map: serde_json::Value = serde_json::from_slice(&good).unwrap();
+    let record = &map["@kirchdev/bumpthis-linux-x64"];
+    for invalid in [
+        serde_json::json!([record, record]),
+        serde_json::json!({"other": record}),
+        serde_json::json!({"@kirchdev/bumpthis-linux-x64": record, "other": record}),
+    ] {
+        fs::write(&first, invalid.to_string()).unwrap();
+        assert!(!script.output().unwrap().status.success());
+        assert!(!packages.join("calls").exists());
+    }
+    fs::write(&first, good).unwrap();
     let failed = script.env("CHECKSUM", "wrong").output().unwrap();
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("integrity mismatch"));

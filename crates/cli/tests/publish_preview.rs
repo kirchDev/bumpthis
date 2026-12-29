@@ -109,6 +109,7 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
     repo.commit("fix: another change");
     let later = repo.git(&["rev-parse", "HEAD"]);
     fs::write(repo.0.join("preview-source"), &later).unwrap();
+    fs::write(repo.0.join("npm-12"), "").unwrap();
     // Simulate a delayed job whose npm upload is still missing after a later job finished.
     fs::write(
         repo.0.join("tag-lib-snapshot"),

@@ -55,6 +55,15 @@ if url == "https://crates.io/api/v1/trusted_publishing/tokens":
             print("revoke", file=log)
             print("\n503", end="")
     sys.exit(0)
+if url == "https://registry.npmjs.org/lib":
+    assert not headers
+    if (root / "unreadable-package").exists():
+        print('{}', end="\n404")
+    else:
+        metadata = root / "npm-package"
+        package = json.loads(metadata.read_text()) if metadata.exists() else {"name": "lib", "versions": ["0.0.0"]}
+        print(json.dumps({"name": package["name"], "versions": {v: {} for v in package["versions"]}}), end="\n200")
+    sys.exit(0)
 if url == "https://registry.npmjs.org/@example%2Flib":
     print('{"name":"@example/lib","versions":{"0.0.1":{}}}', end="\n200")
     sys.exit(0)

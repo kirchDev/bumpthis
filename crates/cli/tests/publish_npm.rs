@@ -10,7 +10,7 @@ fn archive(root: &Path, manifest: Value) {
     assert!(
         Command::new("tar")
             .current_dir(root)
-            .args(["-czf", "built package.tgz", "package"])
+            .args(["--format=pax", "-czf", "built package.tgz", "package"])
             .status()
             .unwrap()
             .success()
@@ -43,7 +43,10 @@ fn npm(root: &Path, script: &str) {
 fn archive_preview_is_local_and_needs_no_repository_or_npm() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    archive(root, json!({"name":"@demo/tool","version":"2.1.0-rc.1"}));
+    archive(
+        root,
+        json!({"name":"@demo/tool","version":"2.1.0-rc.1","publishConfig":{"tag":"next"}}),
+    );
     npm(root, "touch \"$(dirname \"$0\")/called\"; exit 1");
     for extra in [&[][..], &["--dry-run"]] {
         let output = cli(root)
@@ -58,6 +61,40 @@ fn archive_preview_is_local_and_needs_no_repository_or_npm() {
         assert_eq!(doc["data"]["tag"], "latest");
     }
     assert!(!root.join("called").exists());
+}
+
+#[test]
+fn archive_listing_accepts_utf8_names_but_rejects_literal_backslashes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    // Reproduce BSD tar's PAX conversion failure on GNU tar runners too.
+    let tar = root.join("tar");
+    fs::write(
+        &tar,
+        r#"#!/bin/sh
+test "$LC_ALL" != C || exit 1
+PATH=${PATH#*:}
+exec tar "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(tar, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(root.join("package/docs")).unwrap();
+    fs::write(root.join("package/docs/Übersicht.md"), "docs").unwrap();
+    for valid in [true, false] {
+        if !valid {
+            fs::write(root.join(r"package/docs/\303.md"), "backslash").unwrap();
+        }
+        archive(root, json!({"name":"tool","version":"1.0.0"}));
+        for locale in ["C", "C.UTF-8"] {
+            let out = cli(root)
+                .env("LC_ALL", locale)
+                .arg("built package.tgz")
+                .output()
+                .unwrap();
+            assert_eq!(out.status.success(), valid, "{locale}: {out:?}");
+        }
+    }
 }
 
 #[test]
@@ -76,6 +113,7 @@ fn rejects_bad_inputs_before_publishing() {
     }
     for bad in [
         json!({"private":true}),
+        json!({"tag":"latest","publishConfig":{"tag":"lts"}}),
         json!({"name":"../tool"}),
         json!({"version":"1.0.0-01"}),
         json!({"publishConfig":{"registry":"https://example.org"}}),
@@ -203,6 +241,7 @@ exit 7
     );
     for (stderr, code, hint) in [
         ("npm error code E403", "E403", "permissions"),
+        ("npm error code E403", "E403", "Allowed actions"),
         (
             "npm ERR! code EPUBLISHCONFLICT",
             "EPUBLISHCONFLICT",

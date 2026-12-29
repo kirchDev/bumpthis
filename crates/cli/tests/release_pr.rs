@@ -5354,6 +5354,9 @@ fi
             if !committed {
                 pnpm_workspace(&repo);
             }
+            if !setting.is_empty() {
+                fs::write(repo.0.join("npm-12"), "").unwrap();
+            }
             executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
             executable(&repo, "pnpm", include_str!("fixtures/registry-pnpm.py"));
             let plan = publish_with(&repo, &path, "17", &["--dry-run"]);
@@ -5371,6 +5374,249 @@ fi
                 repo.0.join("pnpm-packs").exists(),
                 expected.starts_with("with pnpm"),
                 "{expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn npm_requires_one_matching_pack_and_registry_record() {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "publish.lib = 'npm'");
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        let pack = json!({
+            "name": "lib", "version": "0.1.0", "filename": "lib-0.1.0.tgz",
+            "integrity": format!("sha512-{}==", "A".repeat(86)),
+        });
+        let mut wrong = pack.clone();
+        wrong["name"] = json!("other");
+        let output = repo.0.join("pack-output");
+        for invalid in [
+            json!([pack, pack]),
+            json!({"other": pack}),
+            json!({"lib": wrong}),
+            json!({"lib": pack, "other": pack}),
+        ] {
+            fs::write(&output, invalid.to_string()).unwrap();
+            let result = publish(&repo, &path);
+            assert!(!result.status.success(), "{invalid}");
+            assert!(String::from_utf8_lossy(&result.stderr).contains("npm pack"));
+            assert!(uploads(&repo).is_empty());
+        }
+        fs::remove_file(output).unwrap();
+        let result = publish(&repo, &path);
+        assert!(result.status.success(), "{result:?}");
+        let stored = repo.0.join("npm-lib");
+        let record: Value = serde_json::from_slice(&fs::read(&stored).unwrap()).unwrap();
+        let mut custom = record.clone();
+        custom["error"] = json!({"code": "E404"});
+        fs::write(&stored, custom.to_string()).unwrap();
+        assert!(publish(&repo, &path).status.success());
+        let mut wrong = record.clone();
+        wrong["name"] = json!("other");
+        for invalid in [
+            json!([]),
+            json!([record, record]),
+            json!([wrong]),
+            json!({"error": {"code": "E404"}}),
+        ] {
+            fs::write(&stored, invalid.to_string()).unwrap();
+            assert!(!publish(&repo, &path).status.success(), "{invalid}");
+            assert_eq!(uploads(&repo), "lib\n");
+        }
+    }
+
+    #[test]
+    fn npm_rejects_a_top_level_tag_in_the_source_or_packed_manifest() {
+        for packed in [false, true] {
+            let (repo, path, _) =
+                merged_packages_with(MergeMethod::Squash, "publish.lib = 'npm'", |repo| {
+                    if packed {
+                        pnpm_workspace(repo);
+                    } else {
+                        let file = repo.0.join("lib/package.json");
+                        let mut package: Value =
+                            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                        package["tag"] = json!("latest");
+                        package["publishConfig"]["tag"] = json!("lts");
+                        fs::write(file, package.to_string()).unwrap();
+                    }
+                });
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            executable(&repo, "pnpm", include_str!("fixtures/registry-pnpm.py"));
+            if packed {
+                fs::write(repo.0.join("packed-tag"), "").unwrap();
+            }
+            let out = publish(&repo, &path);
+            assert!(!out.status.success());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("top-level tag"),
+                "{out:?}"
+            );
+            assert!(uploads(&repo).is_empty());
+            if packed {
+                fs::rename(repo.0.join("packed-tag"), repo.0.join("changed-tag")).unwrap();
+                let out = publish(&repo, &path);
+                assert!(!out.status.success());
+                assert!(String::from_utf8_lossy(&out.stderr).contains("publishConfig.tag"));
+                assert!(uploads(&repo).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn npm_validates_every_stable_range_result_before_upload() {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "publish.lib = 'npm'");
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        for invalid in [
+            "",
+            "[]",
+            r#"{"error":{"code":"E404"}}"#,
+            r#"{"name":"lib","version":"invalid"}"#,
+            r#"{"name":"lib","version":"2.0.0","deprecated":{}}"#,
+            r#"[{"name":"lib","version":"0.0.9","dist-tags.latest":"0.0.9"},{"name":"lib","version":"2.0.0","dist-tags.latest":"2.0.0"}]"#,
+            r#"[{"name":"lib","version":"2.0.0"},{"name":"other","version":"1.0.0"}]"#,
+        ] {
+            fs::write(repo.0.join("range-output"), invalid).unwrap();
+            assert!(!publish(&repo, &path).status.success(), "{invalid}");
+            assert!(uploads(&repo).is_empty());
+        }
+    }
+
+    #[test]
+    fn npm_ignores_deprecated_versions_without_downgrading_latest() {
+        for (latest, message, expected) in [
+            ("0.0.9", "obsolete", ""),
+            ("2.0.0", "obsolete", "--tag=maintenance"),
+            ("0.0.9", "", "--tag=maintenance"),
+        ] {
+            let (repo, path, _) = merged_packages(MergeMethod::Squash, "publish.lib = 'npm'");
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            let records = json!([
+                {"name":"lib","version":"0.0.9","dist-tags.latest":latest},
+                {"name":"lib","version":"2.0.0","dist-tags.latest":latest,"deprecated":message}
+            ]);
+            fs::write(repo.0.join("range-output"), records.to_string()).unwrap();
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                fs::read_to_string(repo.0.join("publish-tags")).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_npm_does_not_require_latest_or_a_stable_version() {
+        for (version, expected) in [
+            ("0.0.0", ""),
+            ("2.0.0-beta.1", ""),
+            ("2.0.0", "--tag=maintenance"),
+        ] {
+            let (repo, path, _) = merged_packages(
+                MergeMethod::Squash,
+                "trusted-publishing = true\npublish.lib = 'npm'",
+            );
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            fs::write(repo.0.join("forbid-tag-read"), "").unwrap();
+            fs::write(repo.0.join("fixture-identity"), "").unwrap();
+            fs::write(
+                repo.0.join("npm-package"),
+                json!({"name":"lib","versions":[version]}).to_string(),
+            )
+            .unwrap();
+            let out = publish(&repo, &path);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                fs::read_to_string(repo.0.join("publish-tags")).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn npm_uses_the_effective_project_tag_only_for_new_uploads() {
+        for (project, environment, expected) in [
+            ("lts", None, ""),
+            ("latest", Some("lts"), ""),
+            ("lts", Some("latest"), "--tag=maintenance"),
+        ] {
+            let (repo, path, _) =
+                merged_packages_with(MergeMethod::Squash, "publish.lib = 'npm'", |repo| {
+                    fs::write(
+                        repo.0.join("package.json"),
+                        r#"{"private":true,"workspaces":["lib"]}"#,
+                    )
+                    .unwrap();
+                    fs::write(repo.0.join(".npmrc"), format!("tag={project}\n")).unwrap();
+                });
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            let run = |extra: &[&str]| {
+                let mut cmd = publish_command(&repo, &path, "17", extra);
+                cmd.env_remove("npm_config_tag")
+                    .env_remove("NPM_CONFIG_TAG");
+                if let Some(tag) = environment {
+                    cmd.env("NPM_CONFIG_TAG", tag);
+                }
+                cmd.output().unwrap()
+            };
+            let guard = repo.0.join("forbid-tag-read");
+            fs::write(&guard, "").unwrap();
+            assert!(run(&["--dry-run"]).status.success());
+            fs::remove_file(&guard).unwrap();
+            fs::write(
+                repo.0.join("npm-package"),
+                r#"{"name":"lib","versions":["2.0.0"]}"#,
+            )
+            .unwrap();
+            if expected.is_empty() {
+                // A custom channel needs no stable range lookup.
+                fs::write(repo.0.join("range-output"), "[]").unwrap();
+            }
+            let out = run(&[]);
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                fs::read_to_string(repo.0.join("publish-tags")).unwrap(),
+                expected
+            );
+            fs::write(guard, "").unwrap();
+            assert!(run(&[]).status.success());
+            assert_eq!(uploads(&repo), "lib\n");
+        }
+    }
+
+    #[test]
+    fn npm_redirects_only_older_stable_latest_releases_to_maintenance() {
+        for (versions, tag, expected) in [
+            (json!(["2.0.0-beta.1"]), None, ""),
+            (json!(["0.0.9", "2.0.0-rc.1"]), None, ""),
+            (
+                json!(["0.0.9", "0.10.0", "2.0.0-rc.1"]),
+                None,
+                "--tag=maintenance",
+            ),
+            (json!(["1.0.0"]), Some("lts"), ""),
+            (json!(["1.0.0"]), Some("latest"), "--tag=maintenance"),
+        ] {
+            let (repo, path, _) =
+                merged_packages_with(MergeMethod::Squash, "publish.lib = 'npm'", |repo| {
+                    if let Some(tag) = tag {
+                        let file = repo.0.join("lib/package.json");
+                        let mut package: Value =
+                            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                        package["publishConfig"]["tag"] = json!(tag);
+                        fs::write(file, package.to_string()).unwrap();
+                    }
+                });
+            executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+            fs::write(
+                repo.0.join("npm-package"),
+                json!({"name":"lib","versions":versions}).to_string(),
+            )
+            .unwrap();
+            let result = publish(&repo, &path);
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                fs::read_to_string(repo.0.join("publish-tags")).unwrap(),
+                expected
             );
         }
     }
@@ -5698,7 +5944,7 @@ publish = { cli = "npm", lib = "npm" }"#,
 
     #[test]
     fn npm_uses_the_workspace_scoped_registry_for_token_and_trusted_publication() {
-        for (pnpm, trusted) in [(false, true), (true, true), (true, false)] {
+        for (pnpm, trusted) in [(false, true), (true, true), (true, false), (false, false)] {
             let settings = format!("trusted-publishing = {trusted}\npublish = {{ lib = 'npm' }}");
             let (repo, path, _) = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
                 if pnpm {
@@ -5724,6 +5970,7 @@ publish = { cli = "npm", lib = "npm" }"#,
             });
             executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
             executable(&repo, "pnpm", include_str!("fixtures/registry-pnpm.py"));
+            fs::write(repo.0.join("npm-12"), "").unwrap();
             let plan = publish_with(&repo, &path, "17", &["--dry-run", "--json"]);
             if trusted {
                 assert_blocked(plan, "requires https://registry.npmjs.org/");
@@ -5757,6 +6004,7 @@ publish = { cli = "npm", lib = "npm" }"#,
             "trusted-publishing = true\npublish = { lib = 'npm' }",
         );
         executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::write(repo.0.join("npm-12"), "").unwrap();
         fs::write(repo.0.join("fixture-identity"), "").unwrap();
         fs::write(repo.0.join("unreadable-package"), "").unwrap();
         let unreadable = publish(&repo, &path);
@@ -5769,10 +6017,17 @@ publish = { cli = "npm", lib = "npm" }"#,
         );
         assert!(!repo.0.join("uploads").exists());
         fs::remove_file(repo.0.join("unreadable-package")).unwrap();
+        let package = repo.0.join("npm-package");
+        fs::write(&package, r#"{"name":"other","versions":["1.0.0"]}"#).unwrap();
+        let wrong = publish(&repo, &path);
+        assert!(String::from_utf8_lossy(&wrong.stderr).contains("package identity"));
+        assert!(uploads(&repo).is_empty());
+        fs::write(&package, r#"{"name":"lib","versions":["1.0.0"]}"#).unwrap();
         fs::write(repo.0.join("reject-identity"), "").unwrap();
         let rejected = publish(&repo, &path);
         assert!(
-            String::from_utf8_lossy(&rejected.stderr).contains("id-token: write"),
+            String::from_utf8_lossy(&rejected.stderr).contains("id-token: write")
+                && String::from_utf8_lossy(&rejected.stderr).contains("Allowed actions"),
             "{rejected:?}"
         );
         assert!(!repo.0.join("uploads").exists());
@@ -5782,6 +6037,10 @@ publish = { cli = "npm", lib = "npm" }"#,
         fs::remove_file(repo.0.join("fixture-identity")).unwrap();
         assert!(publish(&repo, &path).status.success());
         assert_eq!(fs::read_to_string(repo.0.join("uploads")).unwrap(), "lib\n");
+        assert_eq!(
+            fs::read_to_string(repo.0.join("publish-tags")).unwrap(),
+            "--tag=maintenance"
+        );
     }
 
     #[test]
