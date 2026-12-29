@@ -6299,6 +6299,51 @@ git config core.hooksPath "$PWD/hooks"
     #[cfg(unix)]
     #[test]
     fn pnpm_packs_a_workspace_with_its_scripts_and_resolved_ranges() {
+        use std::{os::unix::process::CommandExt, process::Stdio, time::Duration};
+
+        // Even offline installs lock pnpm's per-user store. Keep the fixture's
+        // store and config separate from the pnpm running the gate.
+        let home = tempfile::tempdir().unwrap();
+        let checked_output = |stage: &str, cmd: &mut Command| {
+            let budget = Duration::from_secs(30);
+            let child = cmd
+                .env("HOME", home.path())
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap_or_else(|err| panic!("{stage}: {err}"));
+            let group = child.id().to_string();
+            // Drain both pipes while waiting. A pack script can inherit them
+            // and keep them open even after the immediate child exits.
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(child.wait_with_output());
+            });
+            if let Ok(result) = receive.recv_timeout(budget) {
+                return result.unwrap();
+            }
+
+            // Only report process names, never command lines or credentials.
+            if let Ok(ps) = Command::new("ps")
+                .args(["-ax", "-o", "pgid=,pid=,ppid=,comm=,wchan="])
+                .output()
+            {
+                for line in String::from_utf8_lossy(&ps.stdout).lines() {
+                    if line.split_whitespace().next() == Some(group.as_str()) {
+                        eprintln!("{stage} (pgid pid ppid command wait): {line}");
+                    }
+                }
+            }
+            let killed = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{group}")])
+                .status();
+            let reaped = receive
+                .recv_timeout(Duration::from_secs(2))
+                .map(|result| result.map(|output| output.status));
+            panic!("{stage} exceeded {budget:?}, kill: {killed:?}, wait: {reaped:?}");
+        };
         let (repo, path, _) = merged_packages_with(
             MergeMethod::Squash,
             r#"release-commands.before-publication = { argv = ["pnpm", "install", "--frozen-lockfile", "--offline"], env = ["HOME"] }
@@ -6325,28 +6370,33 @@ publish = { cli = "npm", lib = "npm" }"#,
                     let file = repo.0.join(manifest["name"].as_str().unwrap());
                     fs::write(file.join("package.json"), manifest.to_string()).unwrap();
                 }
-                let lock = Command::new("pnpm")
-                    .current_dir(&repo.0)
-                    .args(["install", "--lockfile-only", "--offline"])
-                    .output()
-                    .unwrap();
+                let lock = checked_output(
+                    "pnpm install --lockfile-only --offline",
+                    Command::new("pnpm")
+                        .current_dir(&repo.0)
+                        .env_clear()
+                        .env("PATH", std::env::var_os("PATH").unwrap())
+                        .env("CI", "true")
+                        .args(["install", "--lockfile-only", "--offline"]),
+                );
                 assert!(lock.status.success(), "{lock:?}");
             },
         );
         executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
-        let run = || {
-            publish_command(&repo, &path, "17", &[])
-                .env("GITHUB_TOKEN", "fixture")
-                .env("NODE_AUTH_TOKEN", "stored")
-                .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture-identity")
-                .output()
-                .unwrap()
+        let run = |stage| {
+            checked_output(
+                stage,
+                publish_command(&repo, &path, "17", &[])
+                    .env("GITHUB_TOKEN", "fixture")
+                    .env("NODE_AUTH_TOKEN", "stored")
+                    .env("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "fixture-identity"),
+            )
         };
         fs::write(repo.0.join("fail-cli"), "").unwrap();
-        assert!(!run().status.success());
+        assert!(!run("publish with failing cli upload").status.success());
         assert_eq!(uploads(&repo), "lib\n");
         fs::remove_file(repo.0.join("fail-cli")).unwrap();
-        let out = run();
+        let out = run("resume publication");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(uploads(&repo), "lib\ncli\n");
 
@@ -6354,17 +6404,18 @@ publish = { cli = "npm", lib = "npm" }"#,
             serde_json::from_slice(&fs::read(repo.0.join("npm-cli")).unwrap()).unwrap();
         assert_eq!(record["dependencies"], json!({"lib":"^0.1.0"}));
         assert_eq!(record["peerDependencies"], json!({"left-pad":"^1.3.0"}));
-        let license = Command::new("tar")
-            .args(["-xzOf", "cli-0.1.0.tgz", "package/dist/LICENSE"])
-            .current_dir(&repo.0)
-            .output()
-            .unwrap();
+        let license = checked_output(
+            "extract packed CLI license",
+            Command::new("tar")
+                .args(["-xzOf", "cli-0.1.0.tgz", "package/dist/LICENSE"])
+                .current_dir(&repo.0),
+        );
         assert_eq!(license.stdout, b"Fixture license\n", "{license:?}");
 
         let mut changed = record;
         changed["dist"]["integrity"] = json!(format!("sha512-{}==", "A".repeat(86)));
         fs::write(repo.0.join("npm-cli"), changed.to_string()).unwrap();
-        let conflict = run();
+        let conflict = run("verify checksum conflict");
         assert!(!conflict.status.success());
         assert!(
             String::from_utf8_lossy(&conflict.stderr).contains("checksum conflicts"),
