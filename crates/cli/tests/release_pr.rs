@@ -3240,7 +3240,8 @@ echo again >> '{0}'
 
     #[test]
     fn registry_upload_requires_a_valid_reply_even_when_bytes_arrived() {
-        for mode in ["unknown", "malformed", "crash", "reported"] {
+        let modes = ["unknown", "malformed", "crash", "reported"];
+        in_two_chains(&modes, |&mode| {
             let (repo, path, _) = merged_packages_with(
                 MergeMethod::Squash,
                 &plugin_settings("lib='plugin:index'"),
@@ -3273,7 +3274,7 @@ echo again >> '{0}'
                     .count(),
                 1
             );
-        }
+        });
     }
 
     #[test]
@@ -4966,14 +4967,30 @@ Closes https://github.com/org/repo/issues/5";
         }
     }
 
+    /// Runs independent cases in two concurrent chains and keeps the panic of a failed case.
+    fn in_two_chains<T: Sync>(cases: &[T], check: impl Fn(&T) + Sync) {
+        std::thread::scope(|scope| {
+            let check = &check;
+            let chains = [0, 1].map(|chain| {
+                scope.spawn(move || cases.iter().skip(chain).step_by(2).for_each(check))
+            });
+            for chain in chains {
+                if let Err(panic) = chain.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+        });
+    }
+
     #[test]
     fn an_unconfirmed_publishing_account_is_reported_for_every_item() {
-        for (forge, status) in [
+        let cases = [
             ("github", 403),
             ("github", 503),
             ("gitlab", 403),
             ("gitlab", 503),
-        ] {
+        ];
+        in_two_chains(&cases, |&(forge, status)| {
             let mut issues = json!({"7": open_issue(), "8": open_issue()});
             for issue in ["7", "8"] {
                 issues[issue]["reopened"] = Value::Null;
@@ -5007,7 +5024,7 @@ Closes https://github.com/org/repo/issues/5";
             track(&repo, &tracker);
             assert_eq!(run(&[]).1, "", "{forge} {status}");
             assert_eq!(close_requests(&repo), ["7", "8"], "{forge} {status}");
-        }
+        });
     }
 
     #[test]
@@ -6019,7 +6036,7 @@ fi
 
     #[test]
     fn npm_redirects_only_older_stable_latest_releases_to_maintenance() {
-        for (versions, tag, expected) in [
+        let cases = [
             (json!(["2.0.0-beta.1"]), None, ""),
             (json!(["0.0.9", "2.0.0-rc.1"]), None, ""),
             (
@@ -6029,7 +6046,8 @@ fi
             ),
             (json!(["1.0.0"]), Some("lts"), ""),
             (json!(["1.0.0"]), Some("latest"), "--tag=maintenance"),
-        ] {
+        ];
+        in_two_chains(&cases, |&(ref versions, tag, expected)| {
             let (repo, path, _) =
                 merged_packages_with(MergeMethod::Squash, "publish.lib = 'npm'", |repo| {
                     if let Some(tag) = tag {
@@ -6052,7 +6070,7 @@ fi
                 fs::read_to_string(repo.0.join("publish-tags")).unwrap(),
                 expected
             );
-        }
+        });
     }
 
     #[test]
@@ -6429,7 +6447,8 @@ publish = { cli = "npm", lib = "npm" }"#,
 
     #[test]
     fn npm_uses_the_workspace_scoped_registry_for_token_and_trusted_publication() {
-        for (pnpm, trusted) in [(false, true), (true, true), (true, false), (false, false)] {
+        let cases = [(false, true), (true, true), (true, false), (false, false)];
+        in_two_chains(&cases, |&(pnpm, trusted)| {
             let settings = format!("trusted-publishing = {trusted}\npublish = {{ lib = 'npm' }}");
             let (repo, path, _) = merged_packages_with(MergeMethod::Squash, &settings, |repo| {
                 if pnpm {
@@ -6479,7 +6498,7 @@ publish = { cli = "npm", lib = "npm" }"#,
                     "@example/lib\n"
                 );
             }
-        }
+        });
     }
 
     #[test]
