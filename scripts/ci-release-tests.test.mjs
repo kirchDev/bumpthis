@@ -22,10 +22,8 @@ function select(group, tests, count = tests.length) {
     .split('\n');
 }
 
-test('the three Linux groups cover every release test exactly once', () => {
-  const groups = ['release', 'workspace', 'typecheck'].map((group) =>
-    select(group, names)
-  );
+test('both Linux groups cover every release test exactly once', () => {
+  const groups = ['release', 'typecheck'].map((group) => select(group, names));
   assert.ok(groups[0].includes(rehearsal));
   assert.deepEqual(groups.flat().sort(), [...names].sort());
 });
@@ -34,4 +32,5 @@ test('reject incomplete, duplicate or empty release groups', () => {
   assert.throws(() => select('release', names, names.length + 1));
   assert.throws(() => select('release', [...names, rehearsal]));
   assert.throws(() => select('release', [rehearsal, 'lifecycle::a_case']));
+  assert.throws(() => select('workspace', names));
 });

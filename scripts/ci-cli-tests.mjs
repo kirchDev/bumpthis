@@ -164,7 +164,7 @@ function run(...args) {
 
 function main(index, count) {
   // Linux runs all ordinary CLI targets here. ci-workspace.sh splits release_pr
-  // across the release, workspace and typecheck jobs.
+  // between the release and typecheck jobs.
   if (
     !Number.isInteger(count) ||
     !Number.isInteger(index) ||

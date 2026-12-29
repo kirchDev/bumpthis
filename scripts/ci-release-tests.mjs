@@ -15,20 +15,16 @@ if (
   throw new Error('Incomplete or duplicate release test listing');
 }
 
-// Typecheck builds after Clippy, and the workspace job also builds the CLI suite.
-// Share the shorter cases between them. Keep the slowest branch cases on Checks.
+// Typecheck starts its test build after Clippy, so it gets the shorter cases.
+// Keep the slowest branch cases on Checks.
 const slowBranches =
   /^lifecycle::integration_branches::(each_forge|opting_out|the_final_job_requires)/;
 const groups = Object.groupBy(tests, (name) => {
   if (slowBranches.test(name)) return 'release';
-  if (/^lifecycle::([d-g]|integration_branches::)/.test(name)) {
-    return 'typecheck';
-  }
-  if (/^lifecycle::([ch-ls]|managed_)/.test(name)) return 'workspace';
-  return 'release';
+  return /^lifecycle::([c-ls]|managed_)/.test(name) ? 'typecheck' : 'release';
 });
 const selected = groups[process.argv[2]];
-if (Object.keys(groups).length !== 3 || !selected) {
-  throw new Error('Expected three nonempty release test groups');
+if (Object.keys(groups).length !== 2 || !selected) {
+  throw new Error('Expected two nonempty release test groups');
 }
 console.log(selected.join('\n'));
