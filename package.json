@@ -30,7 +30,7 @@
     "lint:fix": "oxlint . --fix --deny-warnings",
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",
-    "typecheck": "pnpm typecheck:static && bash scripts/ci-workspace.sh typecheck",
+    "typecheck": "bash scripts/ci-workspace.sh typecheck",
     "typecheck:static": "tsc --noEmit && pnpm cargo:clippy",
     "check": "pnpm check:static && pnpm typecheck:static && pnpm cargo:test && pnpm check:playground && pnpm check:distribution",
     "check:static": "pnpm lint && pnpm format && pnpm check:policy && pnpm check:comparison-notes && node --test scripts/ci-source-times.test.mjs scripts/ci-release-tests.test.mjs scripts/ci-cli-tests.test.mjs && pnpm cargo:fmt",

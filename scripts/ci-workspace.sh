@@ -12,7 +12,8 @@ case "$1" in
     other=(cargo test --locked --workspace --exclude bumpthis)
     ;;
   workspace) other=(node scripts/ci-cli-tests.mjs 0 1) ;;
-  typecheck) ;;
+  # Share Cargo settings so the test build can reuse Clippy's dependencies.
+  typecheck) pnpm typecheck:static ;;
   *) exit 2 ;;
 esac
 
