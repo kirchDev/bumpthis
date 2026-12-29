@@ -1,11 +1,17 @@
 //! Read-only MCP tools over newline-delimited JSON-RPC on stdio.
 
+mod metadata;
+
 use bumpthis_core::{Diagnostic, Location, output::failure_document};
+use metadata::valid_client_info;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
-const PROTOCOL_VERSION: &str = "2025-11-25";
+const CURRENT_VERSION: &str = "2026-07-28";
+const LATEST_LEGACY_VERSION: &str = "2025-11-25";
+const JUNE_VERSION: &str = "2025-06-18";
+const SUPPORTED_VERSIONS: &[&str] = &[CURRENT_VERSION, LATEST_LEGACY_VERSION, JUNE_VERSION];
 
 /// Repository and version-line context shared by the read-only tools.
 pub struct RepositoryRequest {
@@ -280,12 +286,12 @@ pub fn serve_tools(
     mut output: impl Write,
     tools: &[Tool<'_>],
 ) -> io::Result<()> {
-    let mut initialized = false;
+    let mut legacy_initialized = false;
     let mut line = Vec::new();
     while input.read_until(b'\n', &mut line)? != 0 {
         let reply = match serde_json::from_slice::<Value>(&line) {
-            Ok(message) => handle(&message, &mut initialized, tools),
-            Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
+            Ok(message) => handle(&message, &mut legacy_initialized, tools),
+            Err(_) => Some(error(None, -32700, "Parse error")),
         };
         if let Some(reply) = reply {
             serde_json::to_writer(&mut output, &reply)?;
@@ -297,24 +303,36 @@ pub fn serve_tools(
     Ok(())
 }
 
-fn error(id: &Value, code: i32, message: &str) -> Value {
-    json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}})
+fn error(id: Option<&Value>, code: i32, message: &str) -> Value {
+    let mut reply = json!({"jsonrpc":"2.0", "error":{"code":code, "message":message}});
+    if let Some(id) = id {
+        reply["id"] = id.clone();
+    }
+    reply
 }
 
-fn handle(message: &Value, initialized: &mut bool, tools: &[Tool<'_>]) -> Option<Value> {
+fn server_info() -> Value {
+    json!({"name":"bumpthis","version":env!("CARGO_PKG_VERSION")})
+}
+
+fn valid_id(id: &Value) -> bool {
+    id.is_string() || id.is_i64() || id.is_u64()
+}
+
+fn handle(message: &Value, legacy_initialized: &mut bool, tools: &[Tool<'_>]) -> Option<Value> {
+    let response = message.get("result").is_some() || message.get("error").is_some();
+    if response && message.get("method").is_none() {
+        return None; // Never answer a response with another response.
+    }
     let id = message.get("id");
-    if id.is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64())) {
-        return Some(error(&Value::Null, -32600, "Invalid request id"));
+    if id.is_some_and(|id| !valid_id(id)) {
+        return Some(error(None, -32600, "Invalid request id"));
     }
     let method = message["method"].as_str();
-    if message["jsonrpc"] != "2.0"
-        || method.is_none()
-        || message.get("result").is_some()
-        || message.get("error").is_some()
-    {
-        return Some(error(id.unwrap_or(&Value::Null), -32600, "Invalid Request"));
+    if message["jsonrpc"] != "2.0" || method.is_none() || response {
+        return Some(error(id, -32600, "Invalid Request"));
     }
-    let id = id?; // Notifications, including notifications/initialized, have no reply.
+    let request_id = id?; // Notifications never run a handler or receive a reply.
     if message
         .get("params")
         .is_some_and(|params| !params.is_object())
@@ -322,34 +340,63 @@ fn handle(message: &Value, initialized: &mut bool, tools: &[Tool<'_>]) -> Option
         return Some(error(id, -32602, "Expected an object for params"));
     }
     let params = &message["params"];
-    let result = match method? {
-        "initialize" if !*initialized => {
+    let method = method?;
+    let modern = match metadata::request_version(method, params, *legacy_initialized) {
+        Ok(None) => false,
+        Ok(Some(CURRENT_VERSION)) => true,
+        Ok(Some(version)) if SUPPORTED_VERSIONS.contains(&version) => {
+            return Some(error(
+                id,
+                -32602,
+                "Use initialize for legacy protocol versions",
+            ));
+        }
+        Ok(Some(requested)) => {
+            let mut reply = error(id, -32022, "Unsupported protocol version");
+            reply["error"]["data"] = json!({"requested":requested, "supported":SUPPORTED_VERSIONS});
+            return Some(reply);
+        }
+        Err(reason) => return Some(error(id, -32602, reason)),
+    };
+    let mut result = match method {
+        "server/discover" => {
+            json!({
+                "supportedVersions": SUPPORTED_VERSIONS,
+                "capabilities": {"tools": {}}
+            })
+        }
+        "initialize" if !modern => {
+            if *legacy_initialized {
+                return Some(error(id, -32600, "Session already initialized"));
+            }
             let client = &params["clientInfo"];
             let Some(version) = params["protocolVersion"].as_str() else {
                 return Some(error(id, -32602, "Expected a protocolVersion string"));
             };
-            if !params["capabilities"].is_object()
-                || !client["name"].is_string()
-                || !client["version"].is_string()
-            {
+            let version = match version {
+                JUNE_VERSION => version,
+                _ => LATEST_LEGACY_VERSION,
+            };
+            if !params["capabilities"].is_object() || !valid_client_info(client, version) {
                 return Some(error(id, -32602, "Expected capabilities and clientInfo"));
             }
-            *initialized = true;
-            let version = match version {
-                "2025-06-18" => version,
-                _ => PROTOCOL_VERSION,
-            };
+            *legacy_initialized = true;
             json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name":"bumpthis","version":env!("CARGO_PKG_VERSION")}
+                "serverInfo": server_info()
             })
         }
-        "ping" => json!({}),
-        _ if !*initialized => return Some(error(id, -32600, "Initialize the session first")),
-        "initialize" => return Some(error(id, -32600, "Session already initialized")),
+        "ping" if !modern => json!({}),
         "tools/list" => {
+            // The whole catalog fits on one page, so no cursor has been issued.
+            if modern && params.get("cursor").is_some() {
+                return Some(error(id, -32602, "Invalid cursor"));
+            }
             json!({"tools": tools.iter().map(|tool| &tool.definition).collect::<Vec<_>>()})
+        }
+        "tools/call" if modern && !valid_retry_params(params) => {
+            return Some(error(id, -32602, "Invalid requestState or inputResponses"));
         }
         "tools/call" => match call(params, tools) {
             Ok(result) => result,
@@ -357,7 +404,35 @@ fn handle(message: &Value, initialized: &mut bool, tools: &[Tool<'_>]) -> Option
         },
         _ => return Some(error(id, -32601, "Method not found")),
     };
-    Some(json!({"jsonrpc":"2.0", "id":id, "result":result}))
+    if modern {
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({"io.modelcontextprotocol/serverInfo": server_info()});
+        if matches!(method, "server/discover" | "tools/list") {
+            result["ttlMs"] = json!(0);
+            result["cacheScope"] = json!("private");
+        }
+    }
+    let mut reply = json!({"jsonrpc":"2.0", "id":request_id});
+    reply["result"] = result;
+    Some(reply)
+}
+
+fn valid_retry_params(params: &Value) -> bool {
+    if params.get("requestState").is_some_and(|s| !s.is_string()) {
+        return false;
+    }
+    let Some(responses) = params.get("inputResponses") else {
+        return true;
+    };
+    // We issue no input requests, so only check the common result fields.
+    // The MRTR examples omit resultType on nested client responses.
+    responses.as_object().is_some_and(|map| {
+        map.values().all(|result| {
+            result.is_object()
+                && result.get("resultType").is_none_or(Value::is_string)
+                && result.get("_meta").is_none_or(Value::is_object)
+        })
+    })
 }
 
 fn tool_definition(name: &str, description: &str) -> Value {
