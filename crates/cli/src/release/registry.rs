@@ -1,5 +1,5 @@
 mod crates_io;
-mod npm;
+pub(crate) mod npm;
 mod plugin;
 mod preview;
 mod trusted;

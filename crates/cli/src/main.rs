@@ -19,6 +19,7 @@ mod plugin;
 mod pr_preview;
 mod prediction;
 mod publish;
+mod publish_npm;
 mod release;
 mod release_commands;
 mod release_pr;

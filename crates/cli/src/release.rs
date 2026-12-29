@@ -6,7 +6,7 @@ mod preview;
 pub(crate) use preview::preview;
 pub(crate) mod promotion;
 pub(crate) mod publish_preview;
-mod registry;
+pub(crate) mod registry;
 mod verification;
 
 use crate::{
@@ -502,12 +502,9 @@ pub fn run(
         release.verify_published(client.as_ref())?;
         release.packages.publish(&release.repo, true)?;
         if json {
-            let document = crate::output::success_document(
-                "release",
-                serde_json::json!({
-                    "commit": release.repo.commit.as_str(), "registry": target, "number": args.pr
-                }),
-            );
+            let mut data = release.result();
+            data["registry"] = serde_json::json!(target);
+            let document = crate::output::success_document("release", data);
             if let Some(provider) = runner {
                 provider.release_result(&document)?;
             }
@@ -549,30 +546,21 @@ fn publish(
             .finish_direct(&release.base, &release.repo)
             .map_err(forge_error)?;
     }
-    let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
-    let commit = release.repo.commit.as_str();
     if json {
-        let releases: Vec<_> = release.releases.iter().map(|p| serde_json::json!({
-            "component": p.name, "version": p.section.version.as_str(), "tag": p.tag.as_str()
-        })).collect();
-        let mut data = serde_json::json!({
-            "number": release.number, "commit": commit, "tags": tags, "releases": releases, "notifications": notifications,
-        });
-        let version_targets: Vec<_> = release
-            .releases
-            .iter()
-            .flat_map(|p| &p.version_targets)
-            .collect();
-        if !version_targets.is_empty() {
-            data["versionTargets"] = serde_json::json!(version_targets);
-        }
+        let mut data = release.result();
+        data["notifications"] = serde_json::json!(notifications);
         let document = crate::output::success_document("release", data);
         if let Some(provider) = runner {
             provider.release_result(&document)?;
         }
         println!("{document}");
     } else {
-        println!("Released {} at {commit}.", tags.join(", "));
+        let tags: Vec<_> = release.tags().map(Tag::as_str).collect();
+        println!(
+            "Released {} at {}.",
+            tags.join(", "),
+            release.repo.commit.as_str()
+        );
     }
     Ok(())
 }
@@ -592,6 +580,26 @@ pub(crate) struct VerifiedRelease {
 }
 
 impl VerifiedRelease {
+    fn result(&self) -> serde_json::Value {
+        let tags: Vec<_> = self.tags().map(Tag::as_str).collect();
+        let commit = self.repo.commit.as_str();
+        let releases: Vec<_> = self.releases.iter().map(|p| serde_json::json!({
+            "component": p.name, "version": p.section.version.as_str(), "tag": p.tag.as_str()
+        })).collect();
+        let mut data = serde_json::json!({
+            "number": self.number, "commit": commit, "tags": tags, "releases": releases,
+        });
+        let version_targets: Vec<_> = self
+            .releases
+            .iter()
+            .flat_map(|p| &p.version_targets)
+            .collect();
+        if !version_targets.is_empty() {
+            data["versionTargets"] = serde_json::json!(version_targets);
+        }
+        data
+    }
+
     fn select_packages(
         &mut self,
         client: &dyn ReleasePulls,

@@ -108,23 +108,51 @@
         "properties": {
           "command": { "const": "publish" },
           "data": {
-            "type": "object",
-            "required": [
-              "registry",
-              "package",
-              "manifestPath",
-              "features",
-              "locked",
-              "published"
-            ],
-            "properties": {
-              "registry": { "const": "crates-io" },
-              "package": { "type": "string" },
-              "manifestPath": { "type": "string" },
-              "features": { "type": "array", "items": { "type": "string" } },
-              "locked": { "type": "boolean" },
-              "published": { "type": "boolean" }
-            }
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "registry",
+                  "package",
+                  "manifestPath",
+                  "features",
+                  "locked",
+                  "published"
+                ],
+                "properties": {
+                  "registry": { "const": "crates-io" },
+                  "package": { "type": "string" },
+                  "manifestPath": { "type": "string" },
+                  "features": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "locked": { "type": "boolean" },
+                  "published": { "type": "boolean" }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "registry",
+                  "name",
+                  "version",
+                  "tag",
+                  "access",
+                  "provenance",
+                  "published"
+                ],
+                "properties": {
+                  "registry": { "const": "https://registry.npmjs.org/" },
+                  "name": { "type": "string" },
+                  "version": { "type": "string" },
+                  "tag": { "type": "string" },
+                  "access": { "const": "public" },
+                  "provenance": { "type": "boolean" },
+                  "published": { "type": "boolean" }
+                }
+              }
+            ]
           }
         }
       },

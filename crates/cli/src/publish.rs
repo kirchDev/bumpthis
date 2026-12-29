@@ -8,6 +8,8 @@ use std::{
 
 #[derive(clap::Subcommand)]
 pub enum Target {
+    /// Publish a prepared npm archive or package directory.
+    Npm(crate::publish_npm::Args),
     /// Show the crates.io upload plan, or publish with Cargo's credentials.
     CratesIo {
         /// Select one crate, including a member of a workspace.
@@ -56,12 +58,15 @@ fn invalid(message: impl Into<String>) -> Diagnostic {
 }
 
 pub fn run(target: Target, json: bool) -> Result<(), Diagnostic> {
-    let Target::CratesIo {
-        manifest_path,
-        features,
-        locked,
-        write,
-    } = target;
+    let (manifest_path, features, locked, write) = match target {
+        Target::Npm(args) => return crate::publish_npm::run(args, json),
+        Target::CratesIo {
+            manifest_path,
+            features,
+            locked,
+            write,
+        } => (manifest_path, features, locked, write),
+    };
     let source = fs::read_to_string(&manifest_path)
         .map_err(|e| invalid(format!("Cannot read {}: {e}", manifest_path.display())))?;
     let name = package_name("Cargo.toml", &source)?;
