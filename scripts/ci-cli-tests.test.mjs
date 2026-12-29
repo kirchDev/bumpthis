@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { cliShards, releaseShards } from './ci-cli-tests.mjs';
+
+const rehearsal =
+  'lifecycle::rehearses_the_first_workspace_release_from_the_repository_configuration';
+const promotion =
+  'lifecycle::promotes_only_a_published_candidate_and_tags_the_promotion_revision';
+
+function listing(names) {
+  return [
+    ...names.map((name) => name + ': test'),
+    '',
+    names.length + ' tests, 0 benchmarks'
+  ].join('\r\n');
+}
+
+test('Windows balances ordinary targets, Linux runs them all together', () => {
+  const names = ['tui', 'new_suite', 'update_versions', 'foreign', 'next'];
+  const workspace = {
+    packages: [
+      {
+        name: 'bumpthis',
+        targets: [
+          { name: 'bumpthis', kind: ['bin'] },
+          { name: 'release_pr', kind: ['test'] },
+          ...names.map((name) => ({ name, kind: ['test'] }))
+        ]
+      }
+    ]
+  };
+  assert.deepEqual(cliShards(workspace, 20), [
+    ['update_versions'],
+    ['foreign'],
+    ['tui'],
+    ['next', 'new_suite']
+  ]);
+  assert.deepEqual(cliShards(workspace, 1).flat().sort(), names.sort());
+});
+
+test('release cases run exactly once with rehearsal on 6 and promotion on 7', () => {
+  const cases = [
+    rehearsal,
+    promotion,
+    promotion + '_new',
+    'lifecycle::an_unconfirmed_publishing_account_is_reported_for_every_item',
+    'lifecycle::integration_branches::each_forge_fast_forwards_to_the_released_commit_using_its_original_settings',
+    ...Array.from({ length: 32 }, (_, i) => 'new::case_' + i)
+  ];
+  const groups = releaseShards(listing(cases), 20);
+  assert.equal(groups.length, 16);
+  assert.equal(groups[0][0], cases[3]);
+  assert.equal(groups[1][0], cases[4]);
+  assert.deepEqual(groups[6 - 4], [rehearsal]);
+  assert.deepEqual(groups[7 - 4], [promotion]);
+  assert.ok(groups.every((group) => group.length > 0));
+  assert.deepEqual(groups.flat().sort(), cases.toSorted());
+  assert.deepEqual(releaseShards(listing(cases.reverse()), 20), groups);
+});
+
+test('fail on incomplete discovery, lost isolation or empty shards', () => {
+  const names = [rehearsal, promotion, 'a', 'b'];
+  const valid = listing(names);
+  assert.throws(() => releaseShards(valid.replace('4 tests', '5 tests'), 8));
+  assert.throws(() => releaseShards(listing([...names, 'a']), 8));
+  assert.throws(() => releaseShards(listing([...names, '']), 8));
+  assert.throws(() => releaseShards(listing(names.slice(1)), 8));
+  assert.throws(() => releaseShards(valid.replace(promotion, 'new'), 8));
+  assert.throws(() => releaseShards(valid, 20), /Empty test shard/);
+});
