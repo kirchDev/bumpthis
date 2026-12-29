@@ -1,3 +1,9 @@
+# 0.13.1 (2026-12-29)
+
+## Bug fixes
+
+- **cli:** report safe npm publish error codes and targeted hints (#346, [8abfba3](https://github.com/kirchdev/bumpthis/commit/8abfba390fc3f9c618539cf8ef0f4f8f3b1a9cb7))
+
 # 0.13.0 (2026-12-29)
 
 ## Features
