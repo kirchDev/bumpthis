@@ -136,6 +136,8 @@ fn write_config_schema() {
 fn schema_and_loader_agree_on_configuration_structure() {
     let validator = jsonschema::validator_for(&document()).unwrap();
     for (valid, config) in [
+        (true, json!({"fast-forward-integration-branches": true})),
+        (false, json!({"fast-forward-integration-branches": "yes"})),
         (
             true,
             json!({"dependency-updates": {"exclude": ["templates/**/package.json"]}}),
