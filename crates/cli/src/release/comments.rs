@@ -7,14 +7,6 @@ use bumpthis_forge::{ObjectId, ReleasePulls, ReleasedItem, ReleasedPull};
 use bumpthis_git::{TagFormat, read_release_state_for_scheme};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Follow-up settings from the revision that governed the release.
-pub(super) struct Settings {
-    pub comment: bool,
-    /// Unset closes issues where that is possible and stays silent elsewhere.
-    pub close: Option<bool>,
-    pub integration_branches: Vec<String>,
-}
-
 #[derive(Clone, Copy, Default)]
 pub(super) struct Tasks {
     comment: bool,
@@ -23,7 +15,7 @@ pub(super) struct Tasks {
     pub closing_unavailable: Option<&'static str>,
 }
 
-impl Settings {
+impl super::FollowUp {
     pub fn tasks(&self, client: &dyn ReleasePulls) -> Tasks {
         let unavailable = if self.integration_branches.is_empty() {
             Some("no pull request qualifies without integration-branches")

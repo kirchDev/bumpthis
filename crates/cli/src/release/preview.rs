@@ -5,7 +5,7 @@ use crate::{
 };
 use bumpthis_config::Verification;
 use bumpthis_core::Diagnostic;
-use bumpthis_forge::{Branch, IntegratedRelease, PublicationMode, ReleasePulls};
+use bumpthis_forge::{IntegratedRelease, PublicationMode, ReleasePulls};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,18 +29,20 @@ pub(super) struct PublicRelease {
 }
 
 pub(crate) fn preview(args: Args, plan: &mut Plan) -> Result<(), Diagnostic> {
-    let base = Branch::new(&args.connection.target).map_err(forge_error)?;
     let client = args.connection.client().map_err(forge_error)?;
     let mut release = VerifiedRelease::load(
         client.as_ref(),
-        &base,
+        &args.connection,
         args.pr,
         args.promote,
         args.resend,
-        args.connection.github_release_only,
+        args.integration_branches_only,
         Some(plan),
     )?;
     release.select_packages(client.as_ref(), args.defer_packages, args.packages_only)?;
+    if args.integration_branches_only {
+        return release.integration_only(client.as_ref(), Some(plan));
+    }
     if args.packages_only.is_some() {
         release.verify_published(client.as_ref())?;
         release.packages.preview(&release.repo, plan, true);
@@ -156,6 +158,7 @@ pub(super) fn existing(
         let tasks = if scope == Scope::PublicationRequirements {
             Default::default()
         } else {
+            release.fast_forward(client, public_releases, Some((plan, target)));
             release.follow_up(client, public_releases)
         };
         if let Some(reason) = tasks.closing_unavailable {
