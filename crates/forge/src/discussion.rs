@@ -131,7 +131,14 @@ impl Discussion<'_> {
             let url = format!(
                 "https://api.bitbucket.org/2.0/workspaces/{workspace}/permissions/repositories/{repo}?q={query}"
             );
-            let result: Value = self.api.request_url("GET", &url, None)?;
+            let result: Value = match self.api.request_url("GET", &url, None) {
+                Err(Error::Http(403)) => {
+                    return Err(Error::Invalid(
+                        "HTTP 403 from Bitbucket Cloud. Permission checks require repository admin access. Repository, project and workspace access tokens cannot query permissions",
+                    ));
+                }
+                response => response?,
+            };
             return Ok(result["values"]
                 .as_array()
                 .ok_or(Error::InvalidResponse)?
