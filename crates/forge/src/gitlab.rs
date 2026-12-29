@@ -197,17 +197,205 @@ impl GitLab {
         self.api.request("GET", "", None)
     }
 
-    fn has_write_scope(&self) -> Result<bool, Error> {
+    fn token_access(&self, project: &Project) -> Result<TokenAccess, Error> {
+        if !project.can_write() {
+            return Ok(TokenAccess::ReadOnly);
+        }
         #[derive(Deserialize)]
         struct AccessToken {
             active: bool,
+            #[serde(default)]
             scopes: Vec<String>,
+            #[serde(default)]
+            granular: bool,
+            granular_scopes: Option<Vec<GranularScope>>,
+        }
+        #[derive(Deserialize)]
+        struct GranularScope {
+            access: String,
+            project_id: Option<u64>,
+            group_id: Option<u64>,
+            permissions: Vec<String>,
         }
         let info: AccessToken = match self.api.request_url("GET", &self.token_info, None) {
-            Err(Error::Http(401 | 403 | 404)) => return Ok(false),
+            Err(Error::Http(401 | 403 | 404)) => return Ok(TokenAccess::ReadOnly),
             result => result?,
         };
-        Ok(info.active && info.scopes.iter().any(|scope| scope == "api"))
+        if !info.active {
+            return Ok(TokenAccess::ReadOnly);
+        }
+        // GitLab 19.5+ includes the grants in /personal_access_tokens/self.
+        // Never let a legacy scope override a fine-grained token's boundaries.
+        if let Some(scopes) = info.granular_scopes {
+            let permissions = scopes
+                .into_iter()
+                .filter(
+                    |scope| match (scope.access.as_str(), scope.project_id, scope.group_id) {
+                        ("selected_memberships", Some(id), None) => id == project.id,
+                        ("all_memberships", None, None) => true,
+                        _ => false,
+                    },
+                )
+                .flat_map(|scope| scope.permissions)
+                .collect();
+            return Ok(TokenAccess::Granular(permissions));
+        }
+        if !info.granular
+            && !info.scopes.iter().any(|s| s == "granular")
+            && info.scopes.iter().any(|s| s == "api")
+        {
+            return Ok(TokenAccess::Api);
+        }
+        Ok(TokenAccess::ReadOnly)
+    }
+
+    fn preflight<'a>(
+        &self,
+        required: impl IntoIterator<Item = &'a Capability>,
+    ) -> Result<(Project, TokenAccess), Error> {
+        let project = self.project()?;
+        let available = project.capabilities();
+        for needed in required {
+            if !available.contains(needed) {
+                return Err(Error::Unsupported(*needed));
+            }
+        }
+        let access = self.token_access(&project)?;
+        Ok((project, access))
+    }
+
+    fn require_package_read(&self) -> Result<(), Error> {
+        let (project, access) = self.preflight(&[Capability::ReleaseLookup])?;
+        project.require_registry()?;
+        // Older tokens without self-inspection can still attempt the reads.
+        if let TokenAccess::Granular(granted) = access
+            && !granted.contains("read_package")
+        {
+            return Err(Error::Invalid(
+                "GitLab could not verify Package read (read_package) for release attachments. Grant it directly to the project or to all memberships",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Check only the operations still needed after inspecting the tag, release and files.
+    pub fn require_release_writes(
+        &self,
+        mode: crate::PublicationMode,
+        push_tags: bool,
+        upload: bool,
+    ) -> Result<(), Error> {
+        use crate::PublicationMode::{Publish, VerifyOnly};
+        if mode == VerifyOnly && !push_tags && !upload {
+            return Ok(());
+        }
+        let (project, access) = self.preflight(&[Capability::ReleaseCreate])?;
+        access.check_permissions(&["download_code", "read_release", "read_repository_tag"])?;
+        if upload {
+            project.require_registry()?;
+            access.check_permissions(&["read_package"])?;
+        }
+        if let TokenAccess::Granular(granted) = access {
+            if mode != VerifyOnly && !granted.contains("create_release") {
+                return Err(Error::Invalid(
+                    "GitLab requires Release create (create_release)",
+                ));
+            }
+            if mode == Publish && !granted.contains("create_repository_tag") {
+                return Err(Error::Invalid(
+                    "GitLab unsigned tags require Repository Tag create (create_repository_tag)",
+                ));
+            }
+            if push_tags && !granted.contains("push_code") {
+                return Err(Error::Invalid(
+                    "GitLab major and signed tags require Code push (push_code)",
+                ));
+            }
+            if upload && !granted.contains("create_package") {
+                return Err(Error::Invalid(
+                    "GitLab release attachments require Package create (create_package)",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// GitLab groups merge request notes under Work Item permissions.
+    pub fn require_merge_request_notes(&self, reply: bool) -> Result<(), Error> {
+        let (_, access) = self.preflight(&[Capability::PullRequestMetadata])?;
+        if reply {
+            access.check(Capability::ManagedPullRequest)?;
+        }
+        if let TokenAccess::Granular(granted) = access {
+            if !granted.contains("read_work_item") {
+                return Err(Error::Invalid(
+                    "GitLab merge request notes require Work Item read (read_work_item)",
+                ));
+            }
+            if reply && !granted.contains("create_work_item") {
+                return Err(Error::Invalid(
+                    "GitLab replies require Work Item create (create_work_item)",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+enum TokenAccess {
+    Api,
+    ReadOnly,
+    Granular(std::collections::BTreeSet<String>),
+}
+
+impl TokenAccess {
+    const MERGE_REQUEST: &[&str] = &[
+        "read_merge_request",
+        "create_merge_request",
+        "update_merge_request",
+    ];
+    const RELEASE: &[&str] = &[
+        "read_release",
+        "create_release",
+        "read_repository_tag",
+        "create_repository_tag",
+    ];
+
+    fn check(&self, capability: Capability) -> Result<(), Error> {
+        use Capability::*;
+        let permissions: &[&str] = match capability {
+            PullRequestMetadata => &["read_merge_request"],
+            ManagedBranch => &["download_code", "push_code"],
+            ManagedPullRequest => Self::MERGE_REQUEST,
+            ReleaseLookup => &["read_release", "read_repository_tag"],
+            ReleaseCreate => {
+                self.check_permissions(Self::RELEASE)?;
+                &["download_code"]
+            }
+            TagCreate | DraftAssets => return Err(Error::Unsupported(capability)),
+        };
+        match self {
+            Self::ReadOnly if matches!(capability, PullRequestMetadata | ReleaseLookup) => Ok(()),
+            _ => self.check_permissions(permissions),
+        }
+    }
+
+    fn check_permissions(&self, required: &[&str]) -> Result<(), Error> {
+        match self {
+            Self::Api => Ok(()),
+            Self::ReadOnly => Err(Error::Invalid(
+                "GitLab writes require an active token with api scope or a fine-grained token readable through /personal_access_tokens/self on GitLab 19.5 or later",
+            )),
+            Self::Granular(granted)
+                if granted.contains("read_project")
+                    && required.iter().all(|p| granted.contains(*p)) =>
+            {
+                Ok(())
+            }
+            Self::Granular(_) => Err(Error::Invalid(
+                "GitLab could not verify all required fine-grained permissions for this project. Grant them directly to the project or to all memberships",
+            )),
+        }
     }
 }
 
@@ -230,10 +418,18 @@ struct Project {
     repository_access_level: Option<String>,
     merge_requests_access_level: Option<String>,
     releases_access_level: Option<String>,
+    package_registry_access_level: Option<String>,
     http_url_to_repo: Option<String>,
 }
 
 impl Project {
+    fn require_registry(&self) -> Result<(), Error> {
+        if self.package_registry_access_level.as_deref() == Some("disabled") {
+            return Err(Error::Invalid("The GitLab package registry is disabled"));
+        }
+        Ok(())
+    }
+
     fn can_write(&self) -> bool {
         !self.archived
             && self.permissions.as_ref().is_some_and(|p| {
@@ -244,7 +440,7 @@ impl Project {
             })
     }
 
-    fn capabilities(&self, write: bool) -> Vec<Capability> {
+    fn capabilities(&self) -> Vec<Capability> {
         let enabled = |level: Option<&str>| matches!(level, Some("enabled" | "private" | "public"));
         let repo = enabled(self.repository_access_level.as_deref());
         let merges = enabled(self.merge_requests_access_level.as_deref());
@@ -260,7 +456,7 @@ impl Project {
         if releases {
             caps.push(Capability::ReleaseLookup);
         }
-        if write && self.can_write() {
+        if self.can_write() {
             if repo {
                 caps.push(Capability::ManagedBranch);
             }
@@ -278,24 +474,31 @@ impl Project {
 impl Forge for GitLab {
     fn capabilities(&self) -> Result<Vec<Capability>, Error> {
         let project = self.project()?;
-        Ok(project.capabilities(project.can_write() && self.has_write_scope()?))
+        let access = self.token_access(&project)?;
+        let mut available = project.capabilities();
+        available.retain(|cap| access.check(*cap).is_ok());
+        Ok(available)
+    }
+
+    fn require(&self, required: &[Capability]) -> Result<(), Error> {
+        let (_, access) = self.preflight(required)?;
+        required.iter().try_for_each(|cap| access.check(*cap))
     }
 
     fn apply(&self, changes: &[Change]) -> Result<Vec<Applied>, Error> {
         if changes.is_empty() {
             return Ok(Vec::new());
         }
-        let project = self.project()?;
-        let available = project.capabilities(true);
-        for needed in changes.iter().flat_map(Change::required) {
-            if !available.contains(needed) {
-                return Err(Error::Unsupported(*needed));
-            }
-        }
-        if !self.has_write_scope()? {
-            return Err(Error::Invalid(
-                "GitLab writes require an active token with api scope",
-            ));
+        let (project, access) = self.preflight(changes.iter().flat_map(Change::required))?;
+        // A batch uses the REST branches API and does not fetch the repository
+        // or manage comments like the release CLI.
+        for change in changes {
+            access.check_permissions(match change {
+                Change::Tag { .. } => return Err(Error::Unsupported(Capability::TagCreate)),
+                Change::Branch { .. } => &["read_branch", "create_branch", "push_code"],
+                Change::PullRequest { .. } => TokenAccess::MERGE_REQUEST,
+                Change::Release { .. } => TokenAccess::RELEASE,
+            })?;
         }
         changes
             .iter()
@@ -334,9 +537,10 @@ impl Forge for GitLab {
 
 #[derive(Deserialize)]
 struct MergeRequest {
-    merged_commit_sha: Option<String>,
     merge_commit_sha: Option<String>,
     squash_commit_sha: Option<String>,
+    // GitLab's internal attribute, accepted for compatibility if exposed by a server.
+    merged_commit_sha: Option<String>,
     iid: u64,
     source_project_id: Option<u64>,
     target_project_id: u64,
@@ -463,12 +667,14 @@ impl crate::ReleasePulls for GitLab {
                 "Release merge request must belong to this project",
             ));
         }
-        // A fast-forward without squash integrates the MR head itself.
+        // A merge commit can integrate a separate squash commit. Prefer the REST
+        // fields before the compatibility fallback. For a plain fast-forward,
+        // integrated_release still verifies the head against target history and diff.
         let integrated = mr
-            .merged_commit_sha
+            .merge_commit_sha
             .take()
-            .or(mr.merge_commit_sha.take())
             .or(mr.squash_commit_sha.take())
+            .or(mr.merged_commit_sha.take())
             .unwrap_or_else(|| mr.sha.clone());
         crate::MergedPull::verified(mr.metadata()?, number, base, Some(integrated))
     }
@@ -506,6 +712,7 @@ impl crate::ReleasePulls for GitLab {
         target: &ObjectId,
         text: crate::ReleaseText<'_>,
     ) -> Result<(), Error> {
+        self.require(&[Capability::ReleaseLookup])?;
         crate::publication::verify_candidate(self, tag, target, text)
     }
     fn git_remote(&self) -> Result<crate::GitRemote<'_>, Error> {
@@ -546,6 +753,10 @@ impl crate::ReleasePulls for GitLab {
 }
 
 impl crate::publication::Publisher for GitLab {
+    fn require_tagged_release(&self) -> Result<(), Error> {
+        self.require_release_writes(crate::PublicationMode::PublishTagged, false, false)
+    }
+
     fn create_release(
         &self,
         tag: &Tag,

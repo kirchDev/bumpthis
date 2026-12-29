@@ -68,6 +68,7 @@ impl GitLab {
         local: Option<&Path>,
         readback: &Path,
     ) -> Result<bool, Error> {
+        self.require_package_read()?;
         let existing = self.lookup_release(tag)?;
         let (digest, url) = self.attachment_url(existing.as_ref(), name, local)?;
         match transfer::file(&self.api, transfer::Format::GitLab, &url, readback, false) {
@@ -91,6 +92,7 @@ impl GitLab {
         inputs: Option<&Path>,
     ) -> Result<ConfirmedRelease, Error> {
         let target = &repo.commit;
+        self.require_package_read()?;
         let existing = self.lookup_release(tag)?;
         let mut links = Vec::new();
         let readback = repo.path().join(".git/package-readback");
@@ -101,6 +103,8 @@ impl GitLab {
                 transfer::file(&self.api, transfer::Format::GitLab, &url, path, upload).map(|_| ())
             };
             let upload = || {
+                // A previously inspected package may have disappeared in the meantime.
+                self.require_release_writes(mode, false, true)?;
                 transfer(
                     local
                         .as_deref()

@@ -12,8 +12,9 @@
 //! `GITLAB_TOKEN`. The default base is `https://<host>/api/v4`. For an instance
 //! mounted at a prefix, pass its complete API base (e.g. `https://forge.example/gitlab/api/v4`)
 //! and the project path relative to the instance (e.g. `team/subgroup/repo`).
-//! Writes check the project features, membership and active access token's
-//! `api` scope. Advancing a branch uses a non-forced Git push over HTTPS.
+//! Writes check project features, membership and an active token with `api` scope
+//! or the fine-grained permissions for the requested operations. Advancing a
+//! branch uses a non-forced Git push over HTTPS.
 //!
 //! For Bitbucket Cloud, use [`BitbucketCloud::new`] with [`BitbucketToken::from_env`].
 //! Set `BITBUCKET_TOKEN` to a bearer access token with repository and pull request

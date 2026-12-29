@@ -2173,6 +2173,7 @@ changelog-template = """
             .args((!extra.contains(&"--dry-run")).then_some("--write"))
             .args(extra)
             .env_remove("BUMPTHIS_NOTIFY_TEAM_URL")
+            .env("BUMPTHIS_ARTIFACT_DIR", repo.0.join("artifacts"))
             .env("PATH", path)
             .env("GITHUB_TOKEN", "fixture")
             .env("BITBUCKET_TOKEN", "fixture")
@@ -3544,10 +3545,7 @@ echo again >> '{0}'
         assert!(!repo.0.join("writes").exists());
     }
 
-    #[test]
-    fn signs_and_checks_existing_tags_with_the_selected_key() {
-        let (repo, path, pull) =
-            merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
+    fn signing_key(repo: &Repo) -> (String, String) {
         let home = repo.0.join("gnupg");
         let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
@@ -3562,12 +3560,6 @@ echo again >> '{0}'
         };
         #[cfg(not(windows))]
         let home = home.to_str().unwrap().to_owned();
-        let publish_signed = || {
-            publish_command(&repo, &path, "17", &[])
-                .env("GNUPGHOME", &home)
-                .output()
-                .unwrap()
-        };
         let gpg = |args: &[&str]| {
             let out = Command::new("gpg")
                 .env("GNUPGHOME", &home)
@@ -3593,6 +3585,42 @@ echo again >> '{0}'
             .split(':')
             .nth(9)
             .unwrap();
+        (home, fingerprint.to_owned())
+    }
+
+    #[test]
+    fn gitlab_signed_tags_need_push_only_when_missing_and_no_rest_tag_creation() {
+        let (repo, path, _) = merged_packages(MergeMethod::Squash, "verification.sign-tags = true");
+        let (home, fingerprint) = signing_key(&repo);
+        fs::write(repo.0.join("fingerprint"), fingerprint).unwrap();
+        let grants = [
+            "read_repository_tag",
+            "read_release",
+            "create_release",
+            "push_code",
+        ];
+        for permissions in [&grants[..], &grants[..2]] {
+            gitlab_token(&repo, permissions);
+            let out = publish_command(&repo, &path, "17", &["--forge", "gitlab"])
+                .env("GNUPGHOME", &home)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn signs_and_checks_existing_tags_with_the_selected_key() {
+        let (repo, path, pull) =
+            merged_packages(MergeMethod::Squash, "verification = { sign-tags = true }");
+        let (home, fingerprint) = signing_key(&repo);
+        let fingerprint = fingerprint.as_str();
+        let publish_signed = || {
+            publish_command(&repo, &path, "17", &[])
+                .env("GNUPGHOME", &home)
+                .output()
+                .unwrap()
+        };
         for (key, ok) in [
             ("", false),
             (fingerprint, true),
@@ -3917,6 +3945,227 @@ echo again >> '{0}'
         let record: Value =
             serde_json::from_slice(&fs::read(repo.0.join("release-lib@0.1.0")).unwrap()).unwrap();
         assert_eq!(record["draft"], false);
+    }
+
+    fn gitlab_token(repo: &Repo, extra: &[&str]) {
+        let mut permissions = vec!["read_project", "download_code", "read_merge_request"];
+        permissions.extend_from_slice(extra);
+        fs::write(
+            repo.0.join("gitlab-permissions.json"),
+            json!(permissions).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn gitlab_release_token(repo: &Repo, extra: &[&str]) {
+        let mut permissions = vec![
+            "read_repository_tag",
+            "create_repository_tag",
+            "read_release",
+            "create_release",
+        ];
+        permissions.extend_from_slice(extra);
+        gitlab_token(repo, &permissions);
+    }
+
+    #[test]
+    fn gitlab_requires_note_permissions_only_for_existing_requests_and_pending_replies() {
+        let (repo, path) = direct_fixture();
+        let mut grants = vec!["push_code", "create_merge_request", "update_merge_request"];
+        gitlab_token(&repo, &grants);
+        let prepare = || release_with(&repo, &path, &["--forge", "gitlab"]);
+        let created = prepare();
+        assert!(created.status.success(), "{created:?}");
+        let denied = prepare();
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("read_work_item"));
+        grants.push("read_work_item");
+        gitlab_token(&repo, &grants);
+        let refreshed = prepare();
+        assert!(refreshed.status.success(), "{refreshed:?}");
+        repo.commit("fix: another change");
+        fs::write(
+            repo.0.join("gitlab-notes.json"),
+            json!([{"id":1, "author":{"id":5}, "body":"/bumpthis notes Updated notes"}])
+                .to_string(),
+        )
+        .unwrap();
+        fs::remove_file(repo.0.join("gitlab-write")).unwrap();
+        let before = repo.git(&["show-ref"]);
+        let blocked = prepare();
+        assert!(!blocked.status.success(), "{blocked:?}");
+        assert!(
+            String::from_utf8_lossy(&blocked.stderr).contains("create_work_item"),
+            "{blocked:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("gitlab-write").exists());
+    }
+
+    #[test]
+    fn gitlab_disabled_registry_blocks_a_later_attachment_before_any_write() {
+        let (repo, path, _) =
+            merged_packages(MergeMethod::Squash, "attachments.lib = ['manual.txt']");
+        fs::write(repo.0.join("registry-disabled"), "").unwrap();
+        fs::create_dir(repo.0.join("artifacts")).unwrap();
+        fs::write(repo.0.join("artifacts/manual.txt"), "usage").unwrap();
+        let before = repo.git(&["show-ref"]);
+        for flags in [
+            &["--forge", "gitlab", "--dry-run"][..],
+            &["--forge", "gitlab"],
+        ] {
+            let out = publish_with(&repo, &path, "17", flags);
+            assert!(!out.status.success(), "{out:?}");
+            let message = [out.stdout, out.stderr].concat();
+            assert!(String::from_utf8_lossy(&message).contains("package registry is disabled"));
+        }
+        assert_eq!(repo.git(&["show-ref"]), before);
+        assert!(!repo.0.join("gitlab-write").exists());
+    }
+
+    #[test]
+    fn gitlab_registry_jobs_and_replays_reuse_tags_and_verified_files_without_writes() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "major-tag = true\nattachments.lib = ['manual.txt']\npublish.lib = 'npm'",
+        );
+        executable(&repo, "npm", include_str!("fixtures/registry-npm.py"));
+        fs::create_dir(repo.0.join("artifacts")).unwrap();
+        fs::write(repo.0.join("artifacts/manual.txt"), "usage").unwrap();
+        let run = |args: &[&str]| {
+            publish_with(
+                &repo,
+                &path,
+                "17",
+                &[&["--forge", "gitlab"][..], args].concat(),
+            )
+        };
+        let first = run(&["--defer-packages"]);
+        assert!(first.status.success(), "{first:?}");
+        fs::remove_file(repo.0.join("gitlab-write")).unwrap();
+        let reads = ["read_repository_tag", "read_release", "read_package"];
+        gitlab_token(&repo, &reads);
+        let refs = repo.git(&["show-ref"]);
+        for args in [
+            &["--defer-packages", "--dry-run"][..],
+            &["--defer-packages"],
+            &["--packages-only", "npm", "--dry-run"],
+            &["--packages-only", "npm"],
+        ] {
+            let out = run(args);
+            assert!(out.status.success(), "{out:?}");
+        }
+        assert_eq!(uploads(&repo), "lib\n");
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert!(!repo.0.join("gitlab-write").exists());
+        gitlab_token(&repo, &reads[..2]);
+        let blocked = run(&["--defer-packages"]);
+        assert!(String::from_utf8_lossy(&blocked.stderr).contains("read_package"));
+        // A staged file and its tag can outlive an interrupted release creation.
+        fs::remove_file(repo.0.join("release-lib-v0.1.0")).unwrap();
+        gitlab_token(&repo, &[&reads[..], &["create_release"]].concat());
+        let retry = run(&["--defer-packages"]);
+        assert!(retry.status.success(), "{retry:?}");
+    }
+
+    #[test]
+    fn gitlab_checks_permissions_for_all_components_before_the_first_write() {
+        for (settings, extra, missing) in [
+            ("major-tag = true", &[][..], "push_code"),
+            ("verification.sign-tags = true", &[], "push_code"),
+            (
+                "attachments.lib = ['manual.txt']",
+                &["read_package"],
+                "create_package",
+            ),
+            (
+                "attachments.lib = ['manual.txt']",
+                &["create_package"],
+                "read_package",
+            ),
+        ] {
+            let (repo, path, _) = merged_packages(MergeMethod::Squash, settings);
+            gitlab_release_token(&repo, extra);
+            let inputs = repo.0.join("artifacts");
+            fs::create_dir(&inputs).unwrap();
+            fs::write(inputs.join("manual.txt"), "usage").unwrap();
+            let refs = repo.git(&["show-ref"]);
+            let plan = publish_with(&repo, &path, "17", &["--forge", "gitlab", "--dry-run"]);
+            let output = String::from_utf8_lossy(&plan.stdout);
+            assert!(!plan.status.success(), "{plan:?}");
+            assert!(
+                output
+                    .lines()
+                    .any(|line| line.starts_with("[blocked]") && line.contains(missing)),
+                "{output}"
+            );
+            assert!(output.contains("Forge release lib-v0.1.0"), "{output}");
+            let out = publish_with(&repo, &path, "17", &["--forge", "gitlab"]);
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(missing),
+                "{out:?}"
+            );
+            assert!(!repo.0.join("gitlab-write").exists(), "{settings}");
+            assert_eq!(repo.git(&["show-ref"]), refs, "{settings}");
+        }
+    }
+
+    #[test]
+    fn gitlab_direct_checks_package_access_before_landing() {
+        let (repo, path) = direct_fixture();
+        fs::write(
+            repo.0.join("bumpthis.toml"),
+            "attachments = { '.' = ['manual.txt'] }",
+        )
+        .unwrap();
+        repo.git(&["add", "bumpthis.toml"]);
+        repo.commit("chore: configure attachment");
+        fs::create_dir(repo.0.join("artifacts")).unwrap();
+        fs::write(repo.0.join("artifacts/manual.txt"), "usage").unwrap();
+        gitlab_release_token(&repo, &["push_code", "read_package"]);
+        let refs = repo.git(&["show-ref"]);
+        let out = release_with(&repo, &path, &["--direct", "--forge", "gitlab"]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("create_package"),
+            "{out:?}"
+        );
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert!(!repo.0.join("gitlab-write").exists());
+    }
+
+    #[test]
+    fn gitlab_fast_forward_without_merge_fields_releases_the_verified_head_without_push() {
+        let (repo, path, pull) = merged_group(MergeMethod::FastForward);
+        gitlab_release_token(&repo, &[]);
+        let out = publish_with(&repo, &path, "17", &["--forge", "gitlab"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(repo.git(&["rev-parse", "v0.1.0"]), pull["head"]["sha"]);
+    }
+
+    #[test]
+    fn gitlab_resend_preview_needs_no_push_or_package_upload() {
+        let (repo, path, _) = merged_packages(
+            MergeMethod::Squash,
+            "major-tag = true\nattachments.lib = ['manual.txt']\nnotifications.team = 'slack'",
+        );
+        let inputs = repo.0.join("artifacts");
+        fs::create_dir(&inputs).unwrap();
+        fs::write(inputs.join("manual.txt"), "usage").unwrap();
+        gitlab_release_token(&repo, &["push_code", "read_package", "create_package"]);
+        let out = publish_command(&repo, &path, "17", &["--forge", "gitlab"])
+            .env_remove("BUMPTHIS_NOTIFY_TEAM_URL")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        gitlab_release_token(&repo, &["read_package"]);
+        let plan = publish_with(
+            &repo,
+            &path,
+            "17",
+            &["--forge", "gitlab", "--dry-run", "--resend", "team"],
+        );
+        assert!(plan.status.success(), "{plan:?}");
     }
 
     #[test]
@@ -4782,6 +5031,35 @@ Closes https://github.com/org/repo/issues/5";
         assert!(published.status.success(), "{published:?}");
         assert_eq!(close_requests(&repo), ["7"]);
         assert_eq!(comments_on(&repo, 7).len(), 1);
+    }
+
+    #[test]
+    fn gitlab_denied_commit_associations_defer_default_issue_closure_only() {
+        let mut tracker = tracker("Closes #7", &[], json!({"7": open_issue()}));
+        tracker["fail"] = json!({"commit associations": 403});
+        let (repo, path) = tracked_release(ON_DEV, &tracker);
+        gitlab_release_token(&repo, &[]);
+        let plan = publish_with(&repo, &path, "17", &["--forge", "gitlab", "--dry-run"]);
+        assert!(plan.status.success(), "{plan:?}");
+        let preview = String::from_utf8_lossy(&plan.stdout);
+        assert!(
+            preview
+                .lines()
+                .any(|line| line.starts_with("[not verifiable]") && line.contains("HTTP 403")),
+            "{preview}"
+        );
+        assert!(!repo.0.join("gitlab-write").exists());
+        let out = publish_with(&repo, &path, "17", &["--forge", "gitlab"]);
+        assert!(out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("cannot resolve pull request for commit")
+                && stderr.contains("HTTP 403"),
+            "{stderr}"
+        );
+        assert!(repo.0.join("release-lib-v0.1.0").exists());
+        assert!(comments_on(&repo, 7).is_empty());
+        assert!(close_requests(&repo).is_empty());
     }
 
     #[test]
@@ -6243,6 +6521,36 @@ publish = { cli = "npm", lib = "npm" }"#,
             assert_eq!(repo.git(&["rev-parse", "v0.1.0-rc.1^{}"]), prepared);
         }
         (repo, path, pull)
+    }
+
+    #[test]
+    fn gitlab_promotion_reads_candidate_tags_and_releases_without_note_access() {
+        let (repo, path, pull) = published_candidate();
+        let tag = "v0.1.0-rc.1";
+        let file = repo.0.join(format!("release-{tag}"));
+        let record: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let release = json!({
+            "tag_name": tag, "name": tag, "description": record["body"],
+            "commit": {"id": pull["merge_commit_sha"]}
+        });
+        fs::write(file, release.to_string()).unwrap();
+        let flags = ["--forge", "gitlab", "--promote", "17"];
+        let grants = [
+            "push_code",
+            "create_merge_request",
+            "update_merge_request",
+            "read_release",
+            "read_repository_tag",
+        ];
+        let refs = repo.git(&["show-ref"]);
+        gitlab_token(&repo, &grants[..4]);
+        let denied = release_with(&repo, &path, &flags);
+        assert!(!denied.status.success(), "{denied:?}");
+        assert_eq!(repo.git(&["show-ref"]), refs);
+        assert!(!repo.0.join("gitlab-write").exists());
+        gitlab_token(&repo, &grants);
+        let out = release_with(&repo, &path, &flags);
+        assert!(out.status.success(), "{out:?}");
     }
 
     #[test]

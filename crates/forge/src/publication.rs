@@ -75,6 +75,10 @@ pub(super) fn compare_path(from: &Tag, to: &Tag) -> String {
 }
 
 pub(super) trait Publisher: Forge {
+    fn require_tagged_release(&self) -> Result<(), Error> {
+        self.require(&[Capability::ReleaseLookup, Capability::ReleaseCreate])
+    }
+
     fn published_record(
         &self,
         tag: &Tag,
@@ -126,7 +130,7 @@ pub(super) fn create_and_verify_tag(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PublicationMode {
     Publish,
-    /// A signed tag has already been created and verified through Git.
+    /// The tag already exists. Publication must not create it through the API.
     PublishTagged,
     VerifyOnly,
 }
@@ -174,13 +178,13 @@ pub(super) fn publish_with<F: Publisher>(
     mode: PublicationMode,
     create: impl FnOnce() -> Result<Release, Error>,
 ) -> Result<ConfirmedRelease, Error> {
-    let capabilities: &[_] = match mode {
-        PublicationMode::Publish | PublicationMode::PublishTagged => {
-            &[Capability::ReleaseLookup, Capability::ReleaseCreate]
+    match mode {
+        PublicationMode::Publish => {
+            forge.require(&[Capability::ReleaseLookup, Capability::ReleaseCreate])?
         }
-        PublicationMode::VerifyOnly => &[Capability::ReleaseLookup],
-    };
-    forge.require(capabilities)?;
+        PublicationMode::PublishTagged => forge.require_tagged_release()?,
+        PublicationMode::VerifyOnly => forge.require(&[Capability::ReleaseLookup])?,
+    }
     let existing = inspect(forge, tag, target, text, prerelease)?;
     if !forge.tag_at(tag, target)? {
         if mode != PublicationMode::Publish {

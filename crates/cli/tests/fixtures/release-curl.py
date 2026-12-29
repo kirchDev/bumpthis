@@ -81,6 +81,8 @@ if "--url" in sys.argv and sys.argv[sys.argv.index("--url") + 1].startswith("htt
 
 method = sys.argv[sys.argv.index("--request") + 1]
 url = sys.argv[sys.argv.index("--url") + 1]
+if url.startswith("https://gitlab.com/") and method != "GET":
+    (root / "gitlab-write").touch()
 if url.startswith("https://api.bitbucket.org/"):
     if "/downloads" in url:
         if method == "POST":
@@ -271,13 +273,33 @@ if gitea:
 if url.startswith("https://gitlab.com/"):
     path = unquote(url.removeprefix("https://gitlab.com/api/v4/projects/org%2Frepo"))
     if url.endswith("/personal_access_tokens/self"):
+        permissions = root / "gitlab-permissions.json"
+        if permissions.exists():
+            respond({"active": True, "granular": True, "scopes": ["granular"], "granular_scopes": [
+                {"access": "user", "permissions": ["read_personal_access_token"]},
+                {"access": "selected_memberships", "project_id": 1, "permissions": json.loads(permissions.read_text())}
+            ]})
         respond({"active": True, "scopes": ["api"]})
     if not path:
         if (root / "read-commits").exists():
             tracked("project after commits", {"id": 1, "http_url_to_repo": "https://gitlab.com/org/repo.git"})
+        registry = {"package_registry_access_level": "disabled"} if (root / "registry-disabled").exists() else {}
         respond({"id": 1, "archived": False, "permissions": {"project_access": {"access_level": 30}},
                  "repository_access_level": "enabled", "merge_requests_access_level": "enabled",
-                 "http_url_to_repo": "https://gitlab.com/org/repo.git"})
+                 "http_url_to_repo": "https://gitlab.com/org/repo.git", **registry})
+    managed = root / "gitlab-mr.json"
+    if path == "/merge_requests" and method == "POST":
+        managed.write_text(json.dumps({"iid": 27, "state": "opened", "labels": [],
+                                      "source_project_id": 1, "target_project_id": 1, **payload}))
+    if managed.exists() and path.startswith("/merge_requests"):
+        mr = json.loads(managed.read_text())
+        mr["sha"] = git("rev-parse", mr["source_branch"])
+        if path.startswith("/merge_requests/27/notes"):
+            notes = root / "gitlab-notes.json"
+            respond(json.loads(notes.read_text()) if notes.exists() else [])
+        respond([mr] if path.startswith("/merge_requests?") else mr)
+    if path == "/members/all/5":
+        respond({"access_level": 30, "state": "active"})
     if path.startswith("/merge_requests?") and method == "GET":
         respond([])
     if tracker is not None:
@@ -287,7 +309,8 @@ if url.startswith("https://gitlab.com/"):
         if path.startswith("/repository/commits/"):
             if "project after commits" in tracker["fail"]:
                 (root / "read-commits").touch()
-            respond([{"iid": int(n), "state": "merged", "source_project_id": 1, "target_project_id": 1,
+            tracked("commit associations", [
+                     {"iid": int(n), "state": "merged", "source_project_id": 1, "target_project_id": 1,
                       "source_branch": pull.get("head", "topic"), "target_branch": pull["base"],
                       "description": pull["body"], "merged_at": pull["merged_at"]}
                      for n, pull in tracker["pulls"].items()])
@@ -311,9 +334,10 @@ if url.startswith("https://gitlab.com/"):
             respond({"iid": int(number), "project_id": 1, "state": issue["state"].replace("open", "opened")})
     if path == "/merge_requests/17":
         pr = json.loads((root / "pull.json").read_text())
+        merge = {} if pr["head"]["sha"] == pr["merge_commit_sha"] else {"merge_commit_sha": pr["merge_commit_sha"]}
         respond({"iid": 17, "source_project_id": 1, "target_project_id": 1,
                  "source_branch": pr["head"]["ref"], "target_branch": "main", "state": "merged",
-                 "sha": pr["head"]["sha"], "merge_commit_sha": pr["merge_commit_sha"],
+                 "sha": pr["head"]["sha"], **merge,
                  "title": pr["title"], "description": pr["body"]})
     if path == "/repository/tags" and method == "POST":
         git("update-ref", "refs/tags/" + payload["tag_name"], payload["ref"], "0" * 40)
@@ -322,7 +346,7 @@ if url.startswith("https://gitlab.com/"):
         tag = path.split("/")[-1]
         if not git("tag", "--list", tag):
             respond({}, 404)
-        respond({"name": tag, "commit": {"id": git("rev-parse", tag)}})
+        respond({"name": tag, "commit": {"id": git("rev-parse", tag + "^{commit}")}})
     if path.startswith("/releases/"):
         record = root / ("release-" + path.split("/")[-1])
         if (root / "racing-gitlab-release").exists():
@@ -339,7 +363,7 @@ if url.startswith("https://gitlab.com/"):
         for link in payload.get("assets", {}).get("links", []):
             digest, _, name = urlsplit(link["url"]).path.split("/")[-3:]
             assert name == link["name"] and (root / digest / name).is_file()
-        payload["commit"] = {"id": git("rev-parse", payload["tag_name"])}
+        payload["commit"] = {"id": git("rev-parse", payload["tag_name"] + "^{commit}")}
         payload["_links"] = {"self": f"https://gitlab.com/org/repo/-/releases/{payload['tag_name']}"}
         record.write_text(json.dumps(payload))
         respond(payload, 201)
