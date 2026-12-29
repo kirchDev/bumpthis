@@ -170,6 +170,8 @@ fn preview_packages_use_channel_tags_and_retry_in_dependency_order() {
         let out = Command::new("npm")
             .current_dir(dir)
             .env("npm_config_cache", consumer.0.join(".git/cache"))
+            // Keep npm from hanging on exit (nodejs/node#64274).
+            .env("NODE_OPTIONS", "--jitless")
             .args(args)
             .args([
                 "--offline",

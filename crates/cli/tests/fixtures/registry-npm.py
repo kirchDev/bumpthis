@@ -14,6 +14,8 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 args = [arg for arg in sys.argv[1:] if not arg.startswith("--prefix=")]
+# Only uploads may run with Node's compilers, see avoid_exit_hang.
+assert ("--jitless" in os.environ.get("NODE_OPTIONS", "").split()) == (args[0] != "publish"), args
 trusted = "--registry=https://registry.npmjs.org/" in args
 if (root / "inspect-npm").exists() and args[0] not in ("config", "--version"):
     (root / "unexpected-npm-action").write_text(args[0])

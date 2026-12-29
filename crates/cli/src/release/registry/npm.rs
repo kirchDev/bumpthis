@@ -4,7 +4,7 @@ use bumpthis_core::StableVersion;
 use serde::Deserialize;
 use serde_json::Value;
 use std::process::Command;
-use std::{collections::BTreeMap, env, fmt, io::ErrorKind, path::PathBuf};
+use std::{collections::BTreeMap, env, ffi::OsString, fmt, io::ErrorKind, path::PathBuf};
 
 #[derive(Deserialize)]
 struct Pack {
@@ -40,8 +40,28 @@ pub(super) fn view_error(data: &Value) -> Option<&str> {
     data.pointer("/error/code")?.as_str()
 }
 
-fn npm_command() -> Command {
-    Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+fn npm_command(action: &str) -> Command {
+    let mut cmd = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" });
+    cmd.arg(action);
+    avoid_exit_hang(&mut cmd, action, env::var_os("NODE_OPTIONS"));
+    cmd
+}
+
+/// Node 24, and 26 before 26.15.1, can hang in `process.exit()`, which ends every
+/// npm command, while a background compile job waits for a garbage collection
+/// (nodejs/node#64274).
+/// The interpreter starts no such jobs. It also disables WebAssembly, so leave
+/// uploads alone: npm's login and provenance must keep working in any version.
+fn avoid_exit_hang(cmd: &mut Command, action: &str, options: Option<OsString>) {
+    if action == "publish" {
+        return;
+    }
+    let mut options = options.unwrap_or_default();
+    if !options.is_empty() {
+        options.push(" ");
+    }
+    options.push("--jitless");
+    cmd.env("NODE_OPTIONS", options);
 }
 
 pub(super) fn validate(pkg: &Package) -> Result<(), Diagnostic> {
@@ -300,8 +320,8 @@ pub(super) fn publish(
     validate(pkg)?;
     let dir = root.join(&pkg.dir);
     let npm = |action: &str| {
-        let mut cmd = npm_command();
-        cmd.current_dir(&dir).arg(action);
+        let mut cmd = npm_command(action);
+        cmd.current_dir(&dir);
         cmd
     };
     let filename = format!(
@@ -549,8 +569,7 @@ fn view(
 }
 
 pub(crate) fn trusted_command(action: &str, artifacts: &Path) -> Command {
-    let mut cmd = npm_command();
-    cmd.arg(action);
+    let mut cmd = npm_command(action);
     // npm can fall back to a configured token after an OIDC rejection.
     // Use an empty project prefix and separate, absent config files.
     cmd.current_dir(artifacts)
@@ -560,6 +579,7 @@ pub(crate) fn trusted_command(action: &str, artifacts: &Path) -> Command {
         .env("NPM_CONFIG_USERCONFIG", artifacts.join("user.npmrc"))
         .env("NPM_CONFIG_GLOBALCONFIG", artifacts.join("global.npmrc"))
         .env("NPM_CONFIG_CACHE", artifacts.join("npm-cache"));
+    avoid_exit_hang(&mut cmd, action, None);
     for (key, value) in env::vars_os() {
         let name = key.to_string_lossy();
         #[cfg(windows)]
@@ -626,9 +646,9 @@ fn config_value(
     // npm logs even config reads. A configured cache can lie in the caller's checkout.
     let cache = artifacts.join("npm-cache");
     let out = pkg.checked(
-        npm_command()
+        npm_command("config")
             .current_dir(project)
-            .args(["config", "get", key, "--workspaces=false"])
+            .args(["get", key, "--workspaces=false"])
             .arg(format!("--cache={}", cache.display()))
             .arg(format!("--logs-dir={}", cache.join("_logs").display())),
     )?;
@@ -683,8 +703,8 @@ impl Registry {
         let root = checkout.path();
         let artifacts = root.join(".git");
         let args = self.arguments(pkg, root, &artifacts)?;
-        let mut view = npm_command();
-        view.arg("view").current_dir(root.join(&self.project));
+        let mut view = npm_command("view");
+        view.current_dir(root.join(&self.project));
         Ok(lookup_integrity(pkg, view, &args, &artifacts)?.is_some())
     }
 

@@ -54,6 +54,8 @@ tar -xOzf "$launcher" package/package.json | jq -e --arg version "$version" '
     ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64") as $platform
     ({}; .["@kirchdev/bumpthis-" + $platform] = $version))' >/dev/null
 export npm_config_cache="$scratch/npm-cache"
+# Keep npm from hanging on exit (nodejs/node#64274).
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--jitless"
 npm install --global --prefix "$scratch/global" --offline --ignore-scripts "$launcher" "$native"
 test "$("$scratch/global/bin/bumpthis" --version)" = "bumpthis $version"
 (
