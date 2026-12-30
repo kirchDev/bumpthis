@@ -642,9 +642,16 @@ JSON
         &repo.0.join("gh"),
         r#"#!/bin/sh
 test "$*" = "api --hostname github.com -H X-GitHub-Api-Version: 2026-03-10 --paginate --slurp repos/org/widget/releases?per_page=100" || exit 1
+echo lookup >> lookups
+if test -e stale-list; then
+  rm stale-list
+  echo '[[]]'
+  exit
+fi
 cat forge-releases.json
 "#,
     );
+    support::executable::write(&repo.0.join("sleep"), "#!/bin/sh\necho \"$1\" >> sleeps\n");
     let run = |component: &str, pr: &str, prepare_status: &str| {
         reusable_release(&repo, "apply")
             .env("GH_HOST", "github.com")
@@ -695,6 +702,24 @@ cat forge-releases.json
         assert!(out.status.success(), "{out:?}");
         assert_eq!(fs::read_to_string(&outputs).unwrap(), expected);
     }
+
+    assert!(!repo.0.join("sleeps").exists());
+
+    // The list can lag behind the release that was just created.
+    fs::remove_file(&outputs).unwrap();
+    fs::remove_file(repo.0.join("lookups")).unwrap();
+    fs::write(repo.0.join("stale-list"), "").unwrap();
+    let late = apply("api");
+    assert!(late.status.success(), "{late:?}");
+    assert_eq!(
+        fs::read_to_string(&outputs).unwrap(),
+        "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\ndraft-tag-name=\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.0.join("lookups")).unwrap(),
+        "lookup\nlookup\n"
+    );
+    assert_eq!(fs::read_to_string(repo.0.join("sleeps")).unwrap(), "2\n");
 
     fs::remove_file(&outputs).unwrap();
     let releases = repo.0.join("forge-releases.json");

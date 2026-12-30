@@ -60,7 +60,7 @@ apply() {
     return
   fi
 
-  local document selected tag version draft
+  local document selected tag version draft delay
   document=$(bumpthis release "--pr=$MANAGED_PR" --json "${arguments[@]}")
   selected=$(jq -ce --arg component "$COMPONENT" '
     if .ok != true or .command != "release" or (.data.releases | type) != "array" then
@@ -75,14 +75,21 @@ apply() {
 
   tag=$(jq -er '.tag | strings | select(length > 0 and (test("[[:cntrl:]]") | not))' <<< "$selected")
   version=$(jq -er '.version | strings | select(length > 0 and (test("[[:cntrl:]]") | not))' <<< "$selected")
-  # GitHub's published-release-by-tag endpoint does not include drafts.
-  draft=$(gh api --hostname github.com -H 'X-GitHub-Api-Version: 2026-03-10' \
-    --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-    jq -er --arg tag "$tag" '
-      [ .[][] | select(.tag_name == $tag) ] |
-      if length != 1 or (.[0].draft | type) != "boolean" then
-        error("Expected one GitHub release for the selected tag")
-      else .[0].draft | tostring end')
+  # GitHub's published-release-by-tag endpoint does not include drafts, and the
+  # list can omit a release for a moment after its creation.
+  for delay in 2 4 8 16 0; do
+    if draft=$(gh api --hostname github.com -H 'X-GitHub-Api-Version: 2026-03-10' \
+      --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+      jq -er --arg tag "$tag" '
+        [ .[][] | select(.tag_name == $tag) ] |
+        if length != 1 or (.[0].draft | type) != "boolean" then
+          error("Expected one GitHub release for the selected tag")
+        else .[0].draft | tostring end'); then
+      break
+    fi
+    draft=
+    sleep "$delay"
+  done
   case "$draft" in
     true) outputs false "" "" "$tag" ;;
     false) outputs true "$tag" "$version" ;;
