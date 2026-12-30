@@ -1,3 +1,9 @@
+# 0.15.0 (2026-12-30)
+
+## Features
+
+- **actions:** expose the confirmed draft tag to release callers (#359, [8008b00](https://github.com/kirchdev/bumpthis/commit/8008b00ee32338214cdc23899e4ea6b76eceed20))
+
 # 0.14.0 (2026-12-29)
 
 ## Features
