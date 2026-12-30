@@ -48,7 +48,7 @@ identify() {
 }
 
 outputs() {
-  printf 'release-created=%s\ntag-name=%s\nversion=%s\n' "$1" "${2:-}" "${3:-}" >> "$GITHUB_OUTPUT"
+  printf 'release-created=%s\ntag-name=%s\nversion=%s\ndraft-tag-name=%s\n' "$1" "${2:-}" "${3:-}" "${4:-}" >> "$GITHUB_OUTPUT"
 }
 
 apply() {
@@ -84,7 +84,7 @@ apply() {
         error("Expected one GitHub release for the selected tag")
       else .[0].draft | tostring end')
   case "$draft" in
-    true) outputs false ;;
+    true) outputs false "" "" "$tag" ;;
     false) outputs true "$tag" "$version" ;;
     *) fail 'Could not confirm the selected GitHub release.' ;;
   esac
