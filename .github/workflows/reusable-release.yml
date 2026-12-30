@@ -47,6 +47,9 @@ on:
       tag-name:
         description: Versioned tag of the selected published release
         value: ${{ jobs.release.outputs.tag-name }}
+      draft-tag-name:
+        description: Versioned tag of the selected unpublished draft
+        value: ${{ jobs.release.outputs.draft-tag-name }}
       version:
         description: Version of the selected published release
         value: ${{ jobs.release.outputs.version }}
@@ -71,6 +74,7 @@ jobs:
     outputs:
       release-created: ${{ job.status == 'success' && steps.apply.outputs.release-created || 'false' }}
       tag-name: ${{ job.status == 'success' && steps.apply.outputs.tag-name || '' }}
+      draft-tag-name: ${{ job.status == 'success' && steps.apply.outputs.draft-tag-name || '' }}
       version: ${{ job.status == 'success' && steps.apply.outputs.version || '' }}
     steps:
       - name: Identify the release operation

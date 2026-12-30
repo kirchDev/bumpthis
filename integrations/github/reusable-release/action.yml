@@ -17,6 +17,9 @@ outputs:
   tag-name:
     description: Versioned tag of the selected published release
     value: ${{ steps.apply.outputs.tag-name }}
+  draft-tag-name:
+    description: Versioned tag of the selected unpublished draft
+    value: ${{ steps.apply.outputs.draft-tag-name }}
   version:
     description: Version of the selected published release
     value: ${{ steps.apply.outputs.version }}

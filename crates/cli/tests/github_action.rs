@@ -599,12 +599,37 @@ esac
 }
 
 #[test]
-fn reusable_release_reports_the_selected_public_release_on_reruns() {
+fn reusable_release_forwards_the_draft_tag_only_after_success() {
+    let workflow: yaml_serde::Value = yaml_serde::from_str(include_str!(
+        "../../../.github/workflows/reusable-release.yml"
+    ))
+    .unwrap();
+    let action: yaml_serde::Value = yaml_serde::from_str(include_str!(
+        "../../../integrations/github/reusable-release/action.yml"
+    ))
+    .unwrap();
+    assert_eq!(
+        action["outputs"]["draft-tag-name"]["value"],
+        "${{ steps.apply.outputs.draft-tag-name }}"
+    );
+    assert_eq!(
+        workflow["jobs"]["release"]["outputs"]["draft-tag-name"],
+        "${{ job.status == 'success' && steps.apply.outputs.draft-tag-name || '' }}"
+    );
+    assert_eq!(
+        workflow["on"]["workflow_call"]["outputs"]["draft-tag-name"]["value"],
+        "${{ jobs.release.outputs.draft-tag-name }}"
+    );
+}
+
+#[test]
+fn reusable_release_reports_the_selected_draft_or_public_release_on_reruns() {
     let repo = Repo::new();
     support::executable::write(
         &repo.0.join("bumpthis"),
         r#"#!/bin/sh
 case "$*" in
+  'release-pr --write --github-release-only --host=github.com --project=org/widget --target=stable/v1 --github-app-signing=123+release') exit "$PREPARE_STATUS" ;;
   'release --pr=9 --json --write --github-release-only --host=github.com --project=org/widget --target=stable/v1 --github-app-signing=123+release') ;;
   *) exit 2 ;;
 esac
@@ -627,17 +652,22 @@ cat forge-releases.json
 "#,
     );
     support::executable::write(&repo.0.join("sleep"), "#!/bin/sh\necho \"$1\" >> sleeps\n");
-    let apply = |component: &str| {
+    let run = |component: &str, pr: &str, prepare_status: &str| {
         reusable_release(&repo, "apply")
             .env("GH_HOST", "github.com")
-            .env("MANAGED_PR", "9")
+            .env("MANAGED_PR", pr)
+            .env("PREPARE_STATUS", prepare_status)
             .env("SIGNING_IDENTITY", "123+release")
             .env("COMPONENT", component)
             .output()
             .unwrap()
     };
     let outputs = repo.0.join("outputs");
-    let empty = "release-created=false\ntag-name=\nversion=\n";
+    let apply = |component: &str| run(component, "9", "0");
+    let empty = "release-created=false\ntag-name=\nversion=\ndraft-tag-name=\n";
+    assert!(run("", "", "0").status.success());
+    assert_eq!(fs::read_to_string(&outputs).unwrap(), empty);
+    fs::remove_file(&outputs).unwrap();
     assert!(!apply("").status.success(), "ambiguous component");
     assert!(!outputs.exists());
     let absent = apply("absent");
@@ -645,10 +675,13 @@ cat forge-releases.json
     assert_eq!(fs::read_to_string(&outputs).unwrap(), empty);
 
     for (draft, expected) in [
-        (true, empty),
+        (
+            true,
+            "release-created=false\ntag-name=\nversion=\ndraft-tag-name=api/1.2.3\n",
+        ),
         (
             false,
-            "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\n",
+            "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\ndraft-tag-name=\n",
         ),
     ] {
         fs::remove_file(&outputs).unwrap();
@@ -657,6 +690,14 @@ cat forge-releases.json
             format!(r#"[[{{"tag_name":"api/1.2.3","draft":{draft}}}]]"#),
         )
         .unwrap();
+        if draft {
+            // Signing stopped. Preparation on a later push fails until this merge resumes.
+            assert!(apply("api").status.success());
+            assert_eq!(fs::read_to_string(&outputs).unwrap(), expected);
+            fs::remove_file(&outputs).unwrap();
+            assert!(!run("", "", "1").status.success());
+            assert!(!outputs.exists());
+        }
         let out = apply("api");
         assert!(out.status.success(), "{out:?}");
         assert_eq!(fs::read_to_string(&outputs).unwrap(), expected);
@@ -672,7 +713,7 @@ cat forge-releases.json
     assert!(late.status.success(), "{late:?}");
     assert_eq!(
         fs::read_to_string(&outputs).unwrap(),
-        "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\n"
+        "release-created=true\ntag-name=api/1.2.3\nversion=1.2.3\ndraft-tag-name=\n"
     );
     assert_eq!(
         fs::read_to_string(repo.0.join("lookups")).unwrap(),
@@ -681,8 +722,18 @@ cat forge-releases.json
     assert_eq!(fs::read_to_string(repo.0.join("sleeps")).unwrap(), "2\n");
 
     fs::remove_file(&outputs).unwrap();
-    fs::write(repo.0.join("forge-releases.json"), "[[]]").unwrap();
-    assert!(!apply("api").status.success(), "release unconfirmed");
+    let releases = repo.0.join("forge-releases.json");
+    for response in [
+        "[[]]",
+        r#"[[{"tag_name":"api/1.2.3","draft":"true"}]]"#,
+        r#"[[{"tag_name":"api/1.2.3","draft":true}],[{"tag_name":"api/1.2.3","draft":false}]]"#,
+    ] {
+        fs::write(&releases, response).unwrap();
+        assert!(!apply("api").status.success(), "{response}");
+        assert!(!outputs.exists());
+    }
+    fs::remove_file(releases).unwrap();
+    assert!(!apply("api").status.success(), "failed lookup");
     assert!(!outputs.exists());
 }
 
