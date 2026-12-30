@@ -1,3 +1,9 @@
+# 0.15.1 (2026-12-30)
+
+## Bug fixes
+
+- **actions:** retry the release lookup after publishing (#360, [ca5fb34](https://github.com/kirchdev/bumpthis/commit/ca5fb34923c8516b0f4dabe9f6b06647eee8f809))
+
 # 0.15.0 (2026-12-30)
 
 ## Features
