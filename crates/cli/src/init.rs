@@ -22,7 +22,7 @@ pub struct Args {
     path: PathBuf,
 }
 
-pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
+pub fn run(args: Args, json: bool, no_input: bool) -> Result<(), Diagnostic> {
     let plan = InitPlan::prepare(&args.path, args.config_source.as_deref())?;
     let preview = if json {
         &mut io::stderr() as &mut dyn Write
@@ -43,6 +43,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
         eprintln!("{omissions}");
         if !args.accept_omissions {
             confirm(
+                no_input,
                 "Write the configuration with these omissions?",
                 "--accept-omissions",
             )?;
@@ -50,6 +51,7 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     }
     if plan.replaces_existing() && !args.overwrite {
         confirm(
+            no_input,
             &format!("Replace {}?", plan.destination().display()),
             "--overwrite",
         )?;
@@ -64,8 +66,8 @@ pub fn run(args: Args, json: bool) -> Result<(), Diagnostic> {
     Ok(())
 }
 
-fn confirm(question: &str, flag: &str) -> Result<(), Diagnostic> {
-    if io::stdin().is_terminal() {
+fn confirm(no_input: bool, question: &str, flag: &str) -> Result<(), Diagnostic> {
+    if !no_input && io::stdin().is_terminal() {
         eprint!("{question} [y/N] ");
         let mut reply = String::new();
         io::stdin().read_line(&mut reply).map_err(|e| {

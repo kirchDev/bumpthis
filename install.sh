@@ -175,7 +175,27 @@ main() {
   chmod 755 "$stage/bumpthis"
   installed_version=$("$stage/bumpthis" --version) || die "$archive does not run on this machine."
   [ "$installed_version" = "bumpthis $version" ] || die "$archive reports $installed_version, expected bumpthis $version."
-  mv -f "$stage/bumpthis" "$dir/bumpthis"
+  # Releases before self-update have no receipt command or minisign files.
+  # A checksum-only install never acquires the right to replace itself.
+  receipt="$dir/.bumpthis.receipt"
+  [ ! -d "$receipt" ] && [ ! -L "$receipt" ] || die 'unsafe receipt path.'
+  if [ "$skip_signature" = false ] && "$stage/bumpthis" --help | grep -q '^  self-update '; then
+    for file in "$archive.sig" SHA256SUMS.sig; do
+      fetch "$release/$file" "$tmp/$file" || die "could not download $file."
+    done
+    (umask 077; "$stage/bumpthis" __install-receipt "$tmp" "$dir" > "$stage/receipt") ||
+      die "could not verify standalone installation."
+    [ -s "$stage/receipt" ] || die 'missing installation receipt.'
+  fi
+  if [ -f "$receipt" ]; then mv "$receipt" "$stage/old-receipt"; fi
+  if { [ ! -f "$stage/receipt" ] || mv "$stage/receipt" "$receipt"; } &&
+    mv -f "$stage/bumpthis" "$dir/bumpthis"; then
+    :
+  else
+    rm -f "$receipt"
+    if [ -f "$stage/old-receipt" ]; then mv "$stage/old-receipt" "$receipt"; fi
+    die 'could not replace standalone installation.'
+  fi
   printf 'Installed %s at %s/bumpthis\n' "$installed_version" "$dir"
   case ":$PATH:" in
     *":$dir:"*) ;;

@@ -226,3 +226,16 @@ fn schema_distinguishes_completion_failure_and_prediction_states() {
         &json!({"schemaVersion":1,"command":"next","ok":false,"error":{"code":"example"}})
     ));
 }
+
+#[test]
+fn update_query_and_replacement_are_distinct_v1_documents() {
+    let schema = schema();
+    let mut doc = json!({"schemaVersion":1,"command":"self-update","ok":true,"data":{"currentVersion":"0.16.0","latestVersion":"0.17.0","updateAvailable":true}});
+    schema.validate(&doc).unwrap();
+    doc["data"]["status"] = json!("updated");
+    assert!(!schema.is_valid(&doc));
+    doc["data"] = json!({"currentVersion":"0.16.0","status":"updated"});
+    schema.validate(&doc).unwrap();
+    doc["data"]["status"] = json!("unknown");
+    assert!(!schema.is_valid(&doc));
+}

@@ -28,7 +28,7 @@ pub struct Args {
     direct: bool,
     /// Allow changes to the managed branch and its pull request.
     #[arg(long)]
-    write: bool,
+    pub(crate) write: bool,
     /// Show the ordered plan without making changes.
     #[arg(long, conflicts_with = "write")]
     pub(crate) dry_run: bool,

@@ -40,6 +40,17 @@ path = "crates/mcp"
 [components.bumpthis-playground]
 path = "crates/playground"
 
+[attachments]
+bumpthis = [
+  "bumpthis-x86_64-unknown-linux-musl.tar.gz.sig",
+  "bumpthis-aarch64-unknown-linux-musl.tar.gz.sig",
+  "bumpthis-x86_64-apple-darwin.tar.gz.sig",
+  "bumpthis-aarch64-apple-darwin.tar.gz.sig",
+  "bumpthis-x86_64-pc-windows-msvc.tar.gz.sig",
+  "bumpthis.schema.json.sig",
+  "SHA256SUMS.sig"
+]
+
 [verification.artifacts]
 bumpthis = [
   "bumpthis-x86_64-unknown-linux-musl.tar.gz",

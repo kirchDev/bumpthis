@@ -1,12 +1,19 @@
 //! Read-only MCP tools over newline-delimited JSON-RPC on stdio.
 
-mod metadata;
+//!
+//! The CLI uses [`serve_cli`] with a fixed child command for each call.
+//! The callback-based `serve*` API remains available for existing library
+//! users during the deprecation period. Its removal requires a breaking
+//! minor release with migration instructions.
 
 use bumpthis_core::{Diagnostic, Location, output::failure_document};
-use metadata::valid_client_info;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use zunder_mcp::{
+    Effect, JsonTool, Server,
+    metadata::{self, valid_client_info, valid_retry_params},
+};
 
 const CURRENT_VERSION: &str = "2026-07-28";
 const LATEST_LEGACY_VERSION: &str = "2025-11-25";
@@ -280,6 +287,50 @@ pub fn explain_tool(run: &dyn Fn(PathBuf) -> Result<Value, Value>) -> Tool<'_> {
     }
 }
 
+/// Serve the CLI's read-only catalog. Only the definitions cross into the
+/// server. The child validates inputs and executes the selected calculation.
+pub fn serve_cli(
+    input: impl BufRead,
+    output: impl Write + Send,
+    tools: &[Tool<'_>],
+) -> io::Result<()> {
+    let server = Server {
+        name: "bumpthis",
+        version: env!("CARGO_PKG_VERSION"),
+        tools: &[],
+    };
+    let mut session = server
+        .session()
+        .strict()
+        .private_catalog()
+        .compact_metadata();
+    for tool in tools {
+        session = session.json_tool(JsonTool {
+            command: &["__mcp-call"],
+            definition: tool.definition.clone(),
+            effect: Effect::Local,
+        });
+    }
+    session.serve(input, output)
+}
+
+/// Run the typed adapter only in the re-executed child. Keep the public
+/// `impact` stdin contract separate from MCP's optional paths selection.
+pub fn cli_document(name: &str, input: &str, tools: &[Tool<'_>]) -> Result<Value, Value> {
+    let invalid = |message: &str| {
+        failure_document(
+            "mcp",
+            &Diagnostic::new(
+                "mcp.invalid_arguments",
+                message,
+                "Choose a listed tool and supply a JSON object.",
+            ),
+        )
+    };
+    let arguments: Value = serde_json::from_str(input).map_err(|_| invalid("Expected JSON."))?;
+    call(&json!({"name":name,"arguments":arguments}), tools).map_err(invalid)?
+}
+
 /// Serve the supplied read-only tools until EOF.
 pub fn serve_tools(
     mut input: impl BufRead,
@@ -398,7 +449,7 @@ fn handle(message: &Value, legacy_initialized: &mut bool, tools: &[Tool<'_>]) ->
         "tools/call" if modern && !valid_retry_params(params) => {
             return Some(error(id, -32602, "Invalid requestState or inputResponses"));
         }
-        "tools/call" => match call(params, tools) {
+        "tools/call" => match call(params, tools).map(tool_result) {
             Ok(result) => result,
             Err(reason) => return Some(error(id, -32602, reason)),
         },
@@ -415,24 +466,6 @@ fn handle(message: &Value, legacy_initialized: &mut bool, tools: &[Tool<'_>]) ->
     let mut reply = json!({"jsonrpc":"2.0", "id":request_id});
     reply["result"] = result;
     Some(reply)
-}
-
-fn valid_retry_params(params: &Value) -> bool {
-    if params.get("requestState").is_some_and(|s| !s.is_string()) {
-        return false;
-    }
-    let Some(responses) = params.get("inputResponses") else {
-        return true;
-    };
-    // We issue no input requests, so only check the common result fields.
-    // The MRTR examples omit resultType on nested client responses.
-    responses.as_object().is_some_and(|map| {
-        map.values().all(|result| {
-            result.is_object()
-                && result.get("resultType").is_none_or(Value::is_string)
-                && result.get("_meta").is_none_or(Value::is_object)
-        })
-    })
 }
 
 fn tool_definition(name: &str, description: &str) -> Value {
@@ -480,7 +513,9 @@ fn next_definition(with_lines: bool) -> Value {
     )
 }
 
-fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
+type Document = Result<Value, Value>;
+
+fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Document, &'static str> {
     let name = params["name"].as_str().ok_or("Expected a tool name")?;
     let tool = tools
         .iter()
@@ -588,7 +623,7 @@ fn call(params: &Value, tools: &[Tool<'_>]) -> Result<Value, &'static str> {
             }),
         }),
     };
-    Ok(tool_result(outcome))
+    Ok(outcome)
 }
 
 fn invalid_arguments(
@@ -596,7 +631,7 @@ fn invalid_arguments(
     name: &str,
     properties: &serde_json::Map<String, Value>,
     message: impl Into<String>,
-) -> Value {
+) -> Document {
     let keys = properties
         .keys()
         .map(String::as_str)
@@ -608,7 +643,7 @@ fn invalid_arguments(
         format!("The accepted arguments are {keys}."),
     )
     .at(Location::Command(name.into()));
-    tool_result(Err(failure_document(command, &diagnostic)))
+    Err(failure_document(command, &diagnostic))
 }
 
 fn tool_result(outcome: Result<Value, Value>) -> Value {

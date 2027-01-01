@@ -20,6 +20,7 @@ name = "homebrew"
 test = true
 
 [dependencies]
+zunder = { version = "=0.1.2", features = ["completion", "update"] }
 bumpthis-forge = { path = "../forge", version = "0.14.0" }
 bumpthis-mcp = { path = "../mcp", version = "0.14.0" }
 bumpthis-config = { path = "../config", version = "0.14.0" }
@@ -43,3 +44,13 @@ regex = "1"
 sha2 = "0.11"
 yaml_serde = "0.10"
 wat = "1"
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/bumpthis-v{ version }/{ name }-{ target }{ archive-suffix }"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
+disabled-strategies = ["quick-install"]
+
+[package.metadata.binstall.signing]
+algorithm = "minisign"
+pubkey = "RWSD3KKqqDkXY5xlHAwSmqpbb2i6uz4SViHFV8F7APM9pUofES0KaFmq"
