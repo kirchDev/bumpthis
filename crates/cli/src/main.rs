@@ -119,7 +119,21 @@ fn main() -> ExitCode {
     run(env::args_os().collect(), None)
 }
 
-fn version_color_enabled() -> bool {
+fn version_color_enabled(flags: &[&std::ffi::OsString]) -> bool {
+    // Version is a clap early exit, before dispatch receives Globals.
+    let color = flags.iter().enumerate().rev().find_map(|(i, flag)| {
+        if *flag == "--color" {
+            flags.get(i + 1)?.to_str()
+        } else {
+            flag.to_str()?.strip_prefix("--color=")
+        }
+    });
+    match color {
+        Some("never") => return false,
+        Some("always") => return true,
+        _ => {}
+    }
+    // Preserve the established terminal and CLICOLOR defaults.
     io::stdout().is_terminal()
         && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
         && env::var("TERM").as_deref() != Ok("dumb")
@@ -158,9 +172,9 @@ fn run(mut args: Vec<std::ffi::OsString>, runner: Option<ci_output::Provider>) -
                 && error.kind() == ErrorKind::DisplayHelp
                 && let Some(help) = legacy_help(&args)
             {
-                return parse_exit(help, true);
+                return parse_exit(help, true, &flags);
             }
-            parse_exit(error, json)
+            parse_exit(error, json, &flags)
         })
         .run_from(&args, io::stdout(), io::stderr())
 }
@@ -231,7 +245,7 @@ fn outcome(status: ExitCode) -> Outcome {
     }
 }
 
-fn parse_exit(error: clap::Error, json: bool) -> Outcome {
+fn parse_exit(error: clap::Error, json: bool, flags: &[&std::ffi::OsString]) -> Outcome {
     if !error.use_stderr() {
         if json {
             let data = match error.kind() {
@@ -243,7 +257,7 @@ fn parse_exit(error: clap::Error, json: bool) -> Outcome {
             output::success("bumpthis", data);
             return Outcome::Success(String::new());
         }
-        if error.kind() == ErrorKind::DisplayVersion && version_color_enabled() {
+        if error.kind() == ErrorKind::DisplayVersion && version_color_enabled(flags) {
             return Outcome::Success(format!(
                 "{}\n",
                 branded_version(env::var("COLORTERM").ok().as_deref())
