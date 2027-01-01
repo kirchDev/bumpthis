@@ -64,6 +64,8 @@ jobs:
         if: ${{ !inputs.ci }}
         run: |
           cargo fetch --locked --target $env:TARGET
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $env:BUMPTHIS_RELEASE_VERSION = ($metadata.packages | Where-Object name -eq 'bumpthis').version
           cargo test --locked --release --target $env:TARGET -p bumpthis --no-fail-fast
       - name: Package the tested executable
         if: matrix.shard == 0

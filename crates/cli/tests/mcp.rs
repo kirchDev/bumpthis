@@ -1212,3 +1212,26 @@ fn proposed_changes_forecast_the_linked_group() {
     }
     client.disconnect();
 }
+
+#[test]
+fn a_proposal_cannot_consume_the_following_protocol_frame() {
+    let repo = Repo::new();
+    repo.commit("chore: base");
+    repo.git(&["tag", "v1.0.0"]);
+    let mut client = Client::launch(&repo);
+    client.initialize("2025-11-25");
+    client.send(json!({"jsonrpc":"2.0","id":"proposal","method":"tools/call","params":{
+        "name":"impact_of_change","arguments":{"message":"fix: correct the parser\n\n--help","paths":["a file","--version"]}
+    }}));
+    client.send(json!({"jsonrpc":"2.0","id":9,"method":"ping","params":{}}));
+    let mut replies = [client.reply(), client.reply()];
+    replies.sort_by_key(|r| r["id"].is_string());
+    assert_eq!(replies[0], json!({"jsonrpc":"2.0","id":9,"result":{}}));
+    assert_eq!(replies[1]["id"], "proposal");
+    assert_eq!(
+        replies[1]["result"]["structuredContent"]["ok"], true,
+        "{replies:?}"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    client.disconnect();
+}

@@ -79,3 +79,89 @@ fn json_mode_emits_one_document_for_root_and_clap_completions() {
         }
     }
 }
+
+#[test]
+fn shared_output_flags_use_a_single_document_and_keep_the_bare_default() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let bare = run(&[]);
+    assert!(bare.status.success() && bare.stdout.is_empty() && bare.stderr.is_empty());
+    let json = run(&["--json"]);
+    for flags in [
+        &["--format", "json"][..],
+        &["--json", "--output-schema=v1", "--no-input"],
+    ] {
+        let out = run(flags);
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        assert_eq!(json.stdout, out.stdout);
+    }
+    let invalid = run(&["--json", "--quiet", "--verbose"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stderr.is_empty());
+    let document: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(document["error"]["code"], "cli.invalid_arguments");
+}
+
+#[test]
+fn completion_emits_raw_script_and_registers_domain_commands_once() {
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+            .args(["completion", shell])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains("BUMPTHIS_COMPLETE") && text.contains(shell),
+            "{text}"
+        );
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        .env("BUMPTHIS_COMPLETE", "fish")
+        .args(["--", "bumpthis", ""])
+        .output()
+        .unwrap();
+    let words = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success());
+    for name in ["completion", "next", "impact", "mcp", "self-update"] {
+        assert_eq!(
+            words
+                .lines()
+                .filter(|l| l.split_whitespace().next() == Some(name))
+                .count(),
+            1,
+            "{words}"
+        );
+    }
+    assert!(!words.contains("__mcp"));
+}
+
+#[test]
+fn legacy_json_help_preserves_the_original_flag_and_machine_format() {
+    let output = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        .args(["help", "next", "--json"])
+        .output()
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let help = value["data"]["help"].as_str().unwrap();
+    assert!(help.contains("Print the result as one versioned JSON document"));
+    assert!(!help.contains("--output-schema"));
+    let current = Command::new(env!("CARGO_BIN_EXE_bumpthis"))
+        .args(["--format=json", "next", "--help"])
+        .output()
+        .unwrap();
+    let current: serde_json::Value = serde_json::from_slice(&current.stdout).unwrap();
+    assert!(
+        current["data"]["help"]
+            .as_str()
+            .unwrap()
+            .contains("--output-schema")
+    );
+}

@@ -51,7 +51,7 @@ pub struct Args {
     integration_branches_only: bool,
     /// Allow publication or the requested integration branch updates.
     #[arg(long)]
-    write: bool,
+    pub(crate) write: bool,
     /// Show the ordered plan without making changes.
     #[arg(long, conflicts_with = "write")]
     pub(crate) dry_run: bool,

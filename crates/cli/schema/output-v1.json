@@ -39,6 +39,27 @@
     "oneOf": [
       {
         "properties": {
+          "command": { "const": "self-update" },
+          "data": {
+            "type": "object",
+            "required": ["currentVersion"],
+            "properties": {
+              "currentVersion": { "type": "string" },
+              "latestVersion": { "type": "string" },
+              "updateAvailable": { "type": "boolean" },
+              "status": {
+                "enum": ["current", "updated", "restored", "completed"]
+              }
+            },
+            "oneOf": [
+              { "required": ["latestVersion", "updateAvailable"] },
+              { "required": ["status"] }
+            ]
+          }
+        }
+      },
+      {
+        "properties": {
           "command": { "const": "plugin" },
           "data": {
             "type": "object",

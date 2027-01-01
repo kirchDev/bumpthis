@@ -9,6 +9,7 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
+zunder-mcp = "=0.1.1"
 bumpthis-core = { path = "../core", version = "0.8.0" }
 serde_json = "1"
 
