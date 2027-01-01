@@ -1,3 +1,9 @@
+# 0.16.0 (2027-01-01)
+
+## Features
+
+- **cli:** run on zunder and ship signed standalone updates (#366, [728900b](https://github.com/kirchdev/bumpthis/commit/728900b0518a68819753eb296e8fb041a3ce54fb))
+
 # 0.15.1 (2026-12-30)
 
 ## Bug fixes
