@@ -140,6 +140,22 @@ jobs:
         with:
           name: cli-release-inputs
           path: ${{ runner.temp }}/release-inputs
+      - name: Install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Read the CLI tag from the release build
+        id: signing
+        run: |
+          version="$(target/release/bumpthis --version)"
+          echo "tag=bumpthis-v${version#bumpthis }" >> "$GITHUB_OUTPUT"
+      - name: Sign release payloads and checksum manifest
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          TAG: ${{ steps.signing.outputs.tag }}
+        run: bash scripts/sign-cli-release.sh sign "$TAG" minisign.pub "$RUNNER_TEMP/release-inputs"
+      - name: Verify the complete signature set before publication
+        env:
+          TAG: ${{ steps.signing.outputs.tag }}
+        run: bash scripts/sign-cli-release.sh verify "$TAG" minisign.pub "$RUNNER_TEMP/release-inputs"
       - name: Attest the Homebrew archives
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

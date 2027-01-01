@@ -12,6 +12,9 @@ on:
       - .github/workflows/publish-cli-binaries.yml
       - .github/workflows/build-cli-windows.yml
       - rust-toolchain.toml
+      - scripts/sign-cli-release.sh
+      - scripts/test-cli-signatures.sh
+      - minisign.pub
 
 permissions:
   contents: read
@@ -37,7 +40,11 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup target add "$TARGET"
-      - run: cargo build --locked --release --target "$TARGET" --package bumpthis --bin bumpthis
+      - name: Build the release executable
+        run: |
+          BUMPTHIS_RELEASE_VERSION="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "bumpthis").version')"
+          export BUMPTHIS_RELEASE_VERSION
+          cargo build --locked --release --target "$TARGET" --package bumpthis --bin bumpthis
       - run: '"target/$TARGET/release/bumpthis" --version'
       # macOS runners provide GNU tar as gtar.
       - run: $(command -v gtar || command -v tar) --mtime=@0 --owner=0 --group=0 -czf "bumpthis-$TARGET.tar.gz" -C "target/$TARGET/release" bumpthis
@@ -63,6 +70,11 @@ jobs:
           pattern: archive-*
           merge-multiple: true
           path: assets
+      - name: Rehearse release signatures with a disposable key
+        if: github.event_name == 'pull_request'
+        run: |
+          sudo apt-get update && sudo apt-get install -y minisign
+          bash scripts/test-cli-signatures.sh
       - run: go install sigs.k8s.io/bom/cmd/bom@v0.8.0
       - name: Create checksums and SPDX documents
         working-directory: assets

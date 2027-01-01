@@ -357,3 +357,27 @@ fn an_empty_plan_never_confirms_or_closes_an_existing_pull() {
     assert!(!repo.0.join("closed").exists());
     assert_eq!(repo.git(&["rev-parse", "bumpthis/release/main"]), previous);
 }
+
+#[cfg(unix)]
+#[test]
+fn update_notices_are_interactive_cached_and_best_effort() {
+    let repo = pending();
+    let path = forge::mock_forge(&repo);
+    let output = std::process::Command::new("python3")
+        .args([
+            "-c",
+            include_str!("fixtures/update-notice.py"),
+            env!("CARGO_BIN_EXE_bumpthis"),
+        ])
+        .current_dir(&repo.0)
+        .env("PATH", path)
+        .env("GITHUB_TOKEN", "fixture")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!repo.0.join("creates").exists());
+}

@@ -2843,6 +2843,29 @@ suite = ["cli", "lib"]
         }
         let publish_signed =
             || publish_with(&repo, &path, "17", &["--json", "--github-app-signing", app]);
+        // A missing signature must block the whole managed workspace before
+        // the first tag. Signature bytes are exercised by test-cli-signatures.sh.
+        let unsigned = publish_signed();
+        assert!(!unsigned.status.success());
+        assert!(
+            String::from_utf8_lossy(&unsigned.stdout).contains("SHA256SUMS.sig"),
+            "{unsigned:?}"
+        );
+        assert!(repo.git(&["tag", "--list"]).is_empty());
+        let signatures = &config.attachments["bumpthis"];
+        assert_eq!(
+            signatures.len(),
+            config.verification.artifacts["bumpthis"].len()
+        );
+        for name in &config.verification.artifacts["bumpthis"] {
+            let signature = format!("{name}.sig");
+            assert!(signatures.contains(&signature));
+            fs::write(
+                repo.0.join("artifacts").join(signature),
+                format!("signature for {name}"),
+            )
+            .unwrap();
+        }
         let published = publish_signed();
         assert!(published.status.success(), "{published:?}");
         let report: Value = serde_json::from_slice(&published.stdout).unwrap();
